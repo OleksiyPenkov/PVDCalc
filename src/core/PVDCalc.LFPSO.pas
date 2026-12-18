@@ -5,6 +5,7 @@ interface
 uses
   System.SysUtils, System.Classes, System.IOUtils, System.Math,
   System.SyncObjs, System.Diagnostics, System.Generics.Collections,
+  System.Generics.Defaults,
   PVDCalc.Types,
   PVDCalc.Materials,
   PVDCalc.BergReactive,
@@ -906,7 +907,7 @@ var
       X[0][K] := EnsureRange(UInit, UMin[K], UMax[K]);
     end;
     PBestX[0] := Copy(X[0]);
-    PBestCosts[0] := 1.0e30;
+    PBestCosts[0] := MaxDouble;
 
     if Pop <= 1 then
       Exit;
@@ -938,7 +939,7 @@ var
     for PIdx := 0 to Pop - 1 do
     begin
       PBestX[PIdx] := Copy(X[PIdx]);
-      PBestCosts[PIdx] := 1.0e30;
+      PBestCosts[PIdx] := MaxDouble;
     end;
   end;
 
@@ -958,7 +959,7 @@ var
         X[PIdx][K] := EnsureRange(GBestX[K] + Jitter, UMin[K], UMax[K]);
       end;
       PBestX[PIdx] := Copy(X[PIdx]);
-      PBestCosts[PIdx] := 1.0e30;
+      PBestCosts[PIdx] := MaxDouble;
     end;
   end;
 
@@ -1033,6 +1034,8 @@ var
     PIdx, K: Integer;
     R1, R2: Double;
   begin
+    if (Length(GBestX) < Dim) or (Length(ABestX) < Dim) then
+      Exit;
     for PIdx := 0 to Pop - 1 do
       for K := 0 to Dim - 1 do
       begin
@@ -1050,6 +1053,8 @@ var
     PIdx, K, RandIdx: Integer;
     LTarget, UVal, VVal, ZVal, Span, LevyStep, R1, R2: Double;
   begin
+    if (Length(GBestX) < Dim) or (Length(ABestX) < Dim) then
+      Exit;
     for PIdx := 0 to Pop - 1 do
     begin
       if PIdx = 0 then
@@ -1160,7 +1165,7 @@ var
     FaultMsg: string;
   begin
     for PIdx := 0 to Pop - 1 do
-      Costs[PIdx] := 1.0e30;
+      Costs[PIdx] := MaxDouble;
 
     if GpuActive and (GpuEval <> nil) then
     begin
@@ -1211,7 +1216,7 @@ var
     IterBest: Double;
   begin
     AImproved := False;
-    IterBest := 1.0e30;
+    IterBest := MaxDouble;
     WorstCost := 0.0;
     BestIdx := -1;
 
@@ -1315,8 +1320,8 @@ begin
   InitDomainBounds;
   VMaxScale := VMAX_INIT_FRAC;
   Ksxr := KSXR_INIT;
-  GBestCost := 1.0e30;
-  ABestCost := 1.0e30;
+  GBestCost := MaxDouble;
+  ABestCost := MaxDouble;
   WorstCost := 0.0;
   JammingCount := 0;
   ReInitCount := 0;
@@ -1352,6 +1357,8 @@ begin
     end;
 
     RangeSeedSwarm;
+    GBestX := Copy(X[0]);
+    ABestX := Copy(X[0]);
     InitVelocities;
     EvaluatePopulation;
     ScoreAndUpdateBests(Improved);
@@ -1405,7 +1412,8 @@ begin
         end
         else
         begin
-          GBestCost := GBestCost * K_CHISQR;
+          if GBestCost < MaxDouble / (2.0 * K_CHISQR) then
+            GBestCost := GBestCost * K_CHISQR;
           VMaxScale := VMaxScale * K_VMAX;
           Ksxr := Ksxr * K_VMAX;
           Inc(ReInitCount);
@@ -2647,7 +2655,7 @@ var
   GpuEval: TGpuTransportEvaluator;
   PktList: TList<TBladePlanePacket>;
   ChunkIdx, NumChunks: Integer;
-  ChunkScale, ParticlesPerChunk: Int64;
+  TotalGpuParticles, ParticlesPerChunk: Int64;
   DtPrev, DtCurr, VPrev, VCurr, Accel: Double;
 begin
   Stopwatch := TStopwatch.StartNew;
@@ -2744,14 +2752,12 @@ begin
       ProjCopy.Simulation.DepositionTimeSec := 1.0;
     TRef := ProjCopy.Simulation.DepositionTimeSec;
 
-    if (ProjCopy.Simulation.UseGPU or TGpuTransportEvaluator.Available(DummyDev, DummyErr)) and
-       (TGpuTransportEvaluator.FailAfter = 0) and (TGpuTransportEvaluator.FailSelfChecks = 0) then
+    if ProjCopy.Simulation.UseGPU and
+       TGpuTransportEvaluator.Available(DummyDev, DummyErr) then
     begin
-      NumChunks := 8;
-      ParticlesPerChunk := Max(8000000, (ProjCopy.Simulation.NumParticles + NumChunks - 1) div NumChunks);
-      if ParticlesPerChunk > 8000000 then
-        ParticlesPerChunk := 8000000;
-      ChunkScale := NumChunks;
+      TotalGpuParticles := Max(Int64(64000000), ProjCopy.Simulation.NumParticles);
+      NumChunks := Max(1, Integer((TotalGpuParticles + 7999999) div 8000000));
+      ParticlesPerChunk := (TotalGpuParticles + NumChunks - 1) div NumChunks;
       PktList := TList<TBladePlanePacket>.Create;
       GpuEval := nil;
       try
@@ -2774,7 +2780,7 @@ begin
               YSub := Double(Pkt.Yb) + Double(Pkt.Vy) * DtGap;
               if (XSub >= -HalfWx) and (XSub <= HalfWx) and (YSub >= -HalfWy) and (YSub <= HalfWy) then
               begin
-                Pkt.Weight := Single(Double(Pkt.Weight) / ChunkScale);
+                Pkt.Weight := Single(Double(Pkt.Weight) / NumChunks);
                 PktList.Add(Pkt);
               end;
             end;

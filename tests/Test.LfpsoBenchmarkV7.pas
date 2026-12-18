@@ -579,12 +579,12 @@ procedure TLfpsoBenchmarkV7Tests.TestLfpsoGpuFallbackAndRescoreBestOnCpu;
 var
   TempDir, ProfPath: string;
   WMat: TMaterialEntry;
-  Proj, RescoreProj: TPvdProject;
+  Proj, RescoreProj, HugeChiProj, TermProj: TPvdProject;
   Cfg: TTransportConfig;
   TrRes: TTransportResult;
   XMm, ThickA: TArray<Double>;
-  K: Integer;
-  FitRes, RescoreRes: TFitChamberResult;
+  K, TermFlag: Integer;
+  FitRes, RescoreRes, HugeRes, TermRes: TFitChamberResult;
 begin
   Assert.IsTrue(FLib.FindBySymbol('W', WMat));
   TempDir := TPath.Combine(TPath.GetTempPath, Format('pvdcalc_gpufb_%d', [Random(1000000)]));
@@ -673,6 +673,34 @@ begin
 
     Assert.AreEqual(RescoreRes.BestChi2, FitRes.BestChi2, 1.0e-9,
       'BestChi2 must match double-precision CPU rescore of CalibratedProject within 1e-9');
+
+    ProfPath := TPath.Combine(TempDir, 'huge_chi.csv');
+    WriteProfilm1DProfile(ProfPath, [0.0, 4.0], [1.0e20, 1.0e20]);
+    HugeChiProj := Proj;
+    HugeChiProj.Simulation.UseGPU := False;
+    HugeChiProj.CalibrationDatasets := Copy(Proj.CalibrationDatasets);
+    HugeChiProj.CalibrationDatasets[0].FilePath := ProfPath;
+    HugeChiProj.FitBounds := Copy(Proj.FitBounds);
+    HugeChiProj.Lfpso.Population := 4;
+    HugeChiProj.Lfpso.MaxIterations := 2;
+    HugeChiProj.Lfpso.FitParticles := 2000;
+    HugeChiProj.Lfpso.RelSigma := 1.0e-18;
+    HugeRes := FitChamberParameters(HugeChiProj, TempDir);
+    Assert.AreEqual<Integer>(1, Length(HugeRes.FittedParams));
+    Assert.IsTrue((HugeRes.BestChi2 > 1.0e30) and (not IsNan(HugeRes.BestChi2)) and
+      (not IsInfinite(HugeRes.BestChi2)),
+      'Large Chi2 >= 1e30 must evaluate iterations without crashing');
+
+    TermProj := Proj;
+    TermProj.Simulation.UseGPU := False;
+    TermProj.FitBounds := Copy(Proj.FitBounds);
+    TermProj.Lfpso.Population := 4;
+    TermProj.Lfpso.MaxIterations := 2;
+    TermProj.Lfpso.FitParticles := 2000;
+    TermFlag := 1;
+    TermRes := FitChamberParameters(TermProj, TempDir, nil, @TermFlag);
+    Assert.AreEqual<Integer>(1, Length(TermRes.FittedParams));
+    Assert.IsTrue(TermRes.FittedParams[0].Value >= 22.0);
   finally
     if TDirectory.Exists(TempDir) then
       TDirectory.Delete(TempDir, True);
@@ -692,6 +720,7 @@ var
 begin
   Proj := CreateDefaultAdsC310Project;
   Proj.Substrate.Motion := smStatic;
+  Proj.Simulation.UseGPU := True;
   Proj.Simulation.NumParticles := 120000;
 
   Inp := Default(TBladeRampOptimizeInput);
@@ -781,7 +810,15 @@ begin
     'OptimizeBladeRampNNLS must raise EPvdOptimizeError containing blade_requires_static_substrate');
 
   Proj.Substrate.Motion := smStatic;
-  Res := OptimizeBladeRampNNLS(Proj, Inp);
+  Proj.Simulation.UseGPU := False;
+  TGpuTransportEvaluator.FailAfter := 1;
+  try
+    Res := OptimizeBladeRampNNLS(Proj, Inp);
+    Assert.AreEqual<Integer>(1, TGpuTransportEvaluator.FailAfter,
+      'OptimizeBladeRampNNLS with UseGPU = False must execute strictly on CPU');
+  finally
+    TGpuTransportEvaluator.FailAfter := 0;
+  end;
 
   for I := 0 to High(Res.SegmentDwellSec) do
     Assert.IsTrue(Res.SegmentDwellSec[I] >= 0.0, 'Negative dwell time under strict kinematics');
