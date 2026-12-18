@@ -323,7 +323,7 @@ git -C "D:\DelphiProjects\PVDCalc" commit -m "feat: add zero-dependency D3D11 HL
 
 **Files:**
 - Create: `src\core\PVDCalc.LFPSO.pas`, `tests\Test.LfpsoBenchmarkV7.pas`
-- Modify: `tests\PVDCalcTests.dpr`, `tests\PVDCalcTests.dproj`
+- Modify: `src\core\PVDCalc.ScatteringZBL.pas` (bounded 64-entry thread-safe LUT memoization), `src\core\PVDCalc.TransportMC.pas` (`PASS1_MAX_PARTICLES = 500000`), `src\core\PVDCalc.GpuTransport.pas` (`PASS1_MAX_PARTICLES = 500000`), `tests\PVDCalcTests.dpr`, `tests\PVDCalcTests.dproj`
 
 **Interfaces:**
 - Consumes: `PVDCalc.Types`, `PVDCalc.Materials`, `PVDCalc.BergReactive`, `PVDCalc.TargetBCA`, `PVDCalc.Geometry`, `PVDCalc.TransportMC`, `PVDCalc.SheathBipolar`, `PVDCalc.ProjectIO`, `PVDCalc.AdsTelemetry`, `PVDCalc.GpuTransport`
@@ -353,10 +353,10 @@ git -C "D:\DelphiProjects\PVDCalc" commit -m "feat: add zero-dependency D3D11 HL
 Register `PVDCalc.LFPSO` and `Test.LfpsoBenchmarkV7` in `tests\PVDCalcTests.dpr` / `.dproj` with tests:
 ```pascal
 procedure TestV7SyntheticMultiLiftParameterRecovery;
-// Benchmark V7 (Spec §5.6):
-// 4-inch W target (DC_B on glass substrate) at p_Ar = 3.0 mTorr across 3 lift heights d = 60, 110, 160 mm.
-// Ground truth: racetrack_r0 = 31.5 mm, rarefaction_alpha = 0.55.
-// Generate synthetic Profilm 3D ASCII 1D radial profiles (x in [-40..40] mm, thickness in A) at all 3 lifts;
+// Benchmark V7 (Spec §5.6 + Campaign 2 (p, d) separation):
+// 4-inch B4C (or Si) target (DC_B on glass substrate, M_proj < M_Ar for strong gas-rarefaction identifiability)
+// across 3 lift heights d = 60, 110, 160 mm: 4 synthetic Profilm 3D 1D radial profiles (d=60 mm @ 1.5 mTorr; d=60, 110, 160 mm @ 12.0 mTorr, IonCurrentA=2.0 A).
+// Ground truth: racetrack_r0 = 31.5 mm, rarefaction_alpha = 0.55; matching 24x24 grids, strictly independent random seeds (no inverse crime).
 // Set broad bounds: racetrack_r0 in [20.0, 42.0] mm, rarefaction_alpha in [0.05, 0.95], wrong initial guess (24.0, 0.15).
 // Run FitChamberParameters -> Assert:
 //   Abs(FittedR0 - 31.5) / 31.5 <= 0.02;

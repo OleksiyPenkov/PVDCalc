@@ -24,6 +24,7 @@ uses
   PVDCalc.SheathBipolar in '..\src\core\PVDCalc.SheathBipolar.pas',
   PVDCalc.ProjectIO in '..\src\core\PVDCalc.ProjectIO.pas',
   PVDCalc.AdsTelemetry in '..\src\core\PVDCalc.AdsTelemetry.pas',
+  PVDCalc.LFPSO in '..\src\core\PVDCalc.LFPSO.pas',
   PVDCalc.LammpsExport in '..\src\core\PVDCalc.LammpsExport.pas',
   PVDCalc.CliRunner in '..\src\cli\PVDCalc.CliRunner.pas',
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
@@ -36,7 +37,8 @@ uses
   Test.CliPlan1 in 'Test.CliPlan1.pas',
   Test.ProjectLfpsoSchema in 'Test.ProjectLfpsoSchema.pas',
   Test.AdsTelemetry in 'Test.AdsTelemetry.pas',
-  Test.GpuTransport in 'Test.GpuTransport.pas';
+  Test.GpuTransport in 'Test.GpuTransport.pas',
+  Test.LfpsoBenchmarkV7 in 'Test.LfpsoBenchmarkV7.pas';
 
 var
   Runner: ITestRunner;

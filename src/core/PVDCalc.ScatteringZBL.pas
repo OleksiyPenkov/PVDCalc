@@ -3,7 +3,7 @@ unit PVDCalc.ScatteringZBL;
 interface
 
 uses
-  System.SysUtils, System.Math,
+  System.SysUtils, System.Math, System.SyncObjs,
   PVDCalc.Types;
 
 const
@@ -81,6 +81,15 @@ type
     InvScreenLengthA: Double;
     Potential: TPotentialModel;
   end;
+
+  TLutCacheEntry = record
+    ChiMinDeg: Double;
+    Lut: TScatteringPairLUT;
+  end;
+
+var
+  GLutLock: TCriticalSection;
+  GLutCache: TArray<TLutCacheEntry>;
 
 function InitGaussMehlerNodes: TGaussMehlerNodes;
 var
@@ -401,14 +410,36 @@ begin
   Result.GasTempK := AGasTempK;
 end;
 
+function FindLutCacheIndex(AProjZ: Integer; AProjMass: Double;
+  AGasZ: Integer; AGasMass: Double; APotential: TPotentialModel;
+  AChiMinDeg: Double): Integer;
+var
+  CIdx: Integer;
+begin
+  for CIdx := 0 to High(GLutCache) do
+  begin
+    if (GLutCache[CIdx].Lut.ProjZ = AProjZ) and
+       (GLutCache[CIdx].Lut.GasZ = AGasZ) and
+       (GLutCache[CIdx].Lut.Potential = APotential) and
+       (GLutCache[CIdx].Lut.ProjMassAmu = AProjMass) and
+       (GLutCache[CIdx].Lut.GasMassAmu = AGasMass) and
+       (GLutCache[CIdx].ChiMinDeg = AChiMinDeg) then
+      Exit(CIdx);
+  end;
+  Result := -1;
+end;
+
 function BuildScatteringLUT(AProjZ: Integer; AProjMass: Double;
   AGasZ: Integer; AGasMass: Double; APotential: TPotentialModel;
   AChiMinDeg: Double): TScatteringPairLUT;
+const
+  MAX_LUT_CACHE = 64;
 var
   Params: TPotentialParams;
   Nodes: TGaussMehlerNodes;
-  IE, IB, RowOffset: Integer;
+  IE, IB, RowOffset, CIdx, CacheLen: Integer;
   LogE, EcmEv, BMax, SVal, BVal: Double;
+  Entry: TLutCacheEntry;
 begin
   if (AProjZ <= 0) or (AGasZ <= 0) then
     raise EArgumentOutOfRangeException.Create('Atomic numbers must be positive');
@@ -416,6 +447,20 @@ begin
     raise EArgumentOutOfRangeException.Create('Atomic masses must be positive');
   if (AChiMinDeg <= 0.0) or (AChiMinDeg >= 180.0) then
     raise EArgumentOutOfRangeException.Create('Minimum scattering angle must be in (0, 180) degrees');
+
+  GLutLock.Acquire;
+  try
+    CIdx := FindLutCacheIndex(AProjZ, AProjMass, AGasZ, AGasMass, APotential, AChiMinDeg);
+    if CIdx >= 0 then
+    begin
+      Result := GLutCache[CIdx].Lut;
+      Result.BMaxAngstrom := Copy(GLutCache[CIdx].Lut.BMaxAngstrom);
+      Result.GridChi := Copy(GLutCache[CIdx].Lut.GridChi);
+      Exit;
+    end;
+  finally
+    GLutLock.Release;
+  end;
 
   Result.ProjZ := AProjZ;
   Result.GasZ := AGasZ;
@@ -452,6 +497,32 @@ begin
       Result.GridChi[RowOffset + IB] := ComputeChiRad(Params, Nodes, EcmEv, BVal);
     end;
     Result.GridChi[RowOffset + ZBL_LUT_B_BINS - 1] := Result.ChiMinRad;
+  end;
+
+  GLutLock.Acquire;
+  try
+    if FindLutCacheIndex(AProjZ, AProjMass, AGasZ, AGasMass, APotential, AChiMinDeg) < 0 then
+    begin
+      CacheLen := Length(GLutCache);
+      if CacheLen >= MAX_LUT_CACHE then
+      begin
+        for CIdx := 0 to CacheLen - 2 do
+          GLutCache[CIdx] := GLutCache[CIdx + 1];
+        CIdx := CacheLen - 1;
+      end
+      else
+      begin
+        SetLength(GLutCache, CacheLen + 1);
+        CIdx := CacheLen;
+      end;
+      Entry.ChiMinDeg := AChiMinDeg;
+      Entry.Lut := Result;
+      Entry.Lut.BMaxAngstrom := Copy(Result.BMaxAngstrom);
+      Entry.Lut.GridChi := Copy(Result.GridChi);
+      GLutCache[CIdx] := Entry;
+    end;
+  finally
+    GLutLock.Release;
   end;
 end;
 
@@ -576,5 +647,12 @@ begin
     Sqrt(DeltaE / (DeltaE + ThresholdEv));
   Result := SigmaA2 * ANGSTROM2_TO_MM2;
 end;
+
+initialization
+  GLutLock := TCriticalSection.Create;
+
+finalization
+  GLutCache := nil;
+  FreeAndNil(GLutLock);
 
 end.
