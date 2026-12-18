@@ -58,6 +58,7 @@ type
     procedure ApplyAngleControls;
   protected
     procedure CreateParams(var Params: TCreateParams); override;
+    procedure SetParent(AParent: TWinControl); override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -82,6 +83,13 @@ begin
     Params.Style := (Params.Style and (not WS_CHILD) and (not WS_VISIBLE)) or WS_POPUP;
     Params.WndParent := HWND_MESSAGE;
   end;
+end;
+
+procedure TframeChamber3D.SetParent(AParent: TWinControl);
+begin
+  if (Parent = nil) and (AParent <> nil) and HandleAllocated then
+    DestroyHandle;
+  inherited SetParent(AParent);
 end;
 
 constructor TframeChamber3D.Create(AOwner: TComponent);

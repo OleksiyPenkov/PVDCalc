@@ -3,8 +3,9 @@ unit Test.GuiFrames;
 interface
 
 uses
+  Winapi.Windows,
   System.SysUtils, System.Classes, System.IOUtils, System.StrUtils, System.Math,
-  Vcl.Graphics,
+  Vcl.Graphics, Vcl.Forms,
   DUnitX.TestFramework,
   PVDCalc.Types,
   PVDCalc.Geometry,
@@ -26,6 +27,7 @@ type
   private
     procedure AssertPngFileValid(const APath, AContext: string);
     procedure AssertValidBitmap(ABmp: TBitmap; const AContext: string);
+    procedure AssertDockingToFormRecreatesChildHandle(AFrame: TFrame; const AContext: string);
   public
     [Test]
     procedure TestChamber3DFrameBindsAndExportsPng;
@@ -57,6 +59,35 @@ begin
   Assert.AreEqual(Byte($50), Bytes[1], AContext + ': PNG byte 1');
   Assert.AreEqual(Byte($4E), Bytes[2], AContext + ': PNG byte 2');
   Assert.AreEqual(Byte($47), Bytes[3], AContext + ': PNG byte 3');
+end;
+
+procedure TGuiFramesTests.AssertDockingToFormRecreatesChildHandle(AFrame: TFrame;
+  const AContext: string);
+var
+  HostForm: TForm;
+  DockedHandle: HWND;
+  Style: NativeInt;
+begin
+  AFrame.HandleNeeded;
+  HostForm := TForm.CreateNew(nil);
+  try
+    HostForm.HandleNeeded;
+    AFrame.Parent := HostForm;
+    try
+      AFrame.HandleNeeded;
+      DockedHandle := AFrame.Handle;
+      Assert.IsTrue(DockedHandle <> 0, AContext + ': docked handle must be allocated');
+      Assert.AreEqual(NativeUInt(HostForm.Handle), NativeUInt(Winapi.Windows.GetParent(DockedHandle)),
+        AContext + ': docked frame must be parented to HostForm, not HWND_MESSAGE');
+      Style := Winapi.Windows.GetWindowLongPtr(DockedHandle, GWL_STYLE);
+      Assert.IsTrue((Style and WS_CHILD) <> 0, AContext + ': docked frame must have WS_CHILD style');
+      Assert.IsTrue((Style and WS_POPUP) = 0, AContext + ': docked frame must not retain WS_POPUP style');
+    finally
+      AFrame.Parent := nil;
+    end;
+  finally
+    HostForm.Free;
+  end;
 end;
 
 procedure TGuiFramesTests.TestChamber3DFrameBindsAndExportsPng;
@@ -101,6 +132,7 @@ begin
 
     Frame.ExportCurrentPng(PngPath);
     AssertPngFileValid(PngPath, 'Chamber3D PNG');
+    AssertDockingToFormRecreatesChildHandle(Frame, 'TframeChamber3D');
   finally
     Frame.Free;
     if TFile.Exists(PngPath) then
@@ -133,6 +165,7 @@ begin
   PngPath := TPath.Combine(TPath.GetTempPath, 'PVDCalcFluxMap_' + TGUID.NewGuid.ToString + '.png');
   Frame := TframeFluxMap.Create(nil);
   try
+    Assert.AreEqual(0, Frame.cmbField.ItemIndex, 'cmbField must default to ItemIndex 0 from DFM');
     Frame.BindPipelineResult(Pipe);
 
     for I := Low(TEST_FIELDS) to High(TEST_FIELDS) do
@@ -180,6 +213,7 @@ begin
 
     Frame.ExportMapPng(PngPath);
     AssertPngFileValid(PngPath, 'FluxMap PNG');
+    AssertDockingToFormRecreatesChildHandle(Frame, 'TframeFluxMap');
   finally
     Frame.Free;
     if TFile.Exists(CsvPath) then
@@ -233,6 +267,7 @@ begin
 
   Frame := TframeSheathView.Create(nil);
   try
+    Assert.AreEqual(0, Frame.cmbReactiveGas.ItemIndex, 'cmbReactiveGas must default to ItemIndex 0 from DFM');
     Frame.BindPipelineResult(PipeA);
     Assert.IsTrue(Frame.WarningBannerVisible, 'State A must show warning banner');
     Assert.IsTrue(ContainsText(Frame.WarningBannerText, 'insulating'),
@@ -254,6 +289,7 @@ begin
 
     Frame.BindReactiveSweep(Sweep);
     AssertValidBitmap(Frame.ReactiveCurveBitmap, 'Reactive hysteresis sweep');
+    AssertDockingToFormRecreatesChildHandle(Frame, 'TframeSheathView');
   finally
     Frame.Free;
   end;
@@ -261,12 +297,13 @@ end;
 
 procedure TGuiFramesTests.TestFitViewRoundTripsBoundsProgressAndApplyCallbacks;
 var
-  Proj, SavedProj, AppliedProj: TPvdProject;
+  Proj, Proj2, SavedProj, AppliedProj: TPvdProject;
   Frame: TframeFitView;
   BladeIn: TBladeRampOptimizeInput;
   Prog: TLfpsoProgressInfo;
   FitRes: TFitChamberResult;
   BladeRes: TBladeRampOptimizeResult;
+  SetpointsRes: TProcessSetpointsOptimizeResult;
   ApplyCalled: Boolean;
   I: Integer;
 begin
@@ -407,6 +444,45 @@ begin
     Assert.IsTrue(ApplyCalled, 'Clicking Apply must fire OnApplyProjectUpdate');
     Assert.AreEqual('Calibrated_ADS_C310', AppliedProj.Name);
     Assert.AreEqual(0.37, AppliedProj.Gas.RarefactionAlpha, 1e-6);
+
+    SetpointsRes := Default(TProcessSetpointsOptimizeResult);
+    SetpointsRes.BestCost := 0.12;
+    SetpointsRes.IterationsRun := 5;
+    SetpointsRes.DeviceUsed := 'CPU';
+    SetpointsRes.AchievedRateAngstromPerS := 4.9;
+    SetpointsRes.AchievedNonUniformityPct := 2.1;
+    SetpointsRes.OptimizedProject := ClonePvdProject(SavedProj);
+    Frame.BindSetpointsResult(SetpointsRes);
+    Assert.IsTrue(Frame.btnApplySetpoints.Enabled);
+    Assert.IsTrue(Frame.grdSetpointsResult.RowCount > 2);
+    Assert.AreNotEqual('Ready', Frame.lblSetpointsStatus.Caption);
+
+    Proj2 := CreateDefaultAdsC310Project;
+    Proj2.Name := 'SecondProject';
+    Proj2.Substrate.WidthXMm := 50.0;
+    Proj2.Chamber.SubstrateWidthXMm := 50.0;
+    Frame.LoadFromProject(Proj2);
+
+    Assert.IsNull(Frame.ConvergenceBitmap, 'LoadFromProject must free stale ConvergenceBitmap');
+    Assert.IsNull(Frame.BladeRampBitmap, 'LoadFromProject must free stale BladeRampBitmap');
+    Assert.AreEqual(2, Frame.grdFitResults.RowCount, 'LoadFromProject must clear grdFitResults');
+    Assert.AreEqual('', Frame.grdFitResults.Cells[0, 1], 'LoadFromProject must clear grdFitResults row 1 key');
+    Assert.AreEqual('', Frame.grdFitResults.Cells[1, 1], 'LoadFromProject must clear grdFitResults row 1 value');
+    Assert.AreEqual(2, Frame.grdSetpointsResult.RowCount, 'LoadFromProject must clear grdSetpointsResult');
+    Assert.AreEqual('', Frame.grdSetpointsResult.Cells[0, 1], 'LoadFromProject must clear grdSetpointsResult row 1 key');
+    Assert.AreEqual('', Frame.grdSetpointsResult.Cells[1, 1], 'LoadFromProject must clear grdSetpointsResult row 1 value');
+    Assert.AreEqual('Ready', Frame.lblBladeStatus.Caption, 'LoadFromProject must reset lblBladeStatus');
+    Assert.AreEqual('Ready', Frame.lblSetpointsStatus.Caption, 'LoadFromProject must reset lblSetpointsStatus');
+    Assert.IsFalse(Frame.btnApplyFit.Enabled, 'LoadFromProject must disable btnApplyFit');
+    Assert.IsFalse(Frame.btnApplyBlade.Enabled, 'LoadFromProject must disable btnApplyBlade');
+    Assert.IsFalse(Frame.btnApplySetpoints.Enabled, 'LoadFromProject must disable btnApplySetpoints');
+
+    Frame.BindBladeRampResult(BladeRes);
+    AssertValidBitmap(Frame.BladeRampBitmap, 'Blade ramp bitmap rebuilt for second project');
+    BladeIn := Frame.BuildBladeRampInput;
+    Assert.AreEqual(-20.0, BladeIn.BladeStartXMm, 1e-6, 'Second project blade start X must match 50 mm substrate');
+
+    AssertDockingToFormRecreatesChildHandle(Frame, 'TframeFitView');
   finally
     Frame.Free;
   end;

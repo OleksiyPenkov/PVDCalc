@@ -54,6 +54,7 @@ type
     procedure RebuildPlots;
   protected
     procedure CreateParams(var Params: TCreateParams); override;
+    procedure SetParent(AParent: TWinControl); override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -82,19 +83,19 @@ begin
   end;
 end;
 
+procedure TframeFluxMap.SetParent(AParent: TWinControl);
+begin
+  if (Parent = nil) and (AParent <> nil) and HandleAllocated then
+    DestroyHandle;
+  inherited SetParent(AParent);
+end;
+
 constructor TframeFluxMap.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   FField := fmfThicknessA;
   FSpeciesIdx := 0;
   FHasPipe := False;
-  FUpdatingControls := True;
-  try
-    if cmbField.Items.Count > 0 then
-      cmbField.ItemIndex := 0;
-  finally
-    FUpdatingControls := False;
-  end;
   grdFluxStats.Cells[0, 0] := 'Metric';
   grdFluxStats.Cells[1, 0] := 'Value';
 end;

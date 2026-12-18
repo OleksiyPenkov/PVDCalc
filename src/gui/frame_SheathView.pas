@@ -82,6 +82,7 @@ type
     procedure RebuildReactiveBitmap;
   protected
     procedure CreateParams(var Params: TCreateParams); override;
+    procedure SetParent(AParent: TWinControl); override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -115,6 +116,13 @@ begin
   end;
 end;
 
+procedure TframeSheathView.SetParent(AParent: TWinControl);
+begin
+  if (Parent = nil) and (AParent <> nil) and HandleAllocated then
+    DestroyHandle;
+  inherited SetParent(AParent);
+end;
+
 constructor TframeSheathView.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
@@ -122,13 +130,6 @@ begin
   FHasSweep := False;
   FProbeIdx := 0;
   FProbeSpeciesIdx := 0;
-  FUpdatingControls := True;
-  try
-    if cmbReactiveGas.Items.Count > 0 then
-      cmbReactiveGas.ItemIndex := 0;
-  finally
-    FUpdatingControls := False;
-  end;
   grdSheathMetrics.Cells[0, 0] := 'Diagnostic';
   grdSheathMetrics.Cells[1, 0] := 'Value';
 end;

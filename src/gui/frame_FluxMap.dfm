@@ -40,6 +40,7 @@ object frameFluxMap: TframeFluxMap
         'Substrate Coverage theta_O'
         'Substrate Coverage theta_N'
         'Species Flux (mm^-2 s^-1)')
+      ItemIndex = 0
     end
     object lblSpecies: TRzLabel
       Left = 285

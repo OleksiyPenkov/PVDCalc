@@ -258,6 +258,7 @@ object frameSheathView: TframeSheathView
           Items.Strings = (
             'O2'
             'N2')
+          ItemIndex = 0
         end
         object lblMaxFlow: TRzLabel
           Left = 136

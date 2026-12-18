@@ -142,6 +142,7 @@ type
     procedure RebuildBladeRampBitmap;
   protected
     procedure CreateParams(var Params: TCreateParams); override;
+    procedure SetParent(AParent: TWinControl); override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -260,6 +261,13 @@ begin
     Params.Style := (Params.Style and (not WS_CHILD) and (not WS_VISIBLE)) or WS_POPUP;
     Params.WndParent := HWND_MESSAGE;
   end;
+end;
+
+procedure TframeFitView.SetParent(AParent: TWinControl);
+begin
+  if (Parent = nil) and (AParent <> nil) and HandleAllocated then
+    DestroyHandle;
+  inherited SetParent(AParent);
 end;
 
 constructor TframeFitView.Create(AOwner: TComponent);
@@ -416,12 +424,40 @@ begin
 
   FConvIters := nil;
   FConvCosts := nil;
+  FConvTitle := 'LFPSO Convergence';
+  FLastBladeTargetX := nil;
+  FLastBladeTargetThickA := nil;
+  FLastBladePredThickA := nil;
+  FLastBladeTraj := Default(TBladeTrajectory);
+  FLastFitProject := Default(TPvdProject);
+  FLastBladeProject := Default(TPvdProject);
+  FLastSetpointsProject := Default(TPvdProject);
   FHasFitProject := False;
   FHasBladeProject := False;
   FHasSetpointsProject := False;
   btnApplyFit.Enabled := False;
   btnApplyBlade.Enabled := False;
   btnApplySetpoints.Enabled := False;
+
+  grdFitResults.RowCount := 2;
+  grdFitResults.Cells[0, 0] := 'Item';
+  grdFitResults.Cells[1, 0] := 'Value';
+  grdFitResults.Cells[0, 1] := '';
+  grdFitResults.Cells[1, 1] := '';
+
+  grdSetpointsResult.RowCount := 2;
+  grdSetpointsResult.Cells[0, 0] := 'Metric';
+  grdSetpointsResult.Cells[1, 0] := 'Achieved';
+  grdSetpointsResult.Cells[0, 1] := '';
+  grdSetpointsResult.Cells[1, 1] := '';
+
+  lblBladeStatus.Caption := 'Ready';
+  lblSetpointsStatus.Caption := 'Ready';
+
+  FreeAndNil(FConvergenceBitmap);
+  FreeAndNil(FBladeRampBitmap);
+  pbFitConv.Invalidate;
+  pbBladeRamp.Invalidate;
 end;
 
 procedure TframeFitView.SaveToProject(var AProject: TPvdProject);
