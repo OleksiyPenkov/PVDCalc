@@ -46,9 +46,14 @@ type
     procedure TestFitAndOptimizeSeededDeterminism;
     [Test]
     procedure TestFitChamberCancelSettlesCancelledFast;
+    [Test]
+    procedure TestBenchmarkV8StdioProcessAndGpuSelfCheck;
   end;
 
 implementation
+
+uses
+  Winapi.Windows;
 
 function TTestMcpToolsV8.CallToolRaw(ASession: TMcpSession; AId: Integer;
   const AToolName: string; AArgs: TJSONObject; out AIsError: Boolean): TJSONObject;
@@ -1285,6 +1290,428 @@ begin
       WorkDir.Free;
     end;
   finally
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+procedure TTestMcpToolsV8.TestBenchmarkV8StdioProcessAndGpuSelfCheck;
+var
+  ExePath, TempRoot, WorkRoot, ErrLogPath, CmdLine, CalPath: string;
+  SA: TSecurityAttributes;
+  SI: TStartupInfoW;
+  PI: TProcessInformation;
+  InRead, InWrite, OutRead, OutWrite, ErrHandle: THandle;
+  ReadBuf: TBytes;
+  NextId: Integer;
+  GpuName, GpuErr, JobId, StateStr: string;
+  HasGpu: Boolean;
+  ProjObj, InitResp, ListResp, DescObj, ServerObj: TJSONObject;
+  FluxCpuObj, FluxGpuObj, FitArgs, FitSubObj, FitWaitObj, FitResObj: TJSONObject;
+  CancelSubObj, StatusObj, CancelObj, CancelWaitObj: TJSONObject;
+  ToolsArr: TJSONArray;
+  MeanCpu, MeanGpu, RelDiff: Double;
+  WaitRc, ExitCode: DWORD;
+  Tries: Integer;
+
+  procedure WriteLineUtf8(const ALine: string);
+  var
+    Bytes: TBytes;
+    Written, Total: DWORD;
+  begin
+    Bytes := TEncoding.UTF8.GetBytes(ALine + #10);
+    Total := 0;
+    while Integer(Total) < Length(Bytes) do
+    begin
+      if not WriteFile(InWrite, Bytes[Total], DWORD(Length(Bytes)) - Total, Written, nil) then
+        Assert.Fail('WriteFile to PVDCalcMCP stdin failed: ' + SysErrorMessage(GetLastError));
+      Inc(Total, Written);
+    end;
+  end;
+
+  function ReadLineUtf8(ATimeoutMs: DWORD): string;
+  var
+    SW: TStopwatch;
+    Avail, BytesRead: DWORD;
+    Chunk: TBytes;
+    LfIdx, OldLen, LineEnd: Integer;
+    LineBytes: TBytes;
+  begin
+    SW := TStopwatch.StartNew;
+    while True do
+    begin
+      LfIdx := -1;
+      for LineEnd := 0 to High(ReadBuf) do
+        if ReadBuf[LineEnd] = 10 then
+        begin
+          LfIdx := LineEnd;
+          Break;
+        end;
+      if LfIdx >= 0 then
+      begin
+        LineEnd := LfIdx;
+        if (LineEnd > 0) and (ReadBuf[LineEnd - 1] = 13) then
+          Dec(LineEnd);
+        SetLength(LineBytes, LineEnd);
+        if LineEnd > 0 then
+          Move(ReadBuf[0], LineBytes[0], LineEnd);
+        Result := TEncoding.UTF8.GetString(LineBytes);
+        OldLen := Length(ReadBuf) - (LfIdx + 1);
+        if OldLen > 0 then
+          Move(ReadBuf[LfIdx + 1], ReadBuf[0], OldLen);
+        SetLength(ReadBuf, OldLen);
+        Exit;
+      end;
+
+      if SW.ElapsedMilliseconds >= ATimeoutMs then
+        Assert.Fail(Format('Timed out waiting %d ms for PVDCalcMCP stdout response', [ATimeoutMs]));
+
+      Avail := 0;
+      if not PeekNamedPipe(OutRead, nil, 0, nil, @Avail, nil) then
+      begin
+        if GetLastError = ERROR_BROKEN_PIPE then
+          Assert.Fail('PVDCalcMCP closed stdout unexpectedly (broken pipe)');
+        Assert.Fail('PeekNamedPipe failed: ' + SysErrorMessage(GetLastError));
+      end;
+
+      if Avail = 0 then
+      begin
+        Sleep(10);
+        Continue;
+      end;
+
+      SetLength(Chunk, Avail);
+      if not ReadFile(OutRead, Chunk[0], Avail, BytesRead, nil) then
+        Assert.Fail('ReadFile from PVDCalcMCP stdout failed: ' + SysErrorMessage(GetLastError));
+      if BytesRead > 0 then
+      begin
+        OldLen := Length(ReadBuf);
+        SetLength(ReadBuf, OldLen + Integer(BytesRead));
+        Move(Chunk[0], ReadBuf[OldLen], BytesRead);
+      end;
+    end;
+  end;
+
+  function SendRpc(const AMethod: string; AParams: TJSONObject; ANotification: Boolean = False): TJSONObject;
+  var
+    ReqObj: TJSONObject;
+    ReqId: Integer;
+    Line: string;
+    Parsed: TJSONValue;
+  begin
+    Result := nil;
+    ReqObj := TJSONObject.Create;
+    try
+      ReqObj.AddPair('jsonrpc', '2.0');
+      ReqId := 0;
+      if not ANotification then
+      begin
+        Inc(NextId);
+        ReqId := NextId;
+        ReqObj.AddPair('id', TJSONNumber.Create(ReqId));
+      end;
+      ReqObj.AddPair('method', AMethod);
+      if AParams <> nil then
+        ReqObj.AddPair('params', AParams)
+      else if AMethod = 'initialize' then
+        ReqObj.AddPair('params', TJSONObject.Create);
+      WriteLineUtf8(ReqObj.ToJSON);
+    finally
+      ReqObj.Free;
+    end;
+
+    if ANotification then
+      Exit;
+
+    Line := ReadLineUtf8(120000);
+    Parsed := TJSONObject.ParseJSONValue(Line);
+    Assert.IsNotNull(Parsed, 'Invalid JSON-RPC response line: ' + Line);
+    if not (Parsed is TJSONObject) then
+    begin
+      Parsed.Free;
+      Assert.Fail('JSON-RPC response is not an object: ' + Line);
+    end;
+    Result := TJSONObject(Parsed);
+    Assert.AreEqual(ReqId, Result.GetValue<Integer>('id', -1), 'Mismatched JSON-RPC response id');
+  end;
+
+  function CallPipeTool(const AToolName: string; AArgs: TJSONObject; AExpectError: Boolean = False): TJSONObject;
+  var
+    ParamsObj, RespObj, ResObj, ItemObj: TJSONObject;
+    ContentArr: TJSONArray;
+    TextPayload: string;
+    Parsed: TJSONValue;
+    IsErr: Boolean;
+  begin
+    ParamsObj := TJSONObject.Create;
+    ParamsObj.AddPair('name', AToolName);
+    if AArgs <> nil then
+      ParamsObj.AddPair('arguments', AArgs)
+    else
+      ParamsObj.AddPair('arguments', TJSONObject.Create);
+    RespObj := SendRpc('tools/call', ParamsObj);
+    try
+      Assert.IsNull(RespObj.Values['error'], 'JSON-RPC error on ' + AToolName + ': ' + RespObj.ToJSON);
+      ResObj := RespObj.GetValue<TJSONObject>('result');
+      IsErr := ResObj.GetValue<Boolean>('isError', False);
+      ContentArr := ResObj.GetValue<TJSONArray>('content');
+      ItemObj := ContentArr.Items[0] as TJSONObject;
+      TextPayload := ItemObj.GetValue<string>('text');
+      Parsed := TJSONObject.ParseJSONValue(TextPayload);
+      Assert.IsNotNull(Parsed, 'Tool text payload is not JSON: ' + TextPayload);
+      Result := Parsed as TJSONObject;
+      if AExpectError then
+        Assert.IsTrue(IsErr, 'Expected error for ' + AToolName + ' but got: ' + TextPayload)
+      else if IsErr then
+      begin
+        try
+          Assert.Fail('Unexpected tool error for ' + AToolName + ': ' + TextPayload);
+        finally
+          Result.Free;
+          Result := nil;
+        end;
+      end;
+    finally
+      RespObj.Free;
+    end;
+  end;
+
+begin
+  ExePath := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'PVDCalcMCP.exe');
+  Assert.IsTrue(TFile.Exists(ExePath), 'PVDCalcMCP.exe not found: ' + ExePath);
+
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcMcpV8Proc_' + TGUID.NewGuid.ToString);
+  WorkRoot := TPath.Combine(TempRoot, 'work');
+  TDirectory.CreateDirectory(WorkRoot);
+  TDirectory.CreateDirectory(TPath.Combine(WorkRoot, 'inbox'));
+  ErrLogPath := TPath.Combine(TempRoot, 'stderr.log');
+  NextId := 0;
+  InRead := 0;
+  InWrite := 0;
+  OutRead := 0;
+  OutWrite := 0;
+  ErrHandle := INVALID_HANDLE_VALUE;
+  FillChar(PI, SizeOf(PI), 0);
+  try
+    CalPath := TPath.Combine(TPath.Combine(WorkRoot, 'inbox'), 'v8_w.csv');
+    WriteProfilm1DCsv(CalPath, [-20.0, 0.0, 20.0], [180.0, 220.0, 180.0]);
+
+    FillChar(SA, SizeOf(SA), 0);
+    SA.nLength := SizeOf(SA);
+    SA.bInheritHandle := True;
+
+    Assert.IsTrue(CreatePipe(InRead, InWrite, @SA, 0), 'CreatePipe stdin failed');
+    Assert.IsTrue(SetHandleInformation(InWrite, HANDLE_FLAG_INHERIT, 0), 'SetHandleInformation stdin failed');
+    Assert.IsTrue(CreatePipe(OutRead, OutWrite, @SA, 0), 'CreatePipe stdout failed');
+    Assert.IsTrue(SetHandleInformation(OutRead, HANDLE_FLAG_INHERIT, 0), 'SetHandleInformation stdout failed');
+
+    ErrHandle := CreateFileW(PWideChar(ErrLogPath), GENERIC_WRITE, FILE_SHARE_READ or FILE_SHARE_WRITE,
+      @SA, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    Assert.AreNotEqual(INVALID_HANDLE_VALUE, ErrHandle, 'CreateFile stderr.log failed');
+
+    FillChar(SI, SizeOf(SI), 0);
+    SI.cb := SizeOf(SI);
+    SI.dwFlags := STARTF_USESTDHANDLES;
+    SI.hStdInput := InRead;
+    SI.hStdOutput := OutWrite;
+    SI.hStdError := ErrHandle;
+
+    CmdLine := Format('"%s" --workdir "%s"', [ExePath, WorkRoot]);
+    UniqueString(CmdLine);
+    Assert.IsTrue(
+      CreateProcessW(nil, PWideChar(CmdLine), nil, nil, True, CREATE_NO_WINDOW,
+        nil, PWideChar(TPath.GetDirectoryName(ExePath)), SI, PI),
+      'CreateProcessW PVDCalcMCP.exe failed: ' + SysErrorMessage(GetLastError));
+
+    CloseHandle(InRead);
+    InRead := 0;
+    CloseHandle(OutWrite);
+    OutWrite := 0;
+    CloseHandle(ErrHandle);
+    ErrHandle := INVALID_HANDLE_VALUE;
+
+    InitResp := SendRpc('initialize', nil);
+    try
+      Assert.AreEqual('pvdcalc',
+        InitResp.GetValue<TJSONObject>('result').GetValue<TJSONObject>('serverInfo').GetValue<string>('name'));
+    finally
+      InitResp.Free;
+    end;
+    SendRpc('notifications/initialized', nil, True);
+
+    ListResp := SendRpc('tools/list', nil);
+    try
+      ToolsArr := ListResp.GetValue<TJSONObject>('result').GetValue<TJSONArray>('tools');
+      Assert.AreEqual(13, ToolsArr.Count, 'Expected 13 tools from PVDCalcMCP.exe');
+    finally
+      ListResp.Free;
+    end;
+
+    HasGpu := TGpuTransportEvaluator.Available(GpuName, GpuErr);
+    DescObj := CallPipeTool('describe_server', TJSONObject.Create);
+    try
+      ServerObj := DescObj.GetValue<TJSONObject>('server');
+      Assert.AreEqual('pvdcalc', ServerObj.GetValue<string>('name'));
+      if HasGpu then
+      begin
+        Assert.IsFalse(ServerObj.Values['gpu'] is TJSONNull, 'Expected non-null gpu in describe_server');
+        Assert.IsTrue(ServerObj.GetValue<Double>('gpu_self_check_thickness_rmse') <=
+          TGpuTransportEvaluator.SelfCheckBound, 'GPU self-check thickness RMSE exceeded bound');
+        Assert.IsTrue(ServerObj.GetValue<Double>('gpu_self_check_energy_rel_diff') <=
+          TGpuTransportEvaluator.SelfCheckEnergyBound, 'GPU self-check energy rel diff exceeded bound');
+      end;
+    finally
+      DescObj.Free;
+    end;
+
+    ProjObj := CallPipeTool('load_project', TJSONObject.Create.AddPair('preset', 'default_ads_c310'));
+    try
+      var GpuEligibleProj := ProjObj.GetValue<TJSONObject>('project').Clone as TJSONObject;
+      try
+        GpuEligibleProj.RemovePair('md_probes').Free;
+        GpuEligibleProj.AddPair('md_probes', TJSONArray.Create);
+        var ChObj := GpuEligibleProj.GetValue<TJSONObject>('chamber');
+        ChObj.RemovePair('blade_enabled').Free;
+        ChObj.AddPair('blade_enabled', TJSONBool.Create(False));
+        ChObj.RemovePair('substrate_width_x_mm').Free;
+        ChObj.AddPair('substrate_width_x_mm', TJSONNumber.Create(80.0));
+        ChObj.RemovePair('substrate_width_y_mm').Free;
+        ChObj.AddPair('substrate_width_y_mm', TJSONNumber.Create(80.0));
+        var SubObj := GpuEligibleProj.GetValue<TJSONObject>('substrate');
+        SubObj.RemovePair('width_x_mm').Free;
+        SubObj.AddPair('width_x_mm', TJSONNumber.Create(80.0));
+        SubObj.RemovePair('width_y_mm').Free;
+        SubObj.AddPair('width_y_mm', TJSONNumber.Create(80.0));
+        var SimObj := GpuEligibleProj.GetValue<TJSONObject>('simulation');
+        SimObj.RemovePair('grid_nx').Free;
+        SimObj.AddPair('grid_nx', TJSONNumber.Create(16));
+        SimObj.RemovePair('grid_ny').Free;
+        SimObj.AddPair('grid_ny', TJSONNumber.Create(16));
+        SimObj.RemovePair('record_blade_packets').Free;
+        SimObj.AddPair('record_blade_packets', TJSONBool.Create(False));
+        SimObj.RemovePair('use_time_sliced_blade').Free;
+        SimObj.AddPair('use_time_sliced_blade', TJSONBool.Create(False));
+
+        FluxCpuObj := CallPipeTool('calc_flux',
+          TJSONObject.Create
+            .AddPair('project', GpuEligibleProj.Clone as TJSONObject)
+            .AddPair('particles', TJSONNumber.Create(200000))
+            .AddPair('seed', TJSONNumber.Create(42))
+            .AddPair('device', 'cpu'));
+        try
+          Assert.AreEqual('CPU', FluxCpuObj.GetValue<string>('device_used'));
+          MeanCpu := FluxCpuObj.GetValue<Double>('mean_thickness_A');
+          Assert.IsTrue(MeanCpu > 0.0);
+        finally
+          FluxCpuObj.Free;
+        end;
+
+        if HasGpu then
+        begin
+          FluxGpuObj := CallPipeTool('calc_flux',
+            TJSONObject.Create
+              .AddPair('project', GpuEligibleProj.Clone as TJSONObject)
+              .AddPair('particles', TJSONNumber.Create(200000))
+              .AddPair('seed', TJSONNumber.Create(42))
+              .AddPair('device', 'gpu'));
+          try
+            Assert.IsTrue(FluxGpuObj.GetValue<string>('device_used').StartsWith('GPU:'),
+              'Expected GPU device_used, got: ' + FluxGpuObj.GetValue<string>('device_used'));
+            MeanGpu := FluxGpuObj.GetValue<Double>('mean_thickness_A');
+            RelDiff := Abs(MeanGpu - MeanCpu) / Max(1.0e-12, MeanCpu);
+            Assert.IsTrue(RelDiff < 0.03,
+              Format('GPU vs CPU mean thickness mismatch: gpu=%.4f cpu=%.4f rel=%.4f',
+                [MeanGpu, MeanCpu, RelDiff]));
+          finally
+            FluxGpuObj.Free;
+          end;
+        end;
+      finally
+        GpuEligibleProj.Free;
+      end;
+    finally
+      ProjObj.Free;
+    end;
+
+    FitArgs := TJSONObject.Create;
+    FitArgs.AddPair('project', BuildFastWFitProjectJson('inbox\v8_w.csv', 6, 3, 4000, 101, True));
+    FitArgs.AddPair('device', 'cpu');
+    FitSubObj := CallPipeTool('fit_chamber', FitArgs);
+    try
+      JobId := FitSubObj.GetValue<string>('job_id');
+    finally
+      FitSubObj.Free;
+    end;
+
+    FitWaitObj := CallPipeTool('job_wait',
+      TJSONObject.Create.AddPair('job_id', JobId).AddPair('wait_s', TJSONNumber.Create(60.0)));
+    try
+      Assert.AreEqual('finished', FitWaitObj.GetValue<string>('state'));
+    finally
+      FitWaitObj.Free;
+    end;
+
+    FitResObj := CallPipeTool('job_result', TJSONObject.Create.AddPair('job_id', JobId));
+    try
+      Assert.IsTrue(FitResObj.GetValue<Double>('best_chi2') >= 0.0);
+    finally
+      FitResObj.Free;
+    end;
+
+    FitArgs := TJSONObject.Create;
+    FitArgs.AddPair('project', BuildFastWFitProjectJson('inbox\v8_w.csv', 24, 200, 30000, 42, True));
+    FitArgs.AddPair('device', 'cpu');
+    CancelSubObj := CallPipeTool('fit_chamber', FitArgs);
+    try
+      JobId := CancelSubObj.GetValue<string>('job_id');
+    finally
+      CancelSubObj.Free;
+    end;
+
+    for Tries := 1 to 100 do
+    begin
+      StatusObj := CallPipeTool('job_status', TJSONObject.Create.AddPair('job_id', JobId));
+      try
+        StateStr := StatusObj.GetValue<string>('state');
+      finally
+        StatusObj.Free;
+      end;
+      if StateStr <> 'queued' then
+        Break;
+      Sleep(20);
+    end;
+
+    CancelObj := CallPipeTool('cancel_job', TJSONObject.Create.AddPair('job_id', JobId));
+    CancelObj.Free;
+
+    CancelWaitObj := CallPipeTool('job_wait',
+      TJSONObject.Create.AddPair('job_id', JobId).AddPair('wait_s', TJSONNumber.Create(10.0)));
+    try
+      Assert.AreEqual('cancelled', CancelWaitObj.GetValue<string>('state'));
+    finally
+      CancelWaitObj.Free;
+    end;
+
+    CloseHandle(InWrite);
+    InWrite := 0;
+
+    WaitRc := WaitForSingleObject(PI.hProcess, 10000);
+    Assert.AreEqual(WAIT_OBJECT_0, WaitRc, 'PVDCalcMCP.exe did not exit within 10 s after stdin close');
+    Assert.IsTrue(GetExitCodeProcess(PI.hProcess, ExitCode), 'GetExitCodeProcess failed');
+    Assert.AreEqual(DWORD(0), ExitCode, 'PVDCalcMCP.exe returned non-zero exit code');
+  finally
+    if InRead <> 0 then CloseHandle(InRead);
+    if InWrite <> 0 then CloseHandle(InWrite);
+    if OutRead <> 0 then CloseHandle(OutRead);
+    if OutWrite <> 0 then CloseHandle(OutWrite);
+    if ErrHandle <> INVALID_HANDLE_VALUE then CloseHandle(ErrHandle);
+    if PI.hProcess <> 0 then
+    begin
+      if WaitForSingleObject(PI.hProcess, 0) <> WAIT_OBJECT_0 then
+        TerminateProcess(PI.hProcess, 1);
+      CloseHandle(PI.hProcess);
+    end;
+    if PI.hThread <> 0 then CloseHandle(PI.hThread);
     if TDirectory.Exists(TempRoot) then
       TDirectory.Delete(TempRoot, True);
   end;

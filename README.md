@@ -2,7 +2,7 @@
 
 > **TL;DR:** `PVDCalc` is an open-source, 100% Pure Embarcadero Delphi 13 Win64 magnetron sputtering simulator. It couples reactive `O2`/`N2` target physics, 3D ZBL/Kr-C gas transport, moving-blade kinematics, and bipolar **substrate** sheaths to generate thickness maps and **LAMMPS** arrival packages.
 
-## Capabilities (Plan 1 & Plan 2 — Core Physics, LFPSO Calibration, Optimization & GPU Transport)
+## Capabilities (Plan 1–3 — Core Physics, LFPSO Calibration, Optimization, GPU Transport & MCP Server)
 
 1. **Generalized Multi-Gas Reactive Target Physics (`PVDCalc.BergReactive.pas`):** Solves steady-state hysteresis sweeps and transient ODEs for arbitrary $\text{M}_x\text{R}_y$ oxides (`SiO2`, `TiO2`, `Al2O3`), nitrides (`TiN`, `Si3N4`, `AlN`, `BN`, `CNx`), and competitive `Ar + O2 + N2` oxynitrides on the $(\theta_{\text{O}}, \theta_{\text{N}})$ simplex, with optional voltage-dependent metallic sputter yield scaling (`yield_voltage_exp`).
 2. **Multi-Species Racetrack and BCA Target Emitter (`PVDCalc.TargetBCA.pas`):** Samples parametric annular Gaussian or imported `Magpylib`/`FEMM` $B$-field CSV racetracks. Emits elemental species for compound targets (`B` and `C` for `B4C`), Thompson/Yamamura sputtered neutrals, Eckstein reflected $\text{Ar}^0$ and dissociatively reflected $\text{O}^0/\text{N}^0$, and cathode-fall negative ions ($\text{O}^-$, optional $\text{CN}^-$ on carbon targets, zero unbound atomic $\text{N}^-$).
@@ -10,7 +10,7 @@
 4. **Bipolar Substrate Bias & Sheath Solver (`PVDCalc.SheathBipolar.pas`):** Models negative bias (Child-Langmuir sheath + 1D Monte Carlo `Ar+`/`O2+`/`N2+` charge-exchange), floating and capacitive insulating **substrates** (`0.5 mm` glass under DC/pulsed-DC/RF), and positive bias via the Baalrud/Lieberman critical area ratio $\mu_c$ (electron-collecting sheath with Boltzmann positive-ion suppression and electron heating vs. global anode lock), plus optional ion-bias resputtering (`include_ion_bias_resputtering`).
 5. **ADS Telemetry, Profilm/XRCX Importers & LFPSO Calibration/Optimization (`PVDCalc.AdsTelemetry.pas`, `PVDCalc.LFPSO.pas`):** Imports ADS `.dsc`/`.rcpx` recipes, ADS telemetry logs (`L3_36`, `L2_5_26`), Profilm 3D ASCII profiles (`.csv`/`.tsv`/`.xyz`), and `X-Ray Calc 3` `.xrcx` ZIP archives (in **Å**). Runs hybrid Lévy-Flight PSO (`fit`) for multi-lift/multi-pressure inverse chamber calibration (Benchmark `V7`) and NNLS/QP linear-blade trajectory (`blade_ramp`) or multi-objective setpoint (`process_setpoints`) optimization (`optimize`).
 6. **Versioned `.pvdx` Projects & LAMMPS / `LEdit` Export (`PVDCalc.ProjectIO.pas`, `PVDCalc.LammpsExport.pas`):** Exports `arrival_summary.json` (fluxes, $J_i/J_n$, post-sheath stress proxies $E_{\text{dep}}$ and $P^*$), normalized 3D/2D arrival distributions, `impacts_schedule.dat` (`units metal`, mass-ratio molecular impact splitting), and stock **LAMMPS** `deposit_stream.in` with synchronized `LEdit` (`## Name:Value` and `#var--->`) headers.
-7. **Headless Win64 CLI & DUnitX Verification Suite (`PVDCalcCLI.exe`, `PVDCalcTests.exe`):** Verifies analytical, physics, importer, GPU, LFPSO, and CLI benchmarks `V1`–`V7` (`0` memory leaks, `0` project compiler warnings).
+7. **Headless Win64 CLI, Stdio MCP Server & DUnitX Verification Suite (`PVDCalcCLI.exe`, `PVDCalcMCP.exe`, `PVDCalcTests.exe`):** Verifies analytical, physics, importer, GPU, LFPSO, CLI, and MCP stdio/sandbox/job benchmarks `V1`–`V8` (`0` memory leaks, `0` project compiler warnings).
 
 ## Building from Source (Embarcadero Delphi 13 Win64)
 
@@ -20,12 +20,18 @@ Run from the repository root:
 build.cmd
 ```
 
-This builds Debug and Release Win64 `out\bin\PVDCalcCLI.exe`, Debug Win64 `out\bin\PVDCalcTests.exe`, and stages `data\` into `out\bin\data\`.
+This builds Debug and Release Win64 `out\bin\PVDCalcCLI.exe` and `out\bin\PVDCalcMCP.exe`, Debug Win64 `out\bin\PVDCalcTests.exe`, and stages `data\` into `out\bin\data\`.
 
-Run the full DUnitX verification suite (`V1`–`V7`):
+Run the full DUnitX verification suite (`V1`–`V8`):
 
 ```cmd
 tests\run_tests.cmd
+```
+
+Run the end-to-end MCP stdio smoke session (`13/13` tools + `inbox\` SHA-256 and `log\calls.jsonl` audit):
+
+```powershell
+pwsh -NoProfile -File smoke\session.ps1
 ```
 
 ## CLI Usage
@@ -41,12 +47,48 @@ out\bin\PVDCalcCLI.exe optimize data\default_ads_c310.pvdx --mode process_setpoi
 out\bin\PVDCalcCLI.exe export-lammps data\default_ads_c310.pvdx --probe 0 --impacts 10000 --out out\run_lammps
 ```
 
+## MCP Server Usage (`PVDCalcMCP.exe`)
+
+`PVDCalcMCP.exe` speaks JSON-RPC 2.0 over UTF-8 stdin/stdout (protocol `2024-11-05`) and confines all reads and writes to `--workdir` (with `inbox\` strictly read-only and optional extra read roots via `--allow-read`).
+
+```json
+{
+  "mcpServers": {
+    "pvdcalc": {
+      "command": "D:\\DelphiProjects\\PVDCalc\\out\\bin\\PVDCalcMCP.exe",
+      "args": [
+        "--workdir", "D:\\Work\\PVDCalcSession",
+        "--allow-read", "D:\\MultilayerLab\\Measurements"
+      ]
+    }
+  }
+}
+```
+
+### Registered MCP Tools (`13`)
+
+| Tool | Mode | Purpose |
+|---|---|---|
+| `describe_server` | Sync | Report server capabilities, live D3D11 GPU self-check status, units, presets, materials, limits, error codes, and tool summaries |
+| `load_project` | Sync | Load and validate a `.pvdx` project by `path`, `projects\<name>.pvdx`, or built-in `preset` (`default_ads_c310`) |
+| `save_project` | Sync | Validate and save a `.pvdx` project inside `--workdir` (refusing `inbox\` writes) |
+| `list_materials` | Sync | List elemental targets, gas entries, and oxide/nitride compound specs from `materials.json` |
+| `calc_flux` | Sync | Run Berg + 3D Monte Carlo transport (`cpu`/`gpu`/`auto`) + bipolar sheath; write thickness CSVs and summary JSON |
+| `calc_reactive_curve` | Sync | Compute Berg reactive poisoning up/down hysteresis sweep for `O2` or `N2` and write CSV |
+| `fit_chamber` | Async | Submit deterministic LFPSO inverse chamber calibration job against Profilm/XRR/ADS calibration datasets |
+| `optimize_process` | Async | Submit NNLS `blade_ramp` trajectory or LFPSO `process_setpoints` multi-objective optimization job |
+| `export_lammps` | Sync | Run transport + sheath and export `arrival_summary.json`, `impacts_schedule.dat`, EAD distributions, and `deposit_stream.in` |
+| `job_status` | Sync | Query current state, iteration, best value, and elapsed time of an async job |
+| `job_wait` | Sync | Block up to `wait_s` (`0`–`900`, default `300`) until a job reaches a terminal state |
+| `job_result` | Sync | Retrieve the final JSON output of a finished async job |
+| `cancel_job` | Sync | Request cooperative cancellation of a queued or running async job |
+
 ## Roadmap
 
 - **Plan 1 (Complete):** VCL-free core physics engine (`Ar + O2 + N2`), `.pvdx` IO, **LAMMPS**/`LEdit` exporter, `PVDCalcCLI.exe`, and DUnitX benchmarks `V1`–`V6`.
 - **Plan 2 (Complete):** LFPSO inverse chamber calibration (`fit`), process and linear-blade optimization (`optimize`), ADS/Profilm/XRR importers, optional D3D11 HLSL compute shader (`--gpu`), and Benchmark `V7`.
-- **Plan 3 (Next):** Stdio JSON-RPC 2.0 MCP server (`PVDCalcMCP.exe`, `13` tools + async jobs) and benchmark `V8`.
-- **Plan 4:** Native Win64 VCL Desktop GUI (`PVDCalc.exe`), offline HTML Help, and Inno Setup 6 installer.
+- **Plan 3 (Complete):** Stdio JSON-RPC 2.0 MCP server (`PVDCalcMCP.exe`, `13` tools + async jobs + `--workdir`/`--allow-read` sandbox), `smoke\session.ps1`, and Benchmark `V8`.
+- **Plan 4 (Next):** Native Win64 VCL Desktop GUI (`PVDCalc.exe`), offline HTML Help, and Inno Setup 6 installer.
 
 ## License
 
