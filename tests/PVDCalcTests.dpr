@@ -15,7 +15,9 @@ uses
   DUnitX.TestFramework,
   PVDCalc.Types in '..\src\core\PVDCalc.Types.pas',
   PVDCalc.Materials in '..\src\core\PVDCalc.Materials.pas',
-  Test.TypesMaterials in 'Test.TypesMaterials.pas';
+  PVDCalc.BergReactive in '..\src\core\PVDCalc.BergReactive.pas',
+  Test.TypesMaterials in 'Test.TypesMaterials.pas',
+  Test.BergReactive in 'Test.BergReactive.pas';
 
 var
   Runner: ITestRunner;

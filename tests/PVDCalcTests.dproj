@@ -88,7 +88,9 @@
         </DelphiCompile>
         <DCCReference Include="..\src\core\PVDCalc.Types.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.Materials.pas"/>
+        <DCCReference Include="..\src\core\PVDCalc.BergReactive.pas"/>
         <DCCReference Include="Test.TypesMaterials.pas"/>
+        <DCCReference Include="Test.BergReactive.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
