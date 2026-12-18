@@ -811,6 +811,7 @@ begin
 
     if HasGrid and (OldCountSum > 0.0) then
     begin
+      NewCounts := nil;
       SetLength(NewCounts, TotalBins);
       NewFlux := 0.0;
       SumE := 0.0;

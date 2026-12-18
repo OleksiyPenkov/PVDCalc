@@ -17,7 +17,9 @@ type
       AEminEv, AEmaxEv: Double): Double;
     function MeanIedEnergy(const ASheath: TSheathResult): Double;
     function MakeSyntheticProbe(AOminusLowFlux, AOminusLowEv,
-      AOminusHighFlux, AOminusHighEv, AOminusHighPolarDeg: Double): TProbeEad3D;
+      AOminusHighFlux, AOminusHighEv, AOminusHighPolarDeg: Double;
+      ACnMinusFlux: Double = 0.0; ACnMinusEv: Double = 250.0;
+      ACnMinusPolarDeg: Double = 10.0): TProbeEad3D;
     function FindProbeSpecies(const AProbe: TProbeEad3D; const AName: string;
       AKind: TSpeciesKind): Integer;
   public
@@ -96,7 +98,8 @@ begin
 end;
 
 function TSheathBipolarTests.MakeSyntheticProbe(AOminusLowFlux, AOminusLowEv,
-  AOminusHighFlux, AOminusHighEv, AOminusHighPolarDeg: Double): TProbeEad3D;
+  AOminusHighFlux, AOminusHighEv, AOminusHighPolarDeg: Double;
+  ACnMinusFlux: Double; ACnMinusEv: Double; ACnMinusPolarDeg: Double): TProbeEad3D;
 const
   NE = 64;
   NT = 32;
@@ -200,6 +203,30 @@ begin
   begin
     Result.Species[1].MeanEnergyEv := SumE / TotalFlux;
     Result.Species[1].MeanPolarRad := SumT / TotalFlux;
+  end;
+
+  if ACnMinusFlux > 0.0 then
+  begin
+    SetLength(Result.Species, 3);
+    Result.Species[2] := Default(TProbeSpeciesEad);
+    Result.Species[2].SpeciesName := 'CN-';
+    Result.Species[2].Kind := skNegativeIon;
+    Result.Species[2].MassAmu := 26.018;
+    Result.Species[2].ChargeSign := -1;
+    SetLength(Result.Species[2].Counts3D, NE * NT * NP);
+    PolarRad := DegToRad(ACnMinusPolarDeg);
+    IE := EnsureRange(1 + Floor((Ln(ACnMinusEv) - LogEMin) * InvLogERange), 0, NE - 1);
+    IT := EnsureRange(Floor(PolarRad / (0.5 * Pi) * NT), 0, NT - 1);
+    ECenter := 0.5 * (Result.EnergyEdgesEv[IE] + Result.EnergyEdgesEv[IE + 1]);
+    TCenter := 0.5 * (Result.PolarEdgesRad[IT] + Result.PolarEdgesRad[IT + 1]);
+    for IP := 0 to NP - 1 do
+    begin
+      BinIdx := (IE * NT + IT) * NP + IP;
+      Result.Species[2].Counts3D[BinIdx] := ACnMinusFlux / NP;
+    end;
+    Result.Species[2].FluxMm2S := ACnMinusFlux;
+    Result.Species[2].MeanEnergyEv := ECenter;
+    Result.Species[2].MeanPolarRad := TCenter;
   end;
 end;
 
@@ -518,7 +545,7 @@ var
   SheathNeg, SheathPos: TSheathResult;
   ProbeNeg, ProbePos: TProbeEad3D;
   InitHighE, InitHighTheta, InitTiFlux, InitTiE, InitOminusFlux: Double;
-  IdxTi, IdxOminus, IdxArPlus, IdxN2Plus, IdxCx, K: Integer;
+  IdxTi, IdxOminus, IdxCnMinus, IdxArPlus, IdxN2Plus, IdxCx, K: Integer;
   SumCounts: Double;
 begin
   InpNeg := MakeBaseInput;
@@ -529,7 +556,7 @@ begin
   InpNeg.PressureN2Pa := MTorrToPa(1.5);
   SheathNeg := SolveBipolarSheath(InpNeg, 1.0e13, 67891);
 
-  ProbeNeg := MakeSyntheticProbe(4.0e11, 60.0, 6.0e11, 300.0, 20.0);
+  ProbeNeg := MakeSyntheticProbe(4.0e11, 60.0, 6.0e11, 300.0, 20.0, 2.5e11, 250.0, 10.0);
   InitTiFlux := ProbeNeg.Species[0].FluxMm2S;
   InitTiE := ProbeNeg.Species[0].MeanEnergyEv;
 
@@ -577,6 +604,16 @@ begin
   for K := 0 to High(ProbeNeg.Species[IdxOminus].Counts3D) do
     SumCounts := SumCounts + ProbeNeg.Species[IdxOminus].Counts3D[K];
   Assert.AreEqual(ProbeNeg.Species[IdxOminus].FluxMm2S, SumCounts, 1.0e6);
+
+  IdxCnMinus := FindProbeSpecies(ProbeNeg, 'CN-', skNegativeIon);
+  Assert.IsTrue(IdxCnMinus >= 0);
+  Assert.AreEqual(2.5e11, ProbeNeg.Species[IdxCnMinus].FluxMm2S, 1.0e8,
+    '250 eV CN- must survive -115 eV barrier with unchanged flux');
+  SumCounts := 0.0;
+  for K := 0 to High(ProbeNeg.Species[IdxCnMinus].Counts3D) do
+    SumCounts := SumCounts + ProbeNeg.Species[IdxCnMinus].Counts3D[K];
+  Assert.AreEqual(ProbeNeg.Species[IdxCnMinus].FluxMm2S, SumCounts, 1.0e6,
+    'CN- 3D histogram sum must equal its own FluxMm2S without O- cross-contamination');
 
   SumCounts := 0.0;
   for K := 0 to High(ProbeNeg.Species[IdxArPlus].Counts3D) do
