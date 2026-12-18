@@ -105,6 +105,26 @@
         <DCCReference Include="..\src\mcp\PVDCalc.McpTools.pas"/>
         <DCCReference Include="..\src\gui\PVDCalc.GuiWorker.pas"/>
         <DCCReference Include="..\src\gui\PVDCalc.PlotRenderer.pas"/>
+        <DCCReference Include="..\src\gui\frame_Chamber3D.pas">
+            <Form>frameChamber3D</Form>
+            <FormType>dfm</FormType>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="..\src\gui\frame_FluxMap.pas">
+            <Form>frameFluxMap</Form>
+            <FormType>dfm</FormType>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="..\src\gui\frame_SheathView.pas">
+            <Form>frameSheathView</Form>
+            <FormType>dfm</FormType>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="..\src\gui\frame_FitView.pas">
+            <Form>frameFitView</Form>
+            <FormType>dfm</FormType>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
         <DCCReference Include="Test.TypesMaterials.pas"/>
         <DCCReference Include="Test.BergReactive.pas"/>
         <DCCReference Include="Test.TargetBCA.pas"/>
@@ -123,6 +143,7 @@
         <DCCReference Include="Test.McpJobs.pas"/>
         <DCCReference Include="Test.McpToolsV8.pas"/>
         <DCCReference Include="Test.GuiWorkerPlots.pas"/>
+        <DCCReference Include="Test.GuiFrames.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

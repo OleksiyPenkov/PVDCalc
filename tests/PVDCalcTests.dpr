@@ -32,6 +32,10 @@ uses
   PVDCalc.McpTools in '..\src\mcp\PVDCalc.McpTools.pas',
   PVDCalc.GuiWorker in '..\src\gui\PVDCalc.GuiWorker.pas',
   PVDCalc.PlotRenderer in '..\src\gui\PVDCalc.PlotRenderer.pas',
+  frame_Chamber3D in '..\src\gui\frame_Chamber3D.pas' {frameChamber3D: TFrame},
+  frame_FluxMap in '..\src\gui\frame_FluxMap.pas' {frameFluxMap: TFrame},
+  frame_SheathView in '..\src\gui\frame_SheathView.pas' {frameSheathView: TFrame},
+  frame_FitView in '..\src\gui\frame_FitView.pas' {frameFitView: TFrame},
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
   Test.BergReactive in 'Test.BergReactive.pas',
   Test.TargetBCA in 'Test.TargetBCA.pas',
@@ -49,7 +53,8 @@ uses
   Test.McpProtocolSandbox in 'Test.McpProtocolSandbox.pas',
   Test.McpJobs in 'Test.McpJobs.pas',
   Test.McpToolsV8 in 'Test.McpToolsV8.pas',
-  Test.GuiWorkerPlots in 'Test.GuiWorkerPlots.pas';
+  Test.GuiWorkerPlots in 'Test.GuiWorkerPlots.pas',
+  Test.GuiFrames in 'Test.GuiFrames.pas';
 
 var
   Runner: ITestRunner;
