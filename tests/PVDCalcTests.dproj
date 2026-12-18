@@ -95,6 +95,7 @@
         <DCCReference Include="..\src\core\PVDCalc.TransportMC.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.SheathBipolar.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.ProjectIO.pas"/>
+        <DCCReference Include="..\src\core\PVDCalc.AdsTelemetry.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.LammpsExport.pas"/>
         <DCCReference Include="..\src\cli\PVDCalc.CliRunner.pas"/>
         <DCCReference Include="Test.TypesMaterials.pas"/>
@@ -106,6 +107,7 @@
         <DCCReference Include="Test.ProjectLammpsIO.pas"/>
         <DCCReference Include="Test.CliPlan1.pas"/>
         <DCCReference Include="Test.ProjectLfpsoSchema.pas"/>
+        <DCCReference Include="Test.AdsTelemetry.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
