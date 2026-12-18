@@ -155,7 +155,7 @@ function ResolveProjectRelativePath(const AProjectPath, ARelOrAbsPath: string): 
 var
   ProjDir, Candidate: string;
 begin
-  if TFile.Exists(ARelOrAbsPath) then
+  if TPath.IsPathRooted(ARelOrAbsPath) then
     Exit(ARelOrAbsPath);
   ProjDir := TPath.GetDirectoryName(TPath.GetFullPath(AProjectPath));
   if ProjDir <> '' then
@@ -164,6 +164,8 @@ begin
     if TFile.Exists(Candidate) then
       Exit(Candidate);
   end;
+  if TFile.Exists(ARelOrAbsPath) then
+    Exit(ARelOrAbsPath);
   Result := ResolveDataFilePath(ARelOrAbsPath);
 end;
 
@@ -488,6 +490,12 @@ begin
     WriteUsage(AOutStream);
     Exit(1);
   end;
+  if Length(AArgs) > 2 then
+  begin
+    WriteStreamLine(AErrStream, 'Unexpected argument for validate: ' + AArgs[2]);
+    WriteUsage(AOutStream);
+    Exit(1);
+  end;
 
   Proj := LoadProjectFromFile(AArgs[1]);
   ValidateProject(Proj, Errors);
@@ -537,7 +545,8 @@ begin
     end
     else if SameText(AArgs[I], '--max-sccm') and (I + 1 < Length(AArgs)) then
     begin
-      if not TryStrToFloat(AArgs[I + 1], MaxSccm, InvFS) then
+      if (not TryStrToFloat(AArgs[I + 1], MaxSccm, InvFS)) or
+         IsNan(MaxSccm) or IsInfinite(MaxSccm) then
       begin
         WriteStreamLine(AErrStream, 'Invalid --max-sccm value: ' + AArgs[I + 1]);
         Exit(1);
@@ -571,7 +580,7 @@ begin
     WriteStreamLine(AErrStream, 'Option --gas must be O2 or N2');
     Exit(1);
   end;
-  if (not HasMaxSccm) or (MaxSccm < 0.0) then
+  if (not HasMaxSccm) or IsNan(MaxSccm) or IsInfinite(MaxSccm) or (MaxSccm < 0.0) then
   begin
     WriteStreamLine(AErrStream, 'Option --max-sccm must be a non-negative number');
     Exit(1);

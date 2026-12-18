@@ -23,6 +23,8 @@ type
     procedure TestCliValidateAndCalcSiO2LvfPreset;
     [Test]
     procedure TestCliReactiveO2AndN2AndExportLammps;
+    [Test]
+    procedure TestCliHardeningAndProjectDirPathPrecedence;
   end;
 
 implementation
@@ -396,6 +398,72 @@ begin
       StdOut, StdErr);
     Assert.AreEqual(0, Code, 'Expected export-lammps on Ti+N2 to return 0; stderr=' + StdErr);
     VerifyLammpsBundleDir(TiN2OutDir, 1000);
+  finally
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+procedure TCliPlan1Tests.TestCliHardeningAndProjectDirPathPrecedence;
+var
+  DefaultPvdxPath, TempRoot, CwdDir, ProjDir, OutDir, CsvPath, PvdxPath, OldDir: string;
+  StdOut, StdErr: string;
+  Code: Integer;
+  Proj: TPvdProject;
+begin
+  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
+  Assert.IsTrue(TFile.Exists(DefaultPvdxPath));
+
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcCliHardening_' + TGuid.NewGuid.ToString);
+  CwdDir := TPath.Combine(TempRoot, 'cwd_dir');
+  ProjDir := TPath.Combine(TempRoot, 'proj_dir');
+  OutDir := TPath.Combine(TempRoot, 'calc_out');
+  TDirectory.CreateDirectory(CwdDir);
+  TDirectory.CreateDirectory(ProjDir);
+  try
+    Code := RunCliCapture(['validate', DefaultPvdxPath, 'unexpected_extra_arg'], StdOut, StdErr);
+    Assert.AreEqual(1, Code, 'validate must reject unexpected trailing arguments with exit 1');
+
+    CsvPath := TPath.Combine(TempRoot, 'bad_reactive.csv');
+    Code := RunCliCapture(
+      ['reactive', DefaultPvdxPath, '--gas', 'O2', '--max-sccm', 'NaN', '--out', CsvPath],
+      StdOut, StdErr);
+    Assert.AreEqual(1, Code, 'reactive --max-sccm NaN must return exit 1');
+
+    Code := RunCliCapture(
+      ['reactive', DefaultPvdxPath, '--gas', 'O2', '--max-sccm', 'INF', '--out', CsvPath],
+      StdOut, StdErr);
+    Assert.AreEqual(1, Code, 'reactive --max-sccm INF must return exit 1');
+
+    TFile.WriteAllText(TPath.Combine(CwdDir, 'bfield.csv'),
+      'not_valid_csv_header' + sLineBreak + 'bad,data' + sLineBreak, TEncoding.UTF8);
+    TFile.WriteAllText(TPath.Combine(ProjDir, 'bfield.csv'),
+      'r_mm,Br_mT,Bz_mT' + sLineBreak +
+      '0.0,0.0,45.0' + sLineBreak +
+      '15.0,18.0,20.0' + sLineBreak +
+      '30.0,32.0,0.0' + sLineBreak +
+      '45.0,12.0,-30.0' + sLineBreak +
+      '50.8,2.0,-40.0' + sLineBreak, TEncoding.UTF8);
+
+    Proj := CreateDefaultAdsC310Project;
+    Proj.Chamber.BladeEnabled := False;
+    Proj.Simulation.RecordBladePackets := False;
+    Proj.Simulation.UseTimeSlicedBlade := False;
+    Proj.Sources[0].UseImportedBField := True;
+    Proj.Sources[0].BFieldCsvPath := 'bfield.csv';
+    PvdxPath := TPath.Combine(ProjDir, 'imported_bfield.pvdx');
+    SaveProjectToFile(Proj, PvdxPath);
+
+    OldDir := GetCurrentDir;
+    try
+      SetCurrentDir(CwdDir);
+      Code := RunCliCapture(['calc', PvdxPath, '--particles', '5000', '--out', OutDir],
+        StdOut, StdErr);
+      Assert.AreEqual(0, Code,
+        'calc must resolve relative b_field_csv_path from project directory before CWD; stderr=' + StdErr);
+    finally
+      SetCurrentDir(OldDir);
+    end;
   finally
     if TDirectory.Exists(TempRoot) then
       TDirectory.Delete(TempRoot, True);

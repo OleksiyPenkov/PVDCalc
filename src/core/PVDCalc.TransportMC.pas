@@ -1542,7 +1542,14 @@ var
   AlphaO, AlphaN: Double;
   SupplyO, SupplyN, DemandO, DemandN, RatioO, RatioN, ThetaO, ThetaN, ThetaM: Double;
   ScaleNet, VmEff, AtomVolEff, DeltaH, NetBatchMetal: Double;
-  PacketCount, NewPacketCount, Offset: Integer;
+  PacketCount, NewPacketCount, Offset, K, Ix, Iy, CellIdx, SpIdx: Integer;
+  CellHasFactor: TArray<Boolean>;
+  CellThetaM, CellThetaO, CellThetaN, CellScaleNet: TArray<Double>;
+  SpecVmM, SpecVmO, SpecVmN: TArray<Double>;
+  SumFactorWeight, SumThetaM, SumThetaO, SumThetaN, SumScaleNet: Double;
+  MeanThetaM, MeanThetaO, MeanThetaN, MeanScaleNet: Double;
+  LocThetaM, LocThetaO, LocThetaN, LocScaleNet, PacketFactor: Double;
+  GapZ, VzAbs, DtGap, XSub, YSub: Double;
   ProbeEdges: TProbeEdges;
   TotalProbeFlux, TotalProbeE, TotalProbePol: TArray<TArray<Double>>;
   TotalProbeCounts: TArray<TArray<TArray<Double>>>;
@@ -1665,6 +1672,17 @@ begin
   SetLength(AccDepFlux, NumCells);
   SetLength(AccThetaOWeighted, NumCells);
   SetLength(AccThetaNWeighted, NumCells);
+  if AConfig.RecordBladePackets then
+  begin
+    SetLength(CellHasFactor, NumCells);
+    SetLength(CellThetaM, NumCells);
+    SetLength(CellThetaO, NumCells);
+    SetLength(CellThetaN, NumCells);
+    SetLength(CellScaleNet, NumCells);
+    SetLength(SpecVmM, NumSpecies);
+    SetLength(SpecVmO, NumSpecies);
+    SetLength(SpecVmN, NumSpecies);
+  end;
 
   NumProbes := Length(AConfig.MdProbes);
   ProbeEdges := BuildProbeEdges;
@@ -1829,8 +1847,16 @@ begin
           Result.FluxBySpecies[S][I] := Result.FluxBySpecies[S][I] +
             BatchTally.FluxBySpecies[S][I] * InvCellArea;
 
+      SumFactorWeight := 0.0;
+      SumThetaM := 0.0;
+      SumThetaO := 0.0;
+      SumThetaN := 0.0;
+      SumScaleNet := 0.0;
+
       for I := 0 to NumCells - 1 do
       begin
+        if AConfig.RecordBladePackets then
+          CellHasFactor[I] := False;
         SumFluxAll[I] := SumFluxAll[I] + BatchTally.SumFluxAll[I];
         SumEnergyFlux[I] := SumEnergyFlux[I] + BatchTally.SumEnergyFlux[I];
         SumPolarFlux[I] := SumPolarFlux[I] + BatchTally.SumPolarFlux[I];
@@ -1911,6 +1937,20 @@ begin
           AccDepFlux[I] := AccDepFlux[I] + NetBatchMetal * CellAreaMm2;
           AccThetaOWeighted[I] := AccThetaOWeighted[I] + ThetaO * BatchMetalTot;
           AccThetaNWeighted[I] := AccThetaNWeighted[I] + ThetaN * BatchMetalTot;
+
+          if AConfig.RecordBladePackets then
+          begin
+            CellHasFactor[I] := True;
+            CellThetaM[I] := ThetaM;
+            CellThetaO[I] := ThetaO;
+            CellThetaN[I] := ThetaN;
+            CellScaleNet[I] := ScaleNet;
+            SumFactorWeight := SumFactorWeight + BatchMetalTot;
+            SumThetaM := SumThetaM + ThetaM * BatchMetalTot;
+            SumThetaO := SumThetaO + ThetaO * BatchMetalTot;
+            SumThetaN := SumThetaN + ThetaN * BatchMetalTot;
+            SumScaleNet := SumScaleNet + ScaleNet * BatchMetalTot;
+          end;
         end;
       end;
 
@@ -1926,6 +1966,92 @@ begin
 
       if AConfig.RecordBladePackets and (BatchTally.BladePacketCount > 0) then
       begin
+        for S := 0 to NumSpecies - 1 do
+        begin
+          SpecVmM[S] := 0.0;
+          SpecVmO[S] := 0.0;
+          SpecVmN[S] := 0.0;
+        end;
+        for J := 0 to High(Shared.BatchSources) do
+          for K := 0 to High(Shared.BatchSources[J].Channels) do
+            if Shared.BatchSources[J].Channels[K].IsDepositingMetal then
+            begin
+              SpIdx := Shared.BatchSources[J].Channels[K].SpeciesIdx;
+              if (SpIdx >= 0) and (SpIdx < NumSpecies) then
+              begin
+                SpecVmM[SpIdx] := Shared.BatchSources[J].VmMetalCm3Mol;
+                SpecVmO[SpIdx] := Shared.BatchSources[J].VmOxideCm3Mol;
+                SpecVmN[SpIdx] := Shared.BatchSources[J].VmNitrideCm3Mol;
+              end;
+            end;
+
+        if SumFactorWeight > 0.0 then
+        begin
+          MeanThetaM := SumThetaM / SumFactorWeight;
+          MeanThetaO := SumThetaO / SumFactorWeight;
+          MeanThetaN := SumThetaN / SumFactorWeight;
+          MeanScaleNet := SumScaleNet / SumFactorWeight;
+        end
+        else
+        begin
+          MeanThetaM := 1.0;
+          MeanThetaO := 0.0;
+          MeanThetaN := 0.0;
+          MeanScaleNet := 1.0;
+        end;
+
+        GapZ := Max(0.0, AConfig.Geometry.BladeGapZMm);
+        for K := 0 to BatchTally.BladePacketCount - 1 do
+        begin
+          LocThetaM := MeanThetaM;
+          LocThetaO := MeanThetaO;
+          LocThetaN := MeanThetaN;
+          LocScaleNet := MeanScaleNet;
+
+          if BatchTally.BladePackets[K].Vz < -1.0e-12 then
+          begin
+            VzAbs := Abs(Double(BatchTally.BladePackets[K].Vz));
+            DtGap := GapZ / VzAbs;
+            XSub := Double(BatchTally.BladePackets[K].Xb) +
+              Double(BatchTally.BladePackets[K].Vx) * DtGap;
+            YSub := Double(BatchTally.BladePackets[K].Yb) +
+              Double(BatchTally.BladePackets[K].Vy) * DtGap;
+            if (XSub >= -Shared.HalfWx) and (XSub <= Shared.HalfWx) and
+               (YSub >= -Shared.HalfWy) and (YSub <= Shared.HalfWy) then
+            begin
+              Ix := Floor((XSub + Shared.HalfWx) * Shared.InvDx);
+              Iy := Floor((YSub + Shared.HalfWy) * Shared.InvDy);
+              if Ix >= GridNx then Ix := GridNx - 1;
+              if Iy >= GridNy then Iy := GridNy - 1;
+              if (Ix >= 0) and (Iy >= 0) then
+              begin
+                CellIdx := Iy * GridNx + Ix;
+                if CellHasFactor[CellIdx] then
+                begin
+                  LocThetaM := CellThetaM[CellIdx];
+                  LocThetaO := CellThetaO[CellIdx];
+                  LocThetaN := CellThetaN[CellIdx];
+                  LocScaleNet := CellScaleNet[CellIdx];
+                end;
+              end;
+            end;
+          end;
+
+          SpIdx := Integer(BatchTally.BladePackets[K].SpeciesIdx);
+          if (SpIdx >= 0) and (SpIdx < NumSpecies) and (SpecVmM[SpIdx] > 0.0) then
+          begin
+            VmEff := LocThetaM * SpecVmM[SpIdx] +
+              LocThetaO * SpecVmO[SpIdx] +
+              LocThetaN * SpecVmN[SpIdx];
+            PacketFactor := (VmEff / SpecVmM[SpIdx]) * LocScaleNet;
+          end
+          else
+            PacketFactor := LocScaleNet;
+
+          BatchTally.BladePackets[K].Weight :=
+            Single(Double(BatchTally.BladePackets[K].Weight) * PacketFactor);
+        end;
+
         PacketCount := Length(Result.BladePackets);
         NewPacketCount := PacketCount + BatchTally.BladePacketCount;
         SetLength(Result.BladePackets, NewPacketCount);

@@ -34,6 +34,8 @@ type
     procedure TestMolecularImpactMassWeightedSplit;
     [Test]
     procedure TestMultiKindSpeciesEadFilenameDisambiguation;
+    [Test]
+    procedure TestPostSheathStressProxiesAndLargeSeedClamping;
   end;
 
 implementation
@@ -414,6 +416,54 @@ begin
   BadProj.Substrate.BiasDuty := 1.2;
   Assert.IsFalse(ValidateProject(BadProj, Errors));
   Assert.IsTrue(Length(Errors) >= 5);
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Gas.GasTempK := NaN;
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'NaN gas_temp_K must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Chamber.ChamberRadiusMm := Infinity;
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'Infinite chamber_radius_mm must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Substrate.IsInsulating := True;
+  BadProj.Substrate.ThicknessMm := 0.0;
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'Insulating substrate with thickness_mm=0 must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Substrate.IsInsulating := True;
+  BadProj.Substrate.EpsilonR := 0.0;
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'Insulating substrate with epsilon_r=0 must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Sources[0].UseImportedBField := False;
+  BadProj.Sources[0].RacetrackSigmaRMm := 0.0;
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'RacetrackSigmaRMm=0 without imported B-field must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Sources[0].UseImportedBField := True;
+  BadProj.Sources[0].BFieldCsvPath := '';
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'Empty BFieldCsvPath with UseImportedBField=True must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Simulation.ChiMinDeg := 180.0;
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'ChiMinDeg >= 180 must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Simulation.DepositionTimeSec := -1.0;
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'Negative DepositionTimeSec must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Chamber.BladeEnabled := True;
+  BadProj.BladeTrajectory.TimesSec := [0.0, 10.0];
+  BadProj.BladeTrajectory.BladePosXMm := [-5.0];
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'Mismatched BladeTrajectory lengths must be rejected');
+
+  BadProj := CreateDefaultAdsC310Project;
+  BadProj.Chamber.BladeEnabled := True;
+  BadProj.BladeTrajectory.TimesSec := [10.0, 5.0];
+  BadProj.BladeTrajectory.BladePosXMm := [-5.0, 5.0];
+  Assert.IsFalse(ValidateProject(BadProj, Errors), 'Decreasing BladeTrajectory TimesSec must be rejected');
 end;
 
 procedure TProjectLammpsIOTests.TestV6LammpsBundleAndLEditSync;
@@ -858,6 +908,198 @@ begin
     Seen3D.Free;
     if TDirectory.Exists(OutDir) then
       TDirectory.Delete(OutDir, True);
+  end;
+end;
+
+procedure TProjectLammpsIOTests.TestPostSheathStressProxiesAndLargeSeedClamping;
+const
+  LARGE_SEED: UInt64 = 9876543210;
+  NE = 64;
+  NT = 32;
+  NP = 36;
+  EMIN = 0.01;
+  EMAX = 1000.0;
+var
+  Proj: TPvdProject;
+  TransportFloat, TransportNeg: TTransportResult;
+  BaseProbe: TProbeEad3D;
+  SheathIn: TSheathInput;
+  SheathFloat, SheathNeg: TSheathResult;
+  OutDirFloat, OutDirNeg: string;
+  SummaryFloat, SummaryNeg: TLammpsExportSummary;
+  JsonValFloat, JsonValNeg: TJSONValue;
+  StressFloat, StressNeg, ExportNeg: TJSONObject;
+  EdepFloat, PStarFloat, EdepNeg, PStarNeg: Double;
+  CmdKeys, CmdVals, EmbKeys, EmbVals: TArray<string>;
+  I, IE, IT, IP: Integer;
+  FoundSeed: Boolean;
+  ParsedSeed, ExpectedScriptSeed, JsonSeed: UInt64;
+begin
+  Proj := CreateDefaultAdsC310Project;
+  Proj.Substrate.IsInsulating := False;
+  Proj.Simulation.SplitMolecularImpacts := False;
+
+  BaseProbe := Default(TProbeEad3D);
+  BaseProbe.Name := 'center';
+  BaseProbe.XMm := 0.0;
+  BaseProbe.YMm := 0.0;
+  BaseProbe.RadiusMm := 3.0;
+  BaseProbe.NumEnergyBins := NE;
+  BaseProbe.NumPolarBins := NT;
+  BaseProbe.NumAzimuthBins := NP;
+  SetLength(BaseProbe.EnergyEdgesEv, NE + 1);
+  BaseProbe.EnergyEdgesEv[0] := 0.0;
+  for I := 1 to NE do
+    BaseProbe.EnergyEdgesEv[I] := EMIN * Power(EMAX / EMIN, (I - 1) / (NE - 1));
+  SetLength(BaseProbe.PolarEdgesRad, NT + 1);
+  for I := 0 to NT do
+    BaseProbe.PolarEdgesRad[I] := (0.5 * Pi) * (I / NT);
+  SetLength(BaseProbe.AzimuthEdgesRad, NP + 1);
+  for I := 0 to NP do
+    BaseProbe.AzimuthEdgesRad[I] := -Pi + (2.0 * Pi) * (I / NP);
+
+  SetLength(BaseProbe.Species, 2);
+  BaseProbe.Species[0] := Default(TProbeSpeciesEad);
+  BaseProbe.Species[0].SpeciesName := 'Si';
+  BaseProbe.Species[0].Kind := skTargetNeutral;
+  BaseProbe.Species[0].MassAmu := 28.085;
+  BaseProbe.Species[0].ChargeSign := 0;
+  BaseProbe.Species[0].FluxMm2S := 2.0e13;
+  BaseProbe.Species[0].MeanEnergyEv := 8.0;
+  BaseProbe.Species[0].MeanPolarRad := 0.35;
+  SetLength(BaseProbe.Species[0].Counts3D, NE * NT * NP);
+  IE := EnsureRange(1 + Floor((Ln(8.0) - Ln(EMIN)) * ((NE - 1) / (Ln(EMAX) - Ln(EMIN)))), 0, NE - 1);
+  IT := EnsureRange(Floor(0.35 / (0.5 * Pi) * NT), 0, NT - 1);
+  for IP := 0 to NP - 1 do
+    BaseProbe.Species[0].Counts3D[(IE * NT + IT) * NP + IP] := 2.0e13 / NP;
+
+  BaseProbe.Species[1] := Default(TProbeSpeciesEad);
+  BaseProbe.Species[1].SpeciesName := 'Ar_refl';
+  BaseProbe.Species[1].Kind := skReflectedGas;
+  BaseProbe.Species[1].MassAmu := 39.948;
+  BaseProbe.Species[1].ChargeSign := 0;
+  BaseProbe.Species[1].FluxMm2S := 2.0e12;
+  BaseProbe.Species[1].MeanEnergyEv := 40.0;
+  BaseProbe.Species[1].MeanPolarRad := 0.4;
+  SetLength(BaseProbe.Species[1].Counts3D, NE * NT * NP);
+  IE := EnsureRange(1 + Floor((Ln(40.0) - Ln(EMIN)) * ((NE - 1) / (Ln(EMAX) - Ln(EMIN)))), 0, NE - 1);
+  IT := EnsureRange(Floor(0.4 / (0.5 * Pi) * NT), 0, NT - 1);
+  for IP := 0 to NP - 1 do
+    BaseProbe.Species[1].Counts3D[(IE * NT + IT) * NP + IP] := 2.0e12 / NP;
+
+  TransportFloat := Default(TTransportResult);
+  TransportFloat.GridNx := 4;
+  TransportFloat.GridNy := 4;
+  SetLength(TransportFloat.DepEnergyPerAtomEv, 16);
+  SetLength(TransportFloat.PeeningMomentumPStar, 16);
+  for I := 0 to 15 do
+  begin
+    TransportFloat.DepEnergyPerAtomEv[I] := 12.0;
+    TransportFloat.PeeningMomentumPStar[I] := 3.5;
+  end;
+  SetLength(TransportFloat.Probe3DEad, 1);
+  TransportFloat.Probe3DEad[0] := BaseProbe;
+  TransportFloat.Probe3DEad[0].Species := Copy(BaseProbe.Species);
+  for I := 0 to High(BaseProbe.Species) do
+    TransportFloat.Probe3DEad[0].Species[I].Counts3D := Copy(BaseProbe.Species[I].Counts3D);
+
+  TransportNeg := Default(TTransportResult);
+  TransportNeg.GridNx := 4;
+  TransportNeg.GridNy := 4;
+  TransportNeg.DepEnergyPerAtomEv := Copy(TransportFloat.DepEnergyPerAtomEv);
+  TransportNeg.PeeningMomentumPStar := Copy(TransportFloat.PeeningMomentumPStar);
+  SetLength(TransportNeg.Probe3DEad, 1);
+  TransportNeg.Probe3DEad[0] := BaseProbe;
+  TransportNeg.Probe3DEad[0].Species := Copy(BaseProbe.Species);
+  for I := 0 to High(BaseProbe.Species) do
+    TransportNeg.Probe3DEad[0].Species[I].Counts3D := Copy(BaseProbe.Species[I].Counts3D);
+
+  SheathIn := Default(TSheathInput);
+  SheathIn.IsInsulating := False;
+  SheathIn.HolderAreaMm2 := Proj.Substrate.HolderAreaMm2;
+  SheathIn.WallAreaMm2 := Proj.Chamber.WallAreaMm2;
+  SheathIn.PlasmaVp0V := 15.0;
+  SheathIn.ElectronTempEv := 2.5;
+  SheathIn.NiScale := 1.0e16;
+  SheathIn.PressureArPa := MTorrToPa(2.0);
+  SheathIn.PressureO2Pa := MTorrToPa(0.5);
+  SheathIn.PressureN2Pa := 0.0;
+  SheathIn.GasTempK := 300.0;
+  SheathIn.DischargePowerW := 250.0;
+  SheathIn.LiftDMm := 100.0;
+  SheathIn.TargetMassAmu := 28.085;
+
+  SheathIn.BiasMode := bmFloating;
+  SheathIn.BiasV := 0.0;
+  SheathFloat := SolveBipolarSheath(SheathIn, 2.0e13, 101);
+  ApplySheathToProbeEad(SheathFloat, TransportFloat.Probe3DEad[0]);
+
+  SheathIn.BiasMode := bmDC;
+  SheathIn.BiasV := -100.0;
+  SheathNeg := SolveBipolarSheath(SheathIn, 2.0e13, 102);
+  ApplySheathToProbeEad(SheathNeg, TransportNeg.Probe3DEad[0]);
+
+  OutDirFloat := TPath.Combine(TPath.GetTempPath,
+    Format('pvdcalc_stress_float_%d', [Random(1000000)]));
+  OutDirNeg := TPath.Combine(TPath.GetTempPath,
+    Format('pvdcalc_stress_neg_%d', [Random(1000000)]));
+  try
+    SummaryFloat := ExportLammpsBundle(OutDirFloat, Proj, TransportFloat, SheathFloat, 0, 500, 42);
+    SummaryNeg := ExportLammpsBundle(OutDirNeg, Proj, TransportNeg, SheathNeg, 0, 500, LARGE_SEED);
+
+    JsonValFloat := TJSONObject.ParseJSONValue(TFile.ReadAllText(SummaryFloat.SummaryJsonPath, TEncoding.UTF8));
+    JsonValNeg := TJSONObject.ParseJSONValue(TFile.ReadAllText(SummaryNeg.SummaryJsonPath, TEncoding.UTF8));
+    try
+      Assert.IsNotNull(JsonValFloat);
+      Assert.IsNotNull(JsonValNeg);
+      StressFloat := TJSONObject(JsonValFloat).GetValue<TJSONObject>('stress_proxies', nil);
+      StressNeg := TJSONObject(JsonValNeg).GetValue<TJSONObject>('stress_proxies', nil);
+      ExportNeg := TJSONObject(JsonValNeg).GetValue<TJSONObject>('export', nil);
+      Assert.IsNotNull(StressFloat);
+      Assert.IsNotNull(StressNeg);
+      Assert.IsNotNull(ExportNeg);
+
+      EdepFloat := StressFloat.GetValue<Double>('E_dep_eV', 0.0);
+      PStarFloat := StressFloat.GetValue<Double>('P_star', 0.0);
+      EdepNeg := StressNeg.GetValue<Double>('E_dep_eV', 0.0);
+      PStarNeg := StressNeg.GetValue<Double>('P_star', 0.0);
+
+      Assert.IsTrue(EdepNeg > EdepFloat,
+        Format('Expected -100 V bias E_dep_eV (%.3f) > floating E_dep_eV (%.3f)', [EdepNeg, EdepFloat]));
+      Assert.IsTrue(PStarNeg > PStarFloat,
+        Format('Expected -100 V bias P_star (%.3f) > floating P_star (%.3f)', [PStarNeg, PStarFloat]));
+
+      JsonSeed := StrToUInt64(Trim(ExportNeg.GetValue('seed').Value));
+      Assert.AreEqual(LARGE_SEED, JsonSeed,
+        'arrival_summary.json must preserve full 64-bit export.seed');
+    finally
+      JsonValNeg.Free;
+      JsonValFloat.Free;
+    end;
+
+    ParseLeditHeaders(SummaryNeg.DepositScriptPath, CmdKeys, CmdVals, EmbKeys, EmbVals);
+    Assert.AreEqual(Length(CmdKeys), Length(EmbKeys));
+    ExpectedScriptSeed := (LARGE_SEED mod UInt64(800000000)) + 1;
+    FoundSeed := False;
+    for I := 0 to High(CmdKeys) do
+    begin
+      Assert.AreEqual(CmdKeys[I], EmbKeys[I]);
+      Assert.AreEqual(CmdVals[I], EmbVals[I]);
+      if CmdKeys[I] = 'SEED' then
+      begin
+        FoundSeed := True;
+        ParsedSeed := StrToUInt64(CmdVals[I]);
+        Assert.IsTrue((ParsedSeed >= 1) and (ParsedSeed <= 800000000),
+          Format('deposit_stream.in SEED %d outside [1, 800000000]', [ParsedSeed]));
+        Assert.AreEqual(ExpectedScriptSeed, ParsedSeed);
+      end;
+    end;
+    Assert.IsTrue(FoundSeed, 'SEED variable missing from deposit_stream.in headers');
+  finally
+    if TDirectory.Exists(OutDirFloat) then
+      TDirectory.Delete(OutDirFloat, True);
+    if TDirectory.Exists(OutDirNeg) then
+      TDirectory.Delete(OutDirNeg, True);
   end;
 end;
 

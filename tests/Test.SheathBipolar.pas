@@ -30,6 +30,8 @@ type
     [Test]
     procedure TestInsulatingGlassDcClamp;
     [Test]
+    procedure TestInsulatingPulsedDcAndRfZeroThicknessClamp;
+    [Test]
     procedure TestV5PulsedDcTwoLevelAndRfBimodal;
     [Test]
     procedure TestV5PositiveBiasRegime3aVsRegime3b;
@@ -398,6 +400,70 @@ begin
   ResFloat := SolveBipolarSheath(Inp, 1.0e13, 34569);
   Assert.AreEqual(ExpectedVf, ResFloat.EffectiveSurfV, 1.0e-6);
   Assert.IsFalse(sfInsulatingDcClamped in ResFloat.Flags);
+end;
+
+procedure TSheathBipolarTests.TestInsulatingPulsedDcAndRfZeroThicknessClamp;
+var
+  Inp, InpMixed: TSheathInput;
+  ResPulse, ResRfThick, ResRfEps, ResMixed: TSheathResult;
+  ExpectedVf: Double;
+  Probe: TProbeEad3D;
+  IdxCx: Integer;
+begin
+  Inp := MakeBaseInput;
+  Inp.IsInsulating := True;
+  Inp.SubThicknessMm := 0.0;
+  Inp.SubEpsilonR := 4.6;
+  Inp.PressureArPa := MTorrToPa(2.0);
+
+  Inp.BiasMode := bmPulsedDC;
+  Inp.BiasV := -100.0;
+  Inp.BiasOffV := 10.0;
+  Inp.BiasDuty := 0.5;
+  ResPulse := SolveBipolarSheath(Inp, 1.0e13, 34601);
+  ExpectedVf := ComputeFloatingPotentialV(Inp.PlasmaVp0V, Inp.ElectronTempEv, ResPulse.EffectiveIonMassAmu);
+  Assert.IsTrue(sfInsulatingDcClamped in ResPulse.Flags,
+    'Insulating pulsed-DC with SubThicknessMm=0 must set sfInsulatingDcClamped');
+  Assert.AreEqual(ExpectedVf, ResPulse.EffectiveSurfV, 0.1,
+    'Insulating pulsed-DC with SubThicknessMm=0 must clamp surface potential to V_f');
+
+  Inp.BiasMode := bmRF;
+  Inp.BiasV := 120.0;
+  Inp.BiasFreqKHz := 13560.0;
+  ResRfThick := SolveBipolarSheath(Inp, 1.0e13, 34602);
+  Assert.IsTrue(sfInsulatingDcClamped in ResRfThick.Flags,
+    'Insulating RF with SubThicknessMm=0 must set sfInsulatingDcClamped');
+  Assert.AreEqual(ExpectedVf, ResRfThick.EffectiveSurfV, 0.1,
+    'Insulating RF with SubThicknessMm=0 must clamp surface potential to V_f');
+  Assert.AreEqual(0.0, ResRfThick.RfBimodalWidthEv, 1.0e-9);
+
+  Inp.SubThicknessMm := 0.5;
+  Inp.SubEpsilonR := 0.0;
+  ResRfEps := SolveBipolarSheath(Inp, 1.0e13, 34603);
+  Assert.IsTrue(sfInsulatingDcClamped in ResRfEps.Flags,
+    'Insulating RF with SubEpsilonR=0 must set sfInsulatingDcClamped');
+  Assert.AreEqual(ExpectedVf, ResRfEps.EffectiveSurfV, 0.1);
+
+  InpMixed := MakeBaseInput;
+  InpMixed.IsInsulating := False;
+  InpMixed.BiasMode := bmPulsedDC;
+  InpMixed.BiasV := -80.0;
+  InpMixed.BiasOffV := 60.0;
+  InpMixed.BiasDuty := 0.2;
+  InpMixed.HolderAreaMm2 := 100.0;
+  InpMixed.WallAreaMm2 := 100000.0;
+  InpMixed.PressureArPa := MTorrToPa(3.0);
+  ResMixed := SolveBipolarSheath(InpMixed, 1.0e13, 34604);
+  Assert.IsTrue(ResMixed.CxNeutralFluxMm2S > 0.0);
+  Assert.IsTrue(sfElectronSheathActive in ResMixed.Flags);
+
+  Probe := MakeSyntheticProbe(0.0, 0.0, 0.0, 0.0, 0.0);
+  ApplySheathToProbeEad(ResMixed, Probe);
+  IdxCx := FindProbeSpecies(Probe, 'SheathCX', skCxNeutral);
+  Assert.IsTrue(IdxCx >= 0);
+  Assert.IsTrue(Probe.Species[IdxCx].MeanEnergyEv > 5.0,
+    Format('Mixed-regime SheathCX mean energy %.2f eV collapsed instead of using upper IED bin energy',
+      [Probe.Species[IdxCx].MeanEnergyEv]));
 end;
 
 procedure TSheathBipolarTests.TestV5PulsedDcTwoLevelAndRfBimodal;

@@ -335,7 +335,22 @@ begin
     (Length(ATransport.DepEnergyPerAtomEv) = ATransport.GridNx * ATransport.GridNy) and
     (Length(ATransport.PeeningMomentumPStar) = ATransport.GridNx * ATransport.GridNy);
 
-  if HaveGridStress then
+  if DepFlux > 0.0 then
+  begin
+    AEdepEv := SumEF / DepFlux;
+    if FilmMassSum > 0.0 then
+      FilmMassRef := FilmMassSum / DepFlux
+    else
+      FilmMassRef := 28.085;
+    SumMom := 0.0;
+    for S := 0 to High(AProbe.Species) do
+      if AProbe.Species[S].FluxMm2S > 0.0 then
+        SumMom := SumMom + AProbe.Species[S].FluxMm2S *
+          Sqrt((Max(1.0e-6, AProbe.Species[S].MassAmu) / FilmMassRef) *
+               Max(0.0, AProbe.Species[S].MeanEnergyEv));
+    APStar := SumMom / DepFlux;
+  end
+  else if HaveGridStress then
   begin
     HalfWx := Max(1.0e-6, 0.5 * AProject.Substrate.WidthXMm);
     HalfWy := Max(1.0e-6, 0.5 * AProject.Substrate.WidthYMm);
@@ -349,25 +364,8 @@ begin
   end
   else
   begin
-    if DepFlux > 0.0 then
-    begin
-      AEdepEv := SumEF / DepFlux;
-      if FilmMassSum > 0.0 then
-        FilmMassRef := FilmMassSum / DepFlux
-      else
-        FilmMassRef := 28.085;
-      SumMom := 0.0;
-      for S := 0 to High(AProbe.Species) do
-        SumMom := SumMom + AProbe.Species[S].FluxMm2S *
-          Sqrt((Max(1.0e-6, AProbe.Species[S].MassAmu) / FilmMassRef) *
-               Max(0.0, AProbe.Species[S].MeanEnergyEv));
-      APStar := SumMom / DepFlux;
-    end
-    else
-    begin
-      AEdepEv := 0.0;
-      APStar := 0.0;
-    end;
+    AEdepEv := 0.0;
+    APStar := 0.0;
   end;
 end;
 
@@ -454,16 +452,18 @@ procedure WriteDepositStreamScript(const APath: string; const AProject: TPvdProj
 var
   Vars: TArray<TLeditVar>;
   I: Integer;
+  ScriptSeed: UInt64;
   InvFS: TFormatSettings;
   SB: TStringBuilder;
 begin
   InvFS := TFormatSettings.Invariant;
+  ScriptSeed := (ASeed mod UInt64(800000000)) + 1;
 
   SetLength(Vars, 7);
   Vars[0].Name := 'N_IMPACTS';
   Vars[0].Value := IntToStr(AExportedRows);
   Vars[1].Name := 'SEED';
-  Vars[1].Value := UIntToStr(ASeed);
+  Vars[1].Value := UIntToStr(ScriptSeed);
   Vars[2].Name := 'Z_RELEASE_A';
   Vars[2].Value := '35.0';
   Vars[3].Name := 'STEPS_PER_IMPACT';

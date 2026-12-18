@@ -754,6 +754,17 @@ begin
   end;
 end;
 
+function IsFiniteDouble(AValue: Double): Boolean; inline;
+begin
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+end;
+
+procedure CheckFinite(AErrList: TList<string>; AValue: Double; const AFieldName: string);
+begin
+  if not IsFiniteDouble(AValue) then
+    AErrList.Add(Format('%s must be finite', [AFieldName]));
+end;
+
 function ValidateProject(const AProject: TPvdProject; out AErrors: TArray<string>): Boolean;
 var
   ErrList: TList<string>;
@@ -761,19 +772,127 @@ var
 begin
   ErrList := TList<string>.Create;
   try
+    CheckFinite(ErrList, AProject.Chamber.ChamberRadiusMm, 'chamber.chamber_radius_mm');
+    CheckFinite(ErrList, AProject.Chamber.ChamberHeightMm, 'chamber.chamber_height_mm');
+    CheckFinite(ErrList, AProject.Chamber.WallAreaMm2, 'chamber.A_wall_mm2');
+    CheckFinite(ErrList, AProject.Chamber.ChimneyRadiusMm, 'chamber.chimney_radius_mm');
+    CheckFinite(ErrList, AProject.Chamber.ChimneyHeightMm, 'chamber.chimney_height_mm');
+    CheckFinite(ErrList, AProject.Chamber.ShutterZMm, 'chamber.shutter_z_mm');
+    CheckFinite(ErrList, AProject.Chamber.SubstrateWidthXMm, 'chamber.substrate_width_x_mm');
+    CheckFinite(ErrList, AProject.Chamber.SubstrateWidthYMm, 'chamber.substrate_width_y_mm');
+    CheckFinite(ErrList, AProject.Chamber.HolderAreaMm2, 'chamber.A_holder_mm2');
+    CheckFinite(ErrList, AProject.Chamber.BladeGapZMm, 'chamber.blade_gap_z_mm');
+    CheckFinite(ErrList, AProject.Chamber.BladeEdgeXMm, 'chamber.blade_edge_x_mm');
+
+    CheckFinite(ErrList, AProject.Gas.PressureArMTorr, 'gas.pressure_Ar_mTorr');
+    CheckFinite(ErrList, AProject.Gas.PressureO2MTorr, 'gas.pressure_O2_mTorr');
+    CheckFinite(ErrList, AProject.Gas.PressureN2MTorr, 'gas.pressure_N2_mTorr');
+    CheckFinite(ErrList, AProject.Gas.FlowArSccm, 'gas.flow_Ar_sccm');
+    CheckFinite(ErrList, AProject.Gas.FlowO2Sccm, 'gas.flow_O2_sccm');
+    CheckFinite(ErrList, AProject.Gas.FlowN2Sccm, 'gas.flow_N2_sccm');
+    CheckFinite(ErrList, AProject.Gas.PumpSpeedLps, 'gas.pump_speed_Lps');
+    CheckFinite(ErrList, AProject.Gas.GasTempK, 'gas.gas_temp_K');
+    CheckFinite(ErrList, AProject.Gas.RarefactionAlpha, 'gas.rarefaction_alpha');
+
+    CheckFinite(ErrList, AProject.Reactive.InitThetaO, 'reactive.init_theta_O');
+    CheckFinite(ErrList, AProject.Reactive.InitThetaN, 'reactive.init_theta_N');
+    CheckFinite(ErrList, AProject.Reactive.OxideOverNitrideDisplacementRate,
+      'reactive.oxide_over_nitride_displacement_rate');
+    CheckFinite(ErrList, AProject.Reactive.AlphaTargetO2, 'reactive.alpha_target_O2');
+    CheckFinite(ErrList, AProject.Reactive.AlphaWallO2, 'reactive.alpha_wall_O2');
+    CheckFinite(ErrList, AProject.Reactive.AlphaTargetN2, 'reactive.alpha_target_N2');
+    CheckFinite(ErrList, AProject.Reactive.AlphaWallN2, 'reactive.alpha_wall_N2');
+
+    CheckFinite(ErrList, AProject.Substrate.WidthXMm, 'substrate.width_x_mm');
+    CheckFinite(ErrList, AProject.Substrate.WidthYMm, 'substrate.width_y_mm');
+    CheckFinite(ErrList, AProject.Substrate.HolderAreaMm2, 'substrate.A_holder_mm2');
+    CheckFinite(ErrList, AProject.Substrate.ThicknessMm, 'substrate.thickness_mm');
+    CheckFinite(ErrList, AProject.Substrate.EpsilonR, 'substrate.epsilon_r');
+    CheckFinite(ErrList, AProject.Substrate.BiasV, 'substrate.bias_V');
+    CheckFinite(ErrList, AProject.Substrate.BiasOffV, 'substrate.bias_V_off');
+    CheckFinite(ErrList, AProject.Substrate.BiasFreqKHz, 'substrate.bias_freq_kHz');
+    CheckFinite(ErrList, AProject.Substrate.BiasDuty, 'substrate.bias_duty');
+
+    CheckFinite(ErrList, AProject.Plasma.Vp0V, 'plasma.Vp0_V');
+    CheckFinite(ErrList, AProject.Plasma.ElectronTempEv, 'plasma.electron_temp_eV');
+    CheckFinite(ErrList, AProject.Plasma.NiScale, 'plasma.ni_scale');
+    CheckFinite(ErrList, AProject.Plasma.MetalIonFrac, 'plasma.metal_ion_frac');
+    CheckFinite(ErrList, AProject.Plasma.DissocO2Frac, 'plasma.dissoc_O2_frac');
+    CheckFinite(ErrList, AProject.Plasma.DissocN2Frac, 'plasma.dissoc_N2_frac');
+
+    CheckFinite(ErrList, AProject.Simulation.ChiMinDeg, 'simulation.chi_min_deg');
+    CheckFinite(ErrList, AProject.Simulation.DepositionTimeSec, 'simulation.deposition_time_sec');
+
     if Length(AProject.Sources) = 0 then
       ErrList.Add('At least one deposition source is required');
 
     for I := 0 to High(AProject.Sources) do
     begin
+      CheckFinite(ErrList, AProject.Sources[I].Pose.CenterXMm, Format('sources[%d].pose.center_x_mm', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].Pose.CenterYMm, Format('sources[%d].pose.center_y_mm', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].Pose.LiftZMm, Format('sources[%d].pose.lift_z_mm', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].Pose.TiltThetaRad, Format('sources[%d].pose.tilt_theta_rad', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].Pose.TiltPhiRad, Format('sources[%d].pose.tilt_phi_rad', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].Pose.TargetRadiusMm, Format('sources[%d].pose.target_radius_mm', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].RacetrackR0Mm, Format('sources[%d].racetrack_r0_mm', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].RacetrackSigmaRMm, Format('sources[%d].racetrack_sigma_r_mm', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].IonCurrentA, Format('sources[%d].ion_current_A', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].DischargePowerW, Format('sources[%d].discharge_power_W', [I]));
+      CheckFinite(ErrList, AProject.Sources[I].NegIonYieldOverride, Format('sources[%d].neg_ion_yield_override', [I]));
+
       if (AProject.Sources[I].Kind = pskEvaporator) or
          (AProject.Sources[I].Pose.Kind = pskEvaporator) then
         ErrList.Add(Format('source_kind_not_implemented: source %d (%s) uses evaporator',
           [I, AProject.Sources[I].Name]));
       if AProject.Sources[I].Pose.TargetRadiusMm <= 0.0 then
         ErrList.Add(Format('Source %d target_radius_mm must be positive', [I]));
+      if AProject.Sources[I].UseImportedBField then
+      begin
+        if Trim(AProject.Sources[I].BFieldCsvPath) = '' then
+          ErrList.Add(Format('Source %d b_field_csv_path must not be empty when use_imported_b_field is true', [I]));
+      end
+      else
+      begin
+        if AProject.Sources[I].RacetrackSigmaRMm <= 0.0 then
+          ErrList.Add(Format('Source %d racetrack_sigma_r_mm must be positive', [I]));
+      end;
       if Trim(AProject.Sources[I].MaterialSymbol) = '' then
         ErrList.Add(Format('Source %d material_symbol must not be empty', [I]));
+    end;
+
+    for I := 0 to High(AProject.MdProbes) do
+    begin
+      CheckFinite(ErrList, AProject.MdProbes[I].XMm, Format('md_probes[%d].x_mm', [I]));
+      CheckFinite(ErrList, AProject.MdProbes[I].YMm, Format('md_probes[%d].y_mm', [I]));
+      CheckFinite(ErrList, AProject.MdProbes[I].RadiusMm, Format('md_probes[%d].radius_mm', [I]));
+      if AProject.MdProbes[I].RadiusMm <= 0.0 then
+        ErrList.Add(Format('Probe %d radius_mm must be positive', [I]));
+    end;
+
+    for I := 0 to High(AProject.BladeTrajectory.TimesSec) do
+      CheckFinite(ErrList, AProject.BladeTrajectory.TimesSec[I],
+        Format('blade_trajectory.times_sec[%d]', [I]));
+    for I := 0 to High(AProject.BladeTrajectory.BladePosXMm) do
+      CheckFinite(ErrList, AProject.BladeTrajectory.BladePosXMm[I],
+        Format('blade_trajectory.blade_pos_x_mm[%d]', [I]));
+
+    if AProject.Chamber.BladeEnabled and
+       ((Length(AProject.BladeTrajectory.TimesSec) > 0) or
+        (Length(AProject.BladeTrajectory.BladePosXMm) > 0)) then
+    begin
+      if Length(AProject.BladeTrajectory.TimesSec) <> Length(AProject.BladeTrajectory.BladePosXMm) then
+        ErrList.Add('blade_trajectory times_sec and blade_pos_x_mm must have equal lengths')
+      else
+      begin
+        for I := 1 to High(AProject.BladeTrajectory.TimesSec) do
+          if IsFiniteDouble(AProject.BladeTrajectory.TimesSec[I - 1]) and
+             IsFiniteDouble(AProject.BladeTrajectory.TimesSec[I]) and
+             (AProject.BladeTrajectory.TimesSec[I] < AProject.BladeTrajectory.TimesSec[I - 1]) then
+          begin
+            ErrList.Add('blade_trajectory times_sec must be non-decreasing');
+            Break;
+          end;
+      end;
     end;
 
     if AProject.Chamber.BladeEnabled and (AProject.Substrate.Motion = smRotate) then
@@ -789,12 +908,23 @@ begin
       ErrList.Add('A_holder_mm2 must be positive');
     if (AProject.Substrate.WidthXMm <= 0.0) or (AProject.Substrate.WidthYMm <= 0.0) then
       ErrList.Add('Substrate dimensions must be positive');
+    if AProject.Substrate.IsInsulating then
+    begin
+      if AProject.Substrate.ThicknessMm <= 0.0 then
+        ErrList.Add('substrate.thickness_mm must be positive when is_insulating is true');
+      if AProject.Substrate.EpsilonR <= 0.0 then
+        ErrList.Add('substrate.epsilon_r must be positive when is_insulating is true');
+    end;
     if AProject.Simulation.GridNx <= 0 then
       ErrList.Add('grid_nx must be positive');
     if AProject.Simulation.GridNy <= 0 then
       ErrList.Add('grid_ny must be positive');
     if AProject.Simulation.NumParticles <= 0 then
       ErrList.Add('num_particles must be positive');
+    if (AProject.Simulation.ChiMinDeg <= 0.0) or (AProject.Simulation.ChiMinDeg >= 180.0) then
+      ErrList.Add('chi_min_deg must be within (0, 180)');
+    if AProject.Simulation.DepositionTimeSec < 0.0 then
+      ErrList.Add('deposition_time_sec must be non-negative');
     if (AProject.Substrate.BiasDuty < 0.0) or (AProject.Substrate.BiasDuty > 1.0) then
       ErrList.Add('bias_duty must be within [0, 1]');
     if AProject.Gas.GasTempK <= 0.0 then

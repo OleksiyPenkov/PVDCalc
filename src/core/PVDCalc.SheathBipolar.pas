@@ -272,7 +272,7 @@ begin
   end
   else if ACtx.AreaRatioRhoA < ACtx.MuC then
   begin
-    AVpV := ACtx.Vp0V + ACtx.TeEv * Ln(1.0 / (1.0 - (ACtx.AreaRatioRhoA / ACtx.MuC)));
+    AVpV := ACtx.Vp0V + ACtx.TeEv * Ln(1.0 / Max(1.0e-12, 1.0 - (ACtx.AreaRatioRhoA / ACtx.MuC)));
     if ASurfV > AVpV then
     begin
       AIsElectronSheath := True;
@@ -520,9 +520,15 @@ begin
         Result := EvaluateSingleSurfacePotential(Ctx, AInput.BiasV, 0.0, 0.0, ASeed);
 
     bmPulsedDC:
+      if AInput.IsInsulating and ((AInput.SubThicknessMm <= 0.0) or (AInput.SubEpsilonR <= 0.0)) then
+      begin
+        Result := EvaluateSingleSurfacePotential(Ctx, Ctx.VfV, 0.0, 0.0, ASeed);
+        Include(Result.Flags, sfInsulatingDcClamped);
+      end
+      else
       begin
         Duty := EnsureRange(AInput.BiasDuty, 0.0, 1.0);
-        if AInput.IsInsulating and (AInput.SubThicknessMm > 0.0) and (AInput.SubEpsilonR > 0.0) then
+        if AInput.IsInsulating then
         begin
           CSub := EPS0_SI * AInput.SubEpsilonR / (AInput.SubThicknessMm * 1.0e-3);
           AlphaC := 1.0;
@@ -599,9 +605,15 @@ begin
       end;
 
     bmRF:
+      if AInput.IsInsulating and ((AInput.SubThicknessMm <= 0.0) or (AInput.SubEpsilonR <= 0.0)) then
+      begin
+        Result := EvaluateSingleSurfacePotential(Ctx, Ctx.VfV, 0.0, 0.0, ASeed);
+        Include(Result.Flags, sfInsulatingDcClamped);
+      end
+      else
       begin
         VrfEff := Abs(AInput.BiasV);
-        if AInput.IsInsulating and (AInput.SubThicknessMm > 0.0) and (AInput.SubEpsilonR > 0.0) then
+        if AInput.IsInsulating then
         begin
           CSub := EPS0_SI * AInput.SubEpsilonR / (AInput.SubThicknessMm * 1.0e-3);
           for Iter := 1 to 20 do
@@ -907,7 +919,20 @@ begin
 
   if ASheath.CxNeutralFluxMm2S > 0.0 then
   begin
-    CxMaxE := Max(1.0, ASheath.SheathDropV);
+    CxMaxE := ASheath.SheathDropV;
+    if ((CxMaxE <= 1.0) or (sfElectronSheathActive in ASheath.Flags)) and
+       (Length(ASheath.IonIedBinsEv) > 0) then
+    begin
+      for K := High(ASheath.IonIedBinsEv) downto 0 do
+        if (K <= High(ASheath.IonIedWeights)) and (ASheath.IonIedWeights[K] > 0.0) then
+        begin
+          CxMaxE := Max(CxMaxE, ASheath.IonIedBinsEv[K]);
+          Break;
+        end;
+      if CxMaxE <= 1.0 then
+        CxMaxE := Max(CxMaxE, ASheath.IonIedBinsEv[High(ASheath.IonIedBinsEv)]);
+    end;
+    CxMaxE := Max(1.0, CxMaxE);
     SetLength(CxBins, 64);
     SetLength(CxWeights, 64);
     CxSumW := 0.0;

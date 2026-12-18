@@ -35,6 +35,8 @@ type
     [Test]
     procedure TestV2MovingBladePenumbraFastVsExactAndTimeSliced;
     [Test]
+    procedure TestReactiveSiO2ResputteringBladeFastVsTimeSliced;
+    [Test]
     procedure TestSubstrateRotateCosputterAndReactiveDensity;
     [Test]
     procedure TestOneMillionParticlesDeterminismAndTiming;
@@ -563,6 +565,119 @@ begin
   Assert.IsTrue(NrmseGas < 0.015,
     Format('V2(b) 2 mTorr Ar moving-blade fast vs time-sliced NRMSE %.4f%% exceeded 1.5%%',
       [NrmseGas * 100.0]));
+end;
+
+procedure TTransportGeometryTests.TestReactiveSiO2ResputteringBladeFastVsTimeSliced;
+const
+  BLADE_GAP = 0.3;
+  GAS_D = 80.0;
+  GAS_WX = 30.0;
+  GAS_WY = 40.0;
+  GAS_NX = 16;
+var
+  SiMat: TMaterialEntry;
+  CfgFast, CfgSliced, CfgNoResp, CfgMetal: TTransportConfig;
+  ResFast, ResSliced, ResNoResp, ResMetal: TTransportResult;
+  SweepTraj: TBladeTrajectory;
+  FastMap, FastMetalMap: TArray<Double>;
+  Ix: Integer;
+  SumFast, SumSliced, SumNoResp, SumMetal, RelErr, Nrmse, OxRatio: Double;
+begin
+  SiMat := LoadMaterial('Si');
+
+  SetLength(SweepTraj.TimesSec, 2);
+  SetLength(SweepTraj.BladePosXMm, 2);
+  SweepTraj.TimesSec[0] := 0.0;
+  SweepTraj.TimesSec[1] := 10.0;
+  SweepTraj.BladePosXMm[0] := -7.5;
+  SweepTraj.BladePosXMm[1] := 7.5;
+
+  CfgFast := Default(TTransportConfig);
+  CfgFast.Geometry := MakeDefaultGeometry(GAS_WX, GAS_WY);
+  CfgFast.Geometry.BladeEnabled := True;
+  CfgFast.Geometry.BladeGapZMm := BLADE_GAP;
+  CfgFast.Geometry.BladeEdgeXMm := -7.5;
+  CfgFast.SourceMode := srmSequential;
+  SetLength(CfgFast.Sources, 1);
+  CfgFast.Sources[0] := MakeDefaultSource(SiMat, GAS_D, 30.0, 7.0, 650.0, 0.65);
+  CfgFast.Sources[0].BergState.ThetaTargetO := 0.8;
+  CfgFast.SubstrateMotion := smStatic;
+  CfgFast.PressureArPa := MTorrToPa(2.0);
+  CfgFast.PressureO2Pa := MTorrToPa(1.5);
+  CfgFast.PressureN2Pa := 0.0;
+  CfgFast.GasTempK := 300.0;
+  CfgFast.RarefactionAlpha := 0.0;
+  CfgFast.Potential := pmZBL;
+  CfgFast.ChiMinDeg := 1.0;
+  CfgFast.GridNx := GAS_NX;
+  CfgFast.GridNy := 1;
+  CfgFast.NumParticles := 2000000;
+  CfgFast.DepositionTimeSec := 10.0;
+  CfgFast.IncludeResputtering := True;
+  CfgFast.RecordBladePackets := True;
+  CfgFast.UseTimeSlicedBlade := False;
+  CfgFast.Seed := 31001;
+  CfgFast.NumThreads := 0;
+
+  ResFast := RunTransportMC(CfgFast);
+  Assert.IsTrue(Length(ResFast.BladePackets) > 5000, 'Expected recorded blade packets in reactive run');
+  FastMap := EvaluateBladeTrajectoryFast(ResFast.BladePackets, SweepTraj,
+    BLADE_GAP, GAS_NX, 1, GAS_WX, GAS_WY);
+
+  CfgSliced := CfgFast;
+  CfgSliced.RecordBladePackets := False;
+  CfgSliced.UseTimeSlicedBlade := True;
+  CfgSliced.BladeTrajectory := SweepTraj;
+  CfgSliced.Seed := 31002;
+  ResSliced := RunTransportMC(CfgSliced);
+
+  CfgNoResp := CfgSliced;
+  CfgNoResp.IncludeResputtering := False;
+  CfgNoResp.Seed := 31002;
+  ResNoResp := RunTransportMC(CfgNoResp);
+
+  CfgMetal := CfgFast;
+  CfgMetal.Sources[0].BergState.ThetaTargetO := 0.0;
+  CfgMetal.PressureO2Pa := 0.0;
+  CfgMetal.IncludeResputtering := False;
+  CfgMetal.NumParticles := 400000;
+  CfgMetal.Seed := 31003;
+  ResMetal := RunTransportMC(CfgMetal);
+  FastMetalMap := EvaluateBladeTrajectoryFast(ResMetal.BladePackets, SweepTraj,
+    BLADE_GAP, GAS_NX, 1, GAS_WX, GAS_WY);
+
+  SumFast := 0.0;
+  SumSliced := 0.0;
+  SumNoResp := 0.0;
+  SumMetal := 0.0;
+  for Ix := 0 to GAS_NX - 1 do
+  begin
+    SumFast := SumFast + FastMap[Ix];
+    SumSliced := SumSliced + ResSliced.ThicknessAngstrom[Ix];
+    SumNoResp := SumNoResp + ResNoResp.ThicknessAngstrom[Ix];
+    SumMetal := SumMetal + FastMetalMap[Ix];
+  end;
+
+  Assert.IsTrue(SumSliced > 0.0, 'Time-sliced reactive thickness must be positive');
+  Assert.IsTrue(SumSliced < SumNoResp * 0.995,
+    'Resputtering must reduce reactive SiO2 ramp thickness');
+  Assert.IsTrue(ResSliced.SubstrateThetaO[GAS_NX - 1] > 0.9,
+    'Exposed Si + O2 region must be heavily oxidized');
+
+  OxRatio := (FastMap[GAS_NX - 1] / Max(1.0e-9, ResFast.FluxBySpecies[FindSpeciesIndex(ResFast, 'Si', skTargetNeutral)][GAS_NX - 1])) /
+    (FastMetalMap[GAS_NX - 1] / Max(1.0e-9, ResMetal.FluxBySpecies[FindSpeciesIndex(ResMetal, 'Si', skTargetNeutral)][GAS_NX - 1]));
+  Assert.IsTrue(OxRatio > 1.8,
+    Format('Reactive blade packet thickness-per-Si ratio %.3f failed to capture SiO2 molar volume expansion', [OxRatio]));
+
+  RelErr := Abs(SumFast - SumSliced) / SumSliced;
+  Nrmse := ComputeNormalizedRmse(FastMap, ResSliced.ThicknessAngstrom);
+  Assert.IsTrue(RelErr < 0.03,
+    Format('Reactive SiO2+resputtering blade fast vs time-sliced mean relative error %.4f%% exceeded 3.0%%',
+      [RelErr * 100.0]));
+  Assert.IsTrue(Nrmse < 0.03,
+    Format('Reactive SiO2+resputtering blade fast vs time-sliced NRMSE %.4f%% exceeded 3.0%%',
+      [Nrmse * 100.0]));
+  Assert.IsTrue(SumMetal > 0.0);
 end;
 
 procedure TTransportGeometryTests.TestSubstrateRotateCosputterAndReactiveDensity;
