@@ -91,10 +91,13 @@
         <DCCReference Include="..\src\core\PVDCalc.BergReactive.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.TargetBCA.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.ScatteringZBL.pas"/>
+        <DCCReference Include="..\src\core\PVDCalc.Geometry.pas"/>
+        <DCCReference Include="..\src\core\PVDCalc.TransportMC.pas"/>
         <DCCReference Include="Test.TypesMaterials.pas"/>
         <DCCReference Include="Test.BergReactive.pas"/>
         <DCCReference Include="Test.TargetBCA.pas"/>
         <DCCReference Include="Test.ScatteringZBL.pas"/>
+        <DCCReference Include="Test.TransportGeometry.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

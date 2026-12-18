@@ -1,0 +1,2123 @@
+unit PVDCalc.TransportMC;
+
+interface
+
+uses
+  System.SysUtils, System.Classes, System.Math, System.Diagnostics,
+  PVDCalc.Types, PVDCalc.Materials, PVDCalc.BergReactive,
+  PVDCalc.TargetBCA, PVDCalc.ScatteringZBL, PVDCalc.Geometry;
+
+type
+  TSourceConfig = record
+    Pose: TSourcePose;
+    Material: TMaterialEntry;
+    Racetrack: TRacetrackProfile;
+    IonCurrentA: Double;
+    BergState: TBergState;
+    NegIonYieldOverride: Double;
+  end;
+
+  TMdProbeSpec = record
+    Name: string;
+    XMm: Double;
+    YMm: Double;
+    RadiusMm: Double;
+  end;
+
+  TBladePlanePacket = record
+    Xb, Yb, Vx, Vy, Vz, EnergyEv: Single;
+    SpeciesIdx: Byte;
+    Weight: Single;
+  end;
+
+  TTransportConfig = record
+    Geometry: TChamberGeometry;
+    SourceMode: TSourceMode;
+    Sources: TArray<TSourceConfig>;
+    SubstrateMotion: TSubstrateMotion;
+    PressureArPa: Double;
+    PressureO2Pa: Double;
+    PressureN2Pa: Double;
+    GasTempK: Double;
+    RarefactionAlpha: Double;
+    Potential: TPotentialModel;
+    ChiMinDeg: Double;
+    GridNx: Integer;
+    GridNy: Integer;
+    NumParticles: Int64;
+    DepositionTimeSec: Double;
+    IncludeResputtering: Boolean;
+    RecordBladePackets: Boolean;
+    UseTimeSlicedBlade: Boolean;
+    BladeTrajectory: TBladeTrajectory;
+    MdProbes: TArray<TMdProbeSpec>;
+    Seed: UInt64;
+    NumThreads: Integer;
+  end;
+
+  TTransportResult = record
+    GridNx: Integer;
+    GridNy: Integer;
+    SpeciesNames: TArray<string>;
+    SpeciesKinds: TArray<TSpeciesKind>;
+    SpeciesMassesAmu: TArray<Double>;
+    SpeciesChargeSigns: TArray<ShortInt>;
+    ThicknessAngstrom: TArray<Double>;
+    FluxBySpecies: TArray<TArray<Double>>;
+    MeanEnergyEv: TArray<Double>;
+    MeanPolarRad: TArray<Double>;
+    DepEnergyPerAtomEv: TArray<Double>;
+    PeeningMomentumPStar: TArray<Double>;
+    SubstrateThetaO: TArray<Double>;
+    SubstrateThetaN: TArray<Double>;
+    Probe3DEad: TArray<TProbeEad3D>;
+    BladePackets: TArray<TBladePlanePacket>;
+    GasTempProfileK: TArray<Double>;
+    TotalGasCollisions: Int64;
+    ElapsedMs: Double;
+  end;
+
+function RunTransportMC(const AConfig: TTransportConfig): TTransportResult;
+
+function EvaluateBladeTrajectoryFast(const APackets: TArray<TBladePlanePacket>;
+  const ATraj: TBladeTrajectory; ABladeGapZMm: Double;
+  AGridNx, AGridNy: Integer; AWidthXMm, AWidthYMm: Double): TArray<Double>;
+
+implementation
+
+uses
+  System.Generics.Collections;
+
+const
+  NUM_GAS = 3;
+  NUM_Z_SLICES = 32;
+  PROBE_E_BINS = 64;
+  PROBE_THETA_BINS = 32;
+  PROBE_PHI_BINS = 36;
+  PROBE_TOTAL_BINS = PROBE_E_BINS * PROBE_THETA_BINS * PROBE_PHI_BINS;
+  PROBE_E_MIN_EV = 0.01;
+  PROBE_E_MAX_EV = 1000.0;
+
+  AVOGADRO = 6.02214076e23;
+  MASS_O_AMU = 15.999;
+  MASS_N_AMU = 14.007;
+  MASS_O2_AMU = 31.998;
+  MASS_N2_AMU = 28.014;
+  MASS_CN_AMU = 26.018;
+  Z_O = 8;
+  Z_N = 7;
+  Z_AR = 18;
+  Z_CN = 7;
+
+  MAX_COLLISIONS_PER_PARTICLE = 2000;
+  MAX_STEPS_PER_PARTICLE = 50000;
+  PASS1_MAX_PARTICLES = 150000;
+  ROTATE_SAMPLES = 128;
+
+type
+  TSpeciesInfo = record
+    Name: string;
+    Kind: TSpeciesKind;
+    AtomicNumberZ: Integer;
+    MassAmu: Double;
+    ChargeSign: ShortInt;
+    IsDepositingMetal: Boolean;
+    IsReactiveO: Boolean;
+    IsReactiveN: Boolean;
+    StripKind: Byte;
+    StrippedSpeciesIdx: Integer;
+    LutGroupIdx: Integer;
+  end;
+
+  TLutGroup = record
+    AtomicNumberZ: Integer;
+    MassAmu: Double;
+    Luts: array[0..NUM_GAS - 1] of TScatteringPairLUT;
+    MuAmu: array[0..NUM_GAS - 1] of Double;
+    SigmaMaxMm2: array[0..NUM_GAS - 1] of Double;
+  end;
+
+  TSourceChannel = record
+    SpeciesIdx: Integer;
+    Kind: TSpeciesKind;
+    SpeciesName: string;
+    RatePerS: Double;
+    CumProb: Double;
+    IsDepositingMetal: Boolean;
+    AtomVolAngstromMm2: Double;
+  end;
+
+  TPreparedSource = record
+    BatchIdx: Integer;
+    Config: TSourceConfig;
+    Rates: TTargetEmissionRates;
+    Channels: TArray<TSourceChannel>;
+    TotalRatePerS: Double;
+    VmMetalCm3Mol: Double;
+    VmOxideCm3Mol: Double;
+    VmNitrideCm3Mol: Double;
+    StoichRatioO: Double;
+    StoichRatioN: Double;
+    AlphaWallO: Double;
+    AlphaWallN: Double;
+    FilmZ: Integer;
+    FilmMassAmu: Double;
+    FilmUsEv: Double;
+  end;
+
+  TProbeEdges = record
+    LogEMin: Double;
+    InvLogERange: Double;
+    EnergyEdgesEv: TArray<Double>;
+    PolarEdgesRad: TArray<Double>;
+    AzimuthEdgesRad: TArray<Double>;
+  end;
+
+  TTransportShared = record
+    Geometry: TChamberGeometry;
+    GridNx: Integer;
+    GridNy: Integer;
+    NumCells: Integer;
+    HalfWx: Double;
+    HalfWy: Double;
+    InvDx: Double;
+    InvDy: Double;
+    CellAreaMm2: Double;
+    DepositionTimeSec: Double;
+    IncludeResputtering: Boolean;
+    RecordBladePackets: Boolean;
+    UseTimeSlicedBlade: Boolean;
+    BladeTrajectory: TBladeTrajectory;
+    TrajHasSpan: Boolean;
+    TrajT0: Double;
+    TrajDt: Double;
+    BladeMarginX: Double;
+    BladeMarginY: Double;
+    HasGas: Boolean;
+    GasTempK: Double;
+    GasMixture: TMultiGasMixture;
+    GasActive: array[0..NUM_GAS - 1] of Boolean;
+    GasNMaxMm3: array[0..NUM_GAS - 1] of Double;
+    GasSigmaVBase: array[0..NUM_GAS - 1] of Double;
+    TotalNMaxMm3: Double;
+    ZRefMm: Double;
+    InvDzSlice: Double;
+    GasTempSlices: array[0..NUM_Z_SLICES - 1] of Double;
+    Species: TArray<TSpeciesInfo>;
+    LutGroups: TArray<TLutGroup>;
+    BatchSources: TArray<TPreparedSource>;
+    FilmZRef: Integer;
+    FilmMassRef: Double;
+    FilmUsRef: Double;
+    MdProbes: TArray<TMdProbeSpec>;
+    ProbeEdges: TProbeEdges;
+    IsPass1: Boolean;
+  end;
+  PTransportShared = ^TTransportShared;
+
+  TWorkerTally = record
+    FluxBySpecies: TArray<TArray<Double>>;
+    SourceMetalFlux: TArray<TArray<Double>>;
+    ResputterFlux: TArray<Double>;
+    SumFluxAll: TArray<Double>;
+    SumEnergyFlux: TArray<Double>;
+    SumPolarFlux: TArray<Double>;
+    SumMomentumFlux: TArray<Double>;
+    EnergyLossSlices: array[0..NUM_Z_SLICES - 1] of Double;
+    ProbeFlux: TArray<TArray<Double>>;
+    ProbeEnergyFlux: TArray<TArray<Double>>;
+    ProbePolarFlux: TArray<TArray<Double>>;
+    ProbeCounts: TArray<TArray<TArray<Double>>>;
+    BladePackets: TArray<TBladePlanePacket>;
+    BladePacketCount: Integer;
+    TotalCollisions: Int64;
+  end;
+  PWorkerTally = ^TWorkerTally;
+
+  TTransportWorker = class(TThread)
+  private
+    FShared: PTransportShared;
+    FTally: PWorkerTally;
+    FParticlesPerSource: Int64;
+    FTotalParticlesPerSource: Int64;
+    FWeightScale: Double;
+    FRng: TXoshiro256;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(AShared: PTransportShared; ATally: PWorkerTally;
+      AParticlesPerSource, ATotalParticlesPerSource: Int64;
+      AWeightScale: Double; const ARng: TXoshiro256);
+  end;
+
+function CloneMaterialForThread(const ASrc: TMaterialEntry): TMaterialEntry;
+var
+  I: Integer;
+begin
+  Result := ASrc;
+  UniqueString(Result.Symbol);
+  UniqueString(Result.Oxide.Formula);
+  UniqueString(Result.Oxide.NegIonSpecies);
+  UniqueString(Result.Nitride.Formula);
+  UniqueString(Result.Nitride.NegIonSpecies);
+  if Length(ASrc.Components) > 0 then
+  begin
+    SetLength(Result.Components, Length(ASrc.Components));
+    for I := 0 to High(ASrc.Components) do
+    begin
+      Result.Components[I] := ASrc.Components[I];
+      UniqueString(Result.Components[I].Symbol);
+    end;
+  end;
+end;
+
+function CloneRatesForThread(const ASrc: TTargetEmissionRates): TTargetEmissionRates;
+var
+  I: Integer;
+begin
+  Result := ASrc;
+  UniqueString(Result.NegIonSpecies);
+  if Length(ASrc.SputteredRatesPerS) > 0 then
+  begin
+    SetLength(Result.SputteredRatesPerS, Length(ASrc.SputteredRatesPerS));
+    for I := 0 to High(ASrc.SputteredRatesPerS) do
+    begin
+      Result.SputteredRatesPerS[I] := ASrc.SputteredRatesPerS[I];
+      UniqueString(Result.SputteredRatesPerS[I].SpeciesName);
+    end;
+  end;
+end;
+
+function CloneChannelsForThread(const ASrc: TArray<TSourceChannel>): TArray<TSourceChannel>;
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(ASrc));
+  for I := 0 to High(ASrc) do
+  begin
+    Result[I] := ASrc[I];
+    UniqueString(Result[I].SpeciesName);
+  end;
+end;
+
+function ComputeYamamuraResputterYield(AZ1: Integer; AM1: Double;
+  AZ2: Integer; AM2, AUsEv, AEnergyEv, APolarRad: Double): Double; inline;
+var
+  Gamma, Eth, ZTerm, Eps, SqrtEps, SnRed, SnPhys, Alpha, Ratio, Y0: Double;
+  CosTheta, AngFactor, ExpArg: Double;
+begin
+  if (AEnergyEv <= AUsEv) or (AUsEv <= 0.0) or (AM1 <= 0.0) or (AM2 <= 0.0) or
+     (AZ1 <= 0) or (AZ2 <= 0) then
+    Exit(0.0);
+
+  Gamma := 4.0 * AM1 * AM2 / Sqr(AM1 + AM2);
+  Eth := Max(AUsEv, 2.0 * AUsEv / Max(0.1, Gamma));
+  if AEnergyEv <= Eth then
+    Exit(0.0);
+
+  ZTerm := Sqrt(Power(AZ1, 2.0 / 3.0) + Power(AZ2, 2.0 / 3.0));
+  Eps := (0.03255 / (AZ1 * AZ2 * ZTerm)) * (AM2 / (AM1 + AM2)) * AEnergyEv;
+  if Eps <= 0.0 then
+    Exit(0.0);
+
+  SqrtEps := Sqrt(Eps);
+  SnRed := (3.441 * SqrtEps * Ln(Eps + 2.718281828459045)) /
+    (1.0 + 6.355 * SqrtEps + Eps * (6.882 * SqrtEps - 1.708));
+  if SnRed <= 0.0 then
+    Exit(0.0);
+
+  SnPhys := 84.78 * (AZ1 * AZ2 / ZTerm) * (AM1 / (AM1 + AM2)) * SnRed;
+  Ratio := AM2 / AM1;
+  Alpha := EnsureRange(0.249 * Power(Ratio, 0.56) + 0.0035 * Power(Ratio, 1.5), 0.15, 1.5);
+  Y0 := (0.042 * 0.6 * Alpha * SnPhys / AUsEv) * Power(1.0 - Sqrt(Eth / AEnergyEv), 2.5);
+  if Y0 <= 0.0 then
+    Exit(0.0);
+
+  CosTheta := Cos(APolarRad);
+  if CosTheta <= 0.05 then
+    Exit(0.0);
+
+  ExpArg := -1.8 * 0.35 * ((1.0 / CosTheta) - 1.0);
+  if ExpArg < -100.0 then
+    Exit(0.0);
+  AngFactor := Power(CosTheta, -1.8) * Exp(ExpArg);
+  Result := Max(0.0, Y0 * AngFactor);
+end;
+
+function BuildProbeEdges: TProbeEdges;
+var
+  I: Integer;
+begin
+  Result.LogEMin := Ln(PROBE_E_MIN_EV);
+  Result.InvLogERange := (PROBE_E_BINS - 1) / (Ln(PROBE_E_MAX_EV) - Result.LogEMin);
+
+  SetLength(Result.EnergyEdgesEv, PROBE_E_BINS + 1);
+  Result.EnergyEdgesEv[0] := 0.0;
+  for I := 1 to PROBE_E_BINS do
+    Result.EnergyEdgesEv[I] := PROBE_E_MIN_EV *
+      Power(PROBE_E_MAX_EV / PROBE_E_MIN_EV, (I - 1) / (PROBE_E_BINS - 1));
+
+  SetLength(Result.PolarEdgesRad, PROBE_THETA_BINS + 1);
+  for I := 0 to PROBE_THETA_BINS do
+    Result.PolarEdgesRad[I] := (0.5 * Pi) * (I / PROBE_THETA_BINS);
+
+  SetLength(Result.AzimuthEdgesRad, PROBE_PHI_BINS + 1);
+  for I := 0 to PROBE_PHI_BINS do
+    Result.AzimuthEdgesRad[I] := -Pi + (2.0 * Pi) * (I / PROBE_PHI_BINS);
+end;
+
+function FindOrAddSpecies(var ASpecies: TArray<TSpeciesInfo>;
+  const AName: string; AKind: TSpeciesKind; AZ: Integer; AMassAmu: Double;
+  AChargeSign: ShortInt): Integer;
+var
+  I, N: Integer;
+begin
+  for I := 0 to High(ASpecies) do
+    if SameText(ASpecies[I].Name, AName) and
+       (ASpecies[I].Kind = AKind) and
+       (ASpecies[I].ChargeSign = AChargeSign) then
+      Exit(I);
+
+  N := Length(ASpecies);
+  SetLength(ASpecies, N + 1);
+  ASpecies[N].Name := AName;
+  ASpecies[N].Kind := AKind;
+  ASpecies[N].AtomicNumberZ := AZ;
+  ASpecies[N].MassAmu := AMassAmu;
+  ASpecies[N].ChargeSign := AChargeSign;
+  ASpecies[N].IsReactiveO := SameText(AName, 'O') or SameText(AName, 'O-');
+  ASpecies[N].IsReactiveN := SameText(AName, 'N');
+  ASpecies[N].IsDepositingMetal := (AKind = skTargetNeutral) and
+    (not ASpecies[N].IsReactiveO) and (not ASpecies[N].IsReactiveN);
+  if (AChargeSign < 0) and SameText(AName, 'O-') then
+    ASpecies[N].StripKind := 1
+  else if (AChargeSign < 0) and SameText(AName, 'CN-') then
+    ASpecies[N].StripKind := 2
+  else
+    ASpecies[N].StripKind := 0;
+  ASpecies[N].StrippedSpeciesIdx := -1;
+  ASpecies[N].LutGroupIdx := -1;
+  Result := N;
+end;
+
+function FindOrAddLutGroup(var AGroups: TArray<TLutGroup>; AZ: Integer; AMassAmu: Double): Integer;
+var
+  I, N: Integer;
+begin
+  for I := 0 to High(AGroups) do
+    if (AGroups[I].AtomicNumberZ = AZ) and (Abs(AGroups[I].MassAmu - AMassAmu) < 1.0e-6) then
+      Exit(I);
+
+  N := Length(AGroups);
+  SetLength(AGroups, N + 1);
+  AGroups[N] := Default(TLutGroup);
+  AGroups[N].AtomicNumberZ := AZ;
+  AGroups[N].MassAmu := AMassAmu;
+  Result := N;
+end;
+
+procedure InitWorkerTally(var ATally: TWorkerTally; const AShared: TTransportShared);
+var
+  S, P, NumSpecies, NumBatchSrc, NumProbes: Integer;
+begin
+  ATally := Default(TWorkerTally);
+  if AShared.IsPass1 then
+    Exit;
+
+  NumSpecies := Length(AShared.Species);
+  NumBatchSrc := Length(AShared.BatchSources);
+  NumProbes := Length(AShared.MdProbes);
+
+  SetLength(ATally.FluxBySpecies, NumSpecies);
+  for S := 0 to NumSpecies - 1 do
+    SetLength(ATally.FluxBySpecies[S], AShared.NumCells);
+
+  SetLength(ATally.SourceMetalFlux, NumBatchSrc);
+  for S := 0 to NumBatchSrc - 1 do
+    SetLength(ATally.SourceMetalFlux[S], AShared.NumCells);
+
+  if AShared.IncludeResputtering then
+    SetLength(ATally.ResputterFlux, AShared.NumCells);
+
+  SetLength(ATally.SumFluxAll, AShared.NumCells);
+  SetLength(ATally.SumEnergyFlux, AShared.NumCells);
+  SetLength(ATally.SumPolarFlux, AShared.NumCells);
+  SetLength(ATally.SumMomentumFlux, AShared.NumCells);
+
+  if NumProbes > 0 then
+  begin
+    SetLength(ATally.ProbeFlux, NumProbes);
+    SetLength(ATally.ProbeEnergyFlux, NumProbes);
+    SetLength(ATally.ProbePolarFlux, NumProbes);
+    SetLength(ATally.ProbeCounts, NumProbes);
+    for P := 0 to NumProbes - 1 do
+    begin
+      SetLength(ATally.ProbeFlux[P], NumSpecies);
+      SetLength(ATally.ProbeEnergyFlux[P], NumSpecies);
+      SetLength(ATally.ProbePolarFlux[P], NumSpecies);
+      SetLength(ATally.ProbeCounts[P], NumSpecies);
+      for S := 0 to NumSpecies - 1 do
+        SetLength(ATally.ProbeCounts[P][S], PROBE_TOTAL_BINS);
+    end;
+  end;
+
+  if AShared.RecordBladePackets then
+  begin
+    SetLength(ATally.BladePackets, 16384);
+    ATally.BladePacketCount := 0;
+  end;
+end;
+
+procedure AppendBladePacket(var ATally: TWorkerTally; const APacket: TBladePlanePacket); inline;
+var
+  NewCap: Integer;
+begin
+  if ATally.BladePacketCount >= Length(ATally.BladePackets) then
+  begin
+    NewCap := Length(ATally.BladePackets) * 2;
+    if NewCap < 16384 then
+      NewCap := 16384;
+    SetLength(ATally.BladePackets, NewCap);
+  end;
+  ATally.BladePackets[ATally.BladePacketCount] := APacket;
+  Inc(ATally.BladePacketCount);
+end;
+
+function SampleEvaporatorParticle(var ARng: TXoshiro256; const ASrc: TPreparedSource;
+  const AChan: TSourceChannel; const ASpec: TSpeciesInfo): TBirthParticle;
+var
+  U, R, Phi, CosTheta, SinTheta: Double;
+  Lo, Hi, Mid: Integer;
+  Span, T: Double;
+begin
+  Result := Default(TBirthParticle);
+  if (Length(ASrc.Config.Racetrack.RadialBinsMm) >= 2) and
+     (Length(ASrc.Config.Racetrack.RadialCdf) = Length(ASrc.Config.Racetrack.RadialBinsMm)) then
+  begin
+    U := ARng.NextDouble;
+    Lo := 0;
+    Hi := High(ASrc.Config.Racetrack.RadialCdf);
+    while Hi - Lo > 1 do
+    begin
+      Mid := (Lo + Hi) shr 1;
+      if ASrc.Config.Racetrack.RadialCdf[Mid] <= U then
+        Lo := Mid
+      else
+        Hi := Mid;
+    end;
+    Span := ASrc.Config.Racetrack.RadialCdf[Hi] - ASrc.Config.Racetrack.RadialCdf[Lo];
+    if Span > 0.0 then
+      T := EnsureRange((U - ASrc.Config.Racetrack.RadialCdf[Lo]) / Span, 0.0, 1.0)
+    else
+      T := 0.0;
+    R := ASrc.Config.Racetrack.RadialBinsMm[Lo] +
+      T * (ASrc.Config.Racetrack.RadialBinsMm[Hi] - ASrc.Config.Racetrack.RadialBinsMm[Lo]);
+  end
+  else if ASrc.Config.Pose.TargetRadiusMm > 0.0 then
+    R := ASrc.Config.Pose.TargetRadiusMm * Sqrt(ARng.NextDouble)
+  else
+    R := 0.0;
+
+  Phi := 2.0 * Pi * ARng.NextDouble;
+  Result.PosLocalMm := TVec3.Create(R * Cos(Phi), R * Sin(Phi), 0.0);
+
+  U := EnsureRange(ARng.NextDouble, 0.0, 1.0 - 1.0e-12);
+  CosTheta := Sqrt(1.0 - U);
+  SinTheta := Sqrt(Max(0.0, 1.0 - CosTheta * CosTheta));
+  Phi := 2.0 * Pi * ARng.NextDouble;
+  Result.DirLocal := TVec3.Create(SinTheta * Cos(Phi), SinTheta * Sin(Phi), CosTheta);
+
+  Result.EnergyEv := 0.2;
+  Result.MassAmu := ASpec.MassAmu;
+  Result.AtomicNumberZ := ASpec.AtomicNumberZ;
+  Result.SpeciesKind := AChan.Kind;
+  Result.SpeciesName := AChan.SpeciesName;
+  Result.ChargeSign := 0;
+end;
+
+procedure RunWorkerBatch(AShared: PTransportShared; ATally: PWorkerTally;
+  AParticlesPerSource, ATotalParticlesPerSource: Int64;
+  AWeightScale: Double; var ARng: TXoshiro256);
+var
+  SrcIdx, ChIdx, NumCh, G, ChosenG, Collisions, Steps: Integer;
+  PIdx: Int64;
+  LocalMat: TMaterialEntry;
+  LocalRates: TTargetEmissionRates;
+  LocalChannels: TArray<TSourceChannel>;
+  Pose: TSourcePose;
+  Birth: TBirthParticle;
+  Pos, Dir, VProj, VGas, GVec: TVec3;
+  Vp, EnergyEv, MassAmu, ParticleWeightPerS, BladePacketWeight: Double;
+  SpeciesIdx, LutGrpIdx, SliceIdx: Integer;
+  StripKind: Byte;
+  BladeX, TraceBladeX, TSample: Double;
+  RecordBladeNow, RecordedBlade, Alive, NeedTrace, NeedRateUpdate: Boolean;
+  Hit: TGeometryHit;
+  DistToBound: Double;
+  GMax, SigmaUpper, NuMaxElast: array[0..NUM_GAS - 1] of Double;
+  NuMaxStrip, NuMaxTot, SigmaStrip, EcmMinBound, VMinBound: Double;
+  U, Dt, StepDist, TLoc, RhoScale, Pick, Acc, RelSpeed, EcmEv, Prob: Double;
+  EBefore, EAfter: Double;
+  Packet: TBladePlanePacket;
+  Ix, Iy, CellIdx, PrIdx, IE, ITheta, IPhi, BinIdx: Integer;
+  CosPol, PolarRad, AzimRad, ResputY, MomFactor: Double;
+  DxProbe, DyProbe: Double;
+  InvFilmMassRef: Double;
+begin
+  InvFilmMassRef := 1.0 / Max(1.0, AShared^.FilmMassRef);
+
+  for SrcIdx := 0 to High(AShared^.BatchSources) do
+  begin
+    NumCh := Length(AShared^.BatchSources[SrcIdx].Channels);
+    if (NumCh = 0) or (AShared^.BatchSources[SrcIdx].TotalRatePerS <= 0.0) or
+       (AParticlesPerSource <= 0) then
+      Continue;
+
+    Pose := AShared^.BatchSources[SrcIdx].Config.Pose;
+    LocalMat := CloneMaterialForThread(AShared^.BatchSources[SrcIdx].Config.Material);
+    LocalRates := CloneRatesForThread(AShared^.BatchSources[SrcIdx].Rates);
+    LocalChannels := CloneChannelsForThread(AShared^.BatchSources[SrcIdx].Channels);
+    ParticleWeightPerS := (AShared^.BatchSources[SrcIdx].TotalRatePerS / ATotalParticlesPerSource) *
+      AWeightScale;
+
+    for PIdx := 1 to AParticlesPerSource do
+    begin
+      if NumCh = 1 then
+        ChIdx := 0
+      else
+      begin
+        U := ARng.NextDouble;
+        ChIdx := NumCh - 1;
+        for G := 0 to NumCh - 1 do
+        begin
+          if U < LocalChannels[G].CumProb then
+          begin
+            ChIdx := G;
+            Break;
+          end;
+        end;
+      end;
+
+      SpeciesIdx := LocalChannels[ChIdx].SpeciesIdx;
+      if Pose.Kind = pskEvaporator then
+        Birth := SampleEvaporatorParticle(ARng, AShared^.BatchSources[SrcIdx],
+          LocalChannels[ChIdx], AShared^.Species[SpeciesIdx])
+      else
+        Birth := SampleTargetParticle(ARng, LocalMat,
+          AShared^.BatchSources[SrcIdx].Config.Racetrack,
+          AShared^.BatchSources[SrcIdx].Config.BergState,
+          LocalRates, LocalChannels[ChIdx].Kind, LocalChannels[ChIdx].SpeciesName);
+
+      Pos := TransformLocalToWorldPos(Pose, Birth.PosLocalMm);
+      Dir := TransformLocalToWorldDir(Pose, Birth.DirLocal).Normalized;
+      MassAmu := AShared^.Species[SpeciesIdx].MassAmu;
+      EnergyEv := Max(1.0e-4, Birth.EnergyEv);
+      Vp := EvToVelocityMmPerUs(EnergyEv, MassAmu);
+      if Vp <= 1.0e-12 then
+        Continue;
+      VProj := Dir.Scale(Vp);
+      LutGrpIdx := AShared^.Species[SpeciesIdx].LutGroupIdx;
+      StripKind := AShared^.Species[SpeciesIdx].StripKind;
+
+      if AShared^.Geometry.BladeEnabled and AShared^.UseTimeSlicedBlade then
+      begin
+        if AShared^.TrajHasSpan then
+        begin
+          TSample := AShared^.TrajT0 + ARng.NextDouble * AShared^.TrajDt;
+          BladeX := InterpolateBladePosX(AShared^.BladeTrajectory, TSample);
+        end
+        else if Length(AShared^.BladeTrajectory.BladePosXMm) > 0 then
+          BladeX := AShared^.BladeTrajectory.BladePosXMm[0]
+        else
+          BladeX := AShared^.Geometry.BladeEdgeXMm;
+      end
+      else
+        BladeX := AShared^.Geometry.BladeEdgeXMm;
+
+      RecordedBlade := False;
+
+      if not AShared^.HasGas then
+      begin
+        Alive := True;
+        while Alive do
+        begin
+          RecordBladeNow := (not AShared^.IsPass1) and AShared^.RecordBladePackets and
+            AShared^.Geometry.BladeEnabled and (not RecordedBlade);
+          if RecordBladeNow then
+            TraceBladeX := -1.0e30
+          else
+            TraceBladeX := BladeX;
+
+          Hit := TraceRayChamber(AShared^.Geometry, Pose, Pos, Dir, TraceBladeX, RecordBladeNow);
+
+          if Hit.Kind = ghBladePlaneOpen then
+          begin
+            RecordedBlade := True;
+            if LocalChannels[ChIdx].IsDepositingMetal and
+               (Abs(Hit.PosMm.X) <= AShared^.BladeMarginX) and
+               (Abs(Hit.PosMm.Y) <= AShared^.BladeMarginY) then
+            begin
+              BladePacketWeight := ParticleWeightPerS * AShared^.DepositionTimeSec *
+                LocalChannels[ChIdx].AtomVolAngstromMm2;
+              Packet.Xb := Single(Hit.PosMm.X);
+              Packet.Yb := Single(Hit.PosMm.Y);
+              Packet.Vx := Single(VProj.X);
+              Packet.Vy := Single(VProj.Y);
+              Packet.Vz := Single(VProj.Z);
+              Packet.EnergyEv := Single(EnergyEv);
+              Packet.SpeciesIdx := Byte(SpeciesIdx and $FF);
+              Packet.Weight := Single(BladePacketWeight);
+              AppendBladePacket(ATally^, Packet);
+            end;
+
+            if Hit.PosMm.X <= BladeX then
+              Alive := False
+            else
+              Pos := Hit.PosMm;
+          end
+          else if Hit.Kind = ghSubstrate then
+          begin
+            if not AShared^.IsPass1 then
+            begin
+              Ix := Floor((Hit.PosMm.X + AShared^.HalfWx) * AShared^.InvDx);
+              Iy := Floor((Hit.PosMm.Y + AShared^.HalfWy) * AShared^.InvDy);
+              if Ix >= AShared^.GridNx then Ix := AShared^.GridNx - 1;
+              if Iy >= AShared^.GridNy then Iy := AShared^.GridNy - 1;
+              if (Ix >= 0) and (Iy >= 0) then
+              begin
+                CellIdx := Iy * AShared^.GridNx + Ix;
+                CosPol := EnsureRange(Abs(Dir.Z), 0.0, 1.0);
+                PolarRad := ArcCos(CosPol);
+                ATally^.FluxBySpecies[SpeciesIdx][CellIdx] :=
+                  ATally^.FluxBySpecies[SpeciesIdx][CellIdx] + ParticleWeightPerS;
+                if LocalChannels[ChIdx].IsDepositingMetal then
+                  ATally^.SourceMetalFlux[SrcIdx][CellIdx] :=
+                    ATally^.SourceMetalFlux[SrcIdx][CellIdx] + ParticleWeightPerS;
+                ATally^.SumFluxAll[CellIdx] := ATally^.SumFluxAll[CellIdx] + ParticleWeightPerS;
+                ATally^.SumEnergyFlux[CellIdx] := ATally^.SumEnergyFlux[CellIdx] +
+                  ParticleWeightPerS * EnergyEv;
+                ATally^.SumPolarFlux[CellIdx] := ATally^.SumPolarFlux[CellIdx] +
+                  ParticleWeightPerS * PolarRad;
+                MomFactor := Sqrt((MassAmu * InvFilmMassRef) * EnergyEv);
+                ATally^.SumMomentumFlux[CellIdx] := ATally^.SumMomentumFlux[CellIdx] +
+                  ParticleWeightPerS * MomFactor;
+
+                if AShared^.IncludeResputtering then
+                begin
+                  ResputY := ComputeYamamuraResputterYield(
+                    AShared^.Species[SpeciesIdx].AtomicNumberZ, MassAmu,
+                    AShared^.FilmZRef, AShared^.FilmMassRef, AShared^.FilmUsRef,
+                    EnergyEv, PolarRad);
+                  if ResputY > 0.0 then
+                    ATally^.ResputterFlux[CellIdx] := ATally^.ResputterFlux[CellIdx] +
+                      ParticleWeightPerS * ResputY;
+                end;
+
+                if Length(AShared^.MdProbes) > 0 then
+                begin
+                  AzimRad := ArcTan2(Dir.Y, Dir.X);
+                  for PrIdx := 0 to High(AShared^.MdProbes) do
+                  begin
+                    DxProbe := Hit.PosMm.X - AShared^.MdProbes[PrIdx].XMm;
+                    DyProbe := Hit.PosMm.Y - AShared^.MdProbes[PrIdx].YMm;
+                    if DxProbe * DxProbe + DyProbe * DyProbe <= Sqr(AShared^.MdProbes[PrIdx].RadiusMm) then
+                    begin
+                      ATally^.ProbeFlux[PrIdx][SpeciesIdx] :=
+                        ATally^.ProbeFlux[PrIdx][SpeciesIdx] + ParticleWeightPerS;
+                      ATally^.ProbeEnergyFlux[PrIdx][SpeciesIdx] :=
+                        ATally^.ProbeEnergyFlux[PrIdx][SpeciesIdx] + ParticleWeightPerS * EnergyEv;
+                      ATally^.ProbePolarFlux[PrIdx][SpeciesIdx] :=
+                        ATally^.ProbePolarFlux[PrIdx][SpeciesIdx] + ParticleWeightPerS * PolarRad;
+
+                      if EnergyEv <= PROBE_E_MIN_EV then
+                        IE := 0
+                      else
+                      begin
+                        IE := 1 + Floor((Ln(EnergyEv) - AShared^.ProbeEdges.LogEMin) *
+                          AShared^.ProbeEdges.InvLogERange);
+                        if IE >= PROBE_E_BINS then IE := PROBE_E_BINS - 1;
+                      end;
+                      ITheta := Floor(PolarRad / (0.5 * Pi) * PROBE_THETA_BINS);
+                      if ITheta < 0 then ITheta := 0
+                      else if ITheta >= PROBE_THETA_BINS then ITheta := PROBE_THETA_BINS - 1;
+                      IPhi := Floor((AzimRad + Pi) / (2.0 * Pi) * PROBE_PHI_BINS);
+                      if IPhi < 0 then IPhi := 0
+                      else if IPhi >= PROBE_PHI_BINS then IPhi := PROBE_PHI_BINS - 1;
+                      BinIdx := (IE * PROBE_THETA_BINS + ITheta) * PROBE_PHI_BINS + IPhi;
+                      ATally^.ProbeCounts[PrIdx][SpeciesIdx][BinIdx] :=
+                        ATally^.ProbeCounts[PrIdx][SpeciesIdx][BinIdx] + ParticleWeightPerS;
+                    end;
+                  end;
+                end;
+              end;
+            end;
+            Alive := False;
+          end
+          else
+            Alive := False;
+        end;
+        Continue;
+      end;
+
+      Collisions := 0;
+      Steps := 0;
+      Alive := True;
+      NeedTrace := True;
+      NeedRateUpdate := True;
+      Hit := Default(TGeometryHit);
+      DistToBound := 0.0;
+      NuMaxTot := 0.0;
+      NuMaxStrip := 0.0;
+
+      while Alive and (Collisions < MAX_COLLISIONS_PER_PARTICLE) and
+            (Steps < MAX_STEPS_PER_PARTICLE) do
+      begin
+        Inc(Steps);
+
+        if NeedTrace then
+        begin
+          RecordBladeNow := (not AShared^.IsPass1) and AShared^.RecordBladePackets and
+            AShared^.Geometry.BladeEnabled and (not RecordedBlade);
+          if RecordBladeNow then
+            TraceBladeX := -1.0e30
+          else
+            TraceBladeX := BladeX;
+
+          Hit := TraceRayChamber(AShared^.Geometry, Pose, Pos, Dir, TraceBladeX, RecordBladeNow);
+          if Hit.Kind = ghNone then
+            Break;
+          DistToBound := Hit.DistanceMm;
+          NeedTrace := False;
+        end;
+
+        if NeedRateUpdate then
+        begin
+          NuMaxTot := 0.0;
+          for G := 0 to NUM_GAS - 1 do
+          begin
+            if AShared^.GasActive[G] then
+            begin
+              GMax[G] := Vp + 6.0 * AShared^.GasSigmaVBase[G];
+              VMinBound := Vp - 6.0 * AShared^.GasSigmaVBase[G];
+              if VMinBound > 0.0 then
+              begin
+                EcmMinBound := VelocityMmPerUsToEv(VMinBound, AShared^.LutGroups[LutGrpIdx].MuAmu[G]);
+                SigmaUpper[G] := AShared^.LutGroups[LutGrpIdx].Luts[G].SigmaTotAtEnergyMm2(EcmMinBound);
+              end
+              else
+                SigmaUpper[G] := AShared^.LutGroups[LutGrpIdx].SigmaMaxMm2[G];
+              NuMaxElast[G] := AShared^.GasNMaxMm3[G] * GMax[G] * SigmaUpper[G];
+              NuMaxTot := NuMaxTot + NuMaxElast[G];
+            end
+            else
+            begin
+              GMax[G] := 0.0;
+              SigmaUpper[G] := 0.0;
+              NuMaxElast[G] := 0.0;
+            end;
+          end;
+
+          NuMaxStrip := 0.0;
+          if StripKind = 1 then
+          begin
+            SigmaStrip := NegativeIonStripCrossSectionMm2('O-', EnergyEv);
+            NuMaxStrip := AShared^.TotalNMaxMm3 * Vp * SigmaStrip;
+            NuMaxTot := NuMaxTot + NuMaxStrip;
+          end
+          else if StripKind = 2 then
+          begin
+            SigmaStrip := NegativeIonStripCrossSectionMm2('CN-', EnergyEv);
+            NuMaxStrip := AShared^.TotalNMaxMm3 * Vp * SigmaStrip;
+            NuMaxTot := NuMaxTot + NuMaxStrip;
+          end;
+          NeedRateUpdate := False;
+        end;
+
+        if NuMaxTot > 0.0 then
+        begin
+          U := ARng.NextDouble;
+          if U < 1.0e-300 then
+            U := 1.0e-300;
+          Dt := -Ln(U) / NuMaxTot;
+          StepDist := Vp * Dt;
+        end
+        else
+          StepDist := 1.0e300;
+
+        if StepDist >= DistToBound then
+        begin
+          if Hit.Kind = ghBladePlaneOpen then
+          begin
+            RecordedBlade := True;
+            if LocalChannels[ChIdx].IsDepositingMetal and
+               (Abs(Hit.PosMm.X) <= AShared^.BladeMarginX) and
+               (Abs(Hit.PosMm.Y) <= AShared^.BladeMarginY) then
+            begin
+              BladePacketWeight := ParticleWeightPerS * AShared^.DepositionTimeSec *
+                LocalChannels[ChIdx].AtomVolAngstromMm2;
+              Packet.Xb := Single(Hit.PosMm.X);
+              Packet.Yb := Single(Hit.PosMm.Y);
+              Packet.Vx := Single(VProj.X);
+              Packet.Vy := Single(VProj.Y);
+              Packet.Vz := Single(VProj.Z);
+              Packet.EnergyEv := Single(EnergyEv);
+              Packet.SpeciesIdx := Byte(SpeciesIdx and $FF);
+              Packet.Weight := Single(BladePacketWeight);
+              AppendBladePacket(ATally^, Packet);
+            end;
+
+            if Hit.PosMm.X <= BladeX then
+              Alive := False
+            else
+            begin
+              Pos := Hit.PosMm;
+              NeedTrace := True;
+            end;
+          end
+          else if Hit.Kind = ghSubstrate then
+          begin
+            if not AShared^.IsPass1 then
+            begin
+              Ix := Floor((Hit.PosMm.X + AShared^.HalfWx) * AShared^.InvDx);
+              Iy := Floor((Hit.PosMm.Y + AShared^.HalfWy) * AShared^.InvDy);
+              if Ix >= AShared^.GridNx then Ix := AShared^.GridNx - 1;
+              if Iy >= AShared^.GridNy then Iy := AShared^.GridNy - 1;
+              if (Ix >= 0) and (Iy >= 0) then
+              begin
+                CellIdx := Iy * AShared^.GridNx + Ix;
+                CosPol := EnsureRange(Abs(Dir.Z), 0.0, 1.0);
+                PolarRad := ArcCos(CosPol);
+                ATally^.FluxBySpecies[SpeciesIdx][CellIdx] :=
+                  ATally^.FluxBySpecies[SpeciesIdx][CellIdx] + ParticleWeightPerS;
+                if LocalChannels[ChIdx].IsDepositingMetal then
+                  ATally^.SourceMetalFlux[SrcIdx][CellIdx] :=
+                    ATally^.SourceMetalFlux[SrcIdx][CellIdx] + ParticleWeightPerS;
+                ATally^.SumFluxAll[CellIdx] := ATally^.SumFluxAll[CellIdx] + ParticleWeightPerS;
+                ATally^.SumEnergyFlux[CellIdx] := ATally^.SumEnergyFlux[CellIdx] +
+                  ParticleWeightPerS * EnergyEv;
+                ATally^.SumPolarFlux[CellIdx] := ATally^.SumPolarFlux[CellIdx] +
+                  ParticleWeightPerS * PolarRad;
+                MomFactor := Sqrt((MassAmu * InvFilmMassRef) * EnergyEv);
+                ATally^.SumMomentumFlux[CellIdx] := ATally^.SumMomentumFlux[CellIdx] +
+                  ParticleWeightPerS * MomFactor;
+
+                if AShared^.IncludeResputtering then
+                begin
+                  ResputY := ComputeYamamuraResputterYield(
+                    AShared^.Species[SpeciesIdx].AtomicNumberZ, MassAmu,
+                    AShared^.FilmZRef, AShared^.FilmMassRef, AShared^.FilmUsRef,
+                    EnergyEv, PolarRad);
+                  if ResputY > 0.0 then
+                    ATally^.ResputterFlux[CellIdx] := ATally^.ResputterFlux[CellIdx] +
+                      ParticleWeightPerS * ResputY;
+                end;
+
+                if Length(AShared^.MdProbes) > 0 then
+                begin
+                  AzimRad := ArcTan2(Dir.Y, Dir.X);
+                  for PrIdx := 0 to High(AShared^.MdProbes) do
+                  begin
+                    DxProbe := Hit.PosMm.X - AShared^.MdProbes[PrIdx].XMm;
+                    DyProbe := Hit.PosMm.Y - AShared^.MdProbes[PrIdx].YMm;
+                    if DxProbe * DxProbe + DyProbe * DyProbe <= Sqr(AShared^.MdProbes[PrIdx].RadiusMm) then
+                    begin
+                      ATally^.ProbeFlux[PrIdx][SpeciesIdx] :=
+                        ATally^.ProbeFlux[PrIdx][SpeciesIdx] + ParticleWeightPerS;
+                      ATally^.ProbeEnergyFlux[PrIdx][SpeciesIdx] :=
+                        ATally^.ProbeEnergyFlux[PrIdx][SpeciesIdx] + ParticleWeightPerS * EnergyEv;
+                      ATally^.ProbePolarFlux[PrIdx][SpeciesIdx] :=
+                        ATally^.ProbePolarFlux[PrIdx][SpeciesIdx] + ParticleWeightPerS * PolarRad;
+
+                      if EnergyEv <= PROBE_E_MIN_EV then
+                        IE := 0
+                      else
+                      begin
+                        IE := 1 + Floor((Ln(EnergyEv) - AShared^.ProbeEdges.LogEMin) *
+                          AShared^.ProbeEdges.InvLogERange);
+                        if IE >= PROBE_E_BINS then IE := PROBE_E_BINS - 1;
+                      end;
+                      ITheta := Floor(PolarRad / (0.5 * Pi) * PROBE_THETA_BINS);
+                      if ITheta < 0 then ITheta := 0
+                      else if ITheta >= PROBE_THETA_BINS then ITheta := PROBE_THETA_BINS - 1;
+                      IPhi := Floor((AzimRad + Pi) / (2.0 * Pi) * PROBE_PHI_BINS);
+                      if IPhi < 0 then IPhi := 0
+                      else if IPhi >= PROBE_PHI_BINS then IPhi := PROBE_PHI_BINS - 1;
+                      BinIdx := (IE * PROBE_THETA_BINS + ITheta) * PROBE_PHI_BINS + IPhi;
+                      ATally^.ProbeCounts[PrIdx][SpeciesIdx][BinIdx] :=
+                        ATally^.ProbeCounts[PrIdx][SpeciesIdx][BinIdx] + ParticleWeightPerS;
+                    end;
+                  end;
+                end;
+              end;
+            end;
+            Alive := False;
+          end
+          else
+            Alive := False;
+        end
+        else
+        begin
+          Pos.X := Pos.X + Dir.X * StepDist;
+          Pos.Y := Pos.Y + Dir.Y * StepDist;
+          Pos.Z := Pos.Z + Dir.Z * StepDist;
+          DistToBound := DistToBound - StepDist;
+
+          SliceIdx := Floor(Pos.Z * AShared^.InvDzSlice);
+          if SliceIdx < 0 then SliceIdx := 0
+          else if SliceIdx >= NUM_Z_SLICES then SliceIdx := NUM_Z_SLICES - 1;
+          TLoc := AShared^.GasTempSlices[SliceIdx];
+          RhoScale := AShared^.GasTempK / TLoc;
+
+          Pick := ARng.NextDouble * NuMaxTot;
+          if (NuMaxStrip > 0.0) and (Pick < NuMaxStrip) then
+          begin
+            if ARng.NextDouble < RhoScale then
+            begin
+              if AShared^.Species[SpeciesIdx].StrippedSpeciesIdx >= 0 then
+                SpeciesIdx := AShared^.Species[SpeciesIdx].StrippedSpeciesIdx;
+              StripKind := 0;
+              Inc(Collisions);
+              Inc(ATally^.TotalCollisions);
+              NeedRateUpdate := True;
+            end;
+          end
+          else
+          begin
+            Pick := Pick - NuMaxStrip;
+            ChosenG := -1;
+            Acc := 0.0;
+            for G := 0 to NUM_GAS - 1 do
+            begin
+              if NuMaxElast[G] <= 0.0 then
+                Continue;
+              Acc := Acc + NuMaxElast[G];
+              ChosenG := G;
+              if Pick < Acc then
+                Break;
+            end;
+
+            if ChosenG >= 0 then
+            begin
+              VGas := SampleMaxwellianGasVelocityMmPerUs(ARng,
+                AShared^.GasMixture.GasMassAmu[ChosenG], TLoc);
+              GVec.X := VProj.X - VGas.X;
+              GVec.Y := VProj.Y - VGas.Y;
+              GVec.Z := VProj.Z - VGas.Z;
+              RelSpeed := Sqrt(GVec.X * GVec.X + GVec.Y * GVec.Y + GVec.Z * GVec.Z);
+              EcmEv := VelocityMmPerUsToEv(RelSpeed, AShared^.LutGroups[LutGrpIdx].MuAmu[ChosenG]);
+              Prob := RhoScale *
+                (RelSpeed * AShared^.LutGroups[LutGrpIdx].Luts[ChosenG].SigmaTotAtEnergyMm2(EcmEv)) /
+                (GMax[ChosenG] * SigmaUpper[ChosenG]);
+              if Prob > 1.0 then
+                Prob := 1.0;
+
+              if ARng.NextDouble < Prob then
+              begin
+                EBefore := EnergyEv;
+                CollideBinary3DWithGasVel(ARng, AShared^.LutGroups[LutGrpIdx].Luts[ChosenG],
+                  VProj, VGas);
+                Vp := Sqrt(VProj.X * VProj.X + VProj.Y * VProj.Y + VProj.Z * VProj.Z);
+                if Vp <= 1.0e-12 then
+                  Break;
+                EnergyEv := VelocityMmPerUsToEv(Vp, MassAmu);
+                if AShared^.IsPass1 then
+                begin
+                  EAfter := EnergyEv;
+                  if EBefore > EAfter then
+                    ATally^.EnergyLossSlices[SliceIdx] := ATally^.EnergyLossSlices[SliceIdx] +
+                      (EBefore - EAfter) * ParticleWeightPerS;
+                end;
+                Dir.X := VProj.X / Vp;
+                Dir.Y := VProj.Y / Vp;
+                Dir.Z := VProj.Z / Vp;
+                Inc(Collisions);
+                Inc(ATally^.TotalCollisions);
+                NeedTrace := True;
+                NeedRateUpdate := True;
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+end;
+
+constructor TTransportWorker.Create(AShared: PTransportShared; ATally: PWorkerTally;
+  AParticlesPerSource, ATotalParticlesPerSource: Int64;
+  AWeightScale: Double; const ARng: TXoshiro256);
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  FShared := AShared;
+  FTally := ATally;
+  FParticlesPerSource := AParticlesPerSource;
+  FTotalParticlesPerSource := ATotalParticlesPerSource;
+  FWeightScale := AWeightScale;
+  FRng := ARng;
+end;
+
+procedure TTransportWorker.Execute;
+begin
+  RunWorkerBatch(FShared, FTally, FParticlesPerSource, FTotalParticlesPerSource, FWeightScale, FRng);
+end;
+
+procedure ExecuteParallelPass(var AShared: TTransportShared;
+  AParticlesPerSource: Int64; AWeightScale: Double; ANumThreads: Integer;
+  ASeed: UInt64; out AMerged: TWorkerTally);
+var
+  WorkerCount, W, S, P, I, TotalPackets, Offset: Integer;
+  BaseCount, Rem, CountW: Int64;
+  MasterRng: TXoshiro256;
+  Tallies: TArray<TWorkerTally>;
+  Workers: TArray<TTransportWorker>;
+  NumSpecies, NumBatchSrc, NumProbes: Integer;
+begin
+  WorkerCount := ANumThreads;
+  if WorkerCount < 1 then
+    WorkerCount := 1;
+  if AParticlesPerSource < WorkerCount then
+    WorkerCount := Max(1, Integer(AParticlesPerSource));
+
+  MasterRng.Seed(ASeed);
+  InitWorkerTally(AMerged, AShared);
+
+  if WorkerCount = 1 then
+  begin
+    RunWorkerBatch(@AShared, @AMerged, AParticlesPerSource, AParticlesPerSource, AWeightScale, MasterRng);
+    if (not AShared.IsPass1) and AShared.RecordBladePackets then
+      SetLength(AMerged.BladePackets, AMerged.BladePacketCount);
+    Exit;
+  end;
+
+  SetLength(Tallies, WorkerCount);
+  SetLength(Workers, WorkerCount);
+  BaseCount := AParticlesPerSource div WorkerCount;
+  Rem := AParticlesPerSource mod WorkerCount;
+
+  try
+    for W := 0 to WorkerCount - 1 do
+    begin
+      InitWorkerTally(Tallies[W], AShared);
+      CountW := BaseCount;
+      if W < Rem then
+        Inc(CountW);
+      Workers[W] := TTransportWorker.Create(@AShared, @Tallies[W], CountW,
+        AParticlesPerSource, AWeightScale, MasterRng);
+      MasterRng.Jump;
+    end;
+
+    for W := 0 to WorkerCount - 1 do
+      Workers[W].Start;
+
+    for W := 0 to WorkerCount - 1 do
+      Workers[W].WaitFor;
+  finally
+    for W := 0 to High(Workers) do
+      Workers[W].Free;
+  end;
+
+  NumSpecies := Length(AShared.Species);
+  NumBatchSrc := Length(AShared.BatchSources);
+  NumProbes := Length(AShared.MdProbes);
+
+  for W := 0 to WorkerCount - 1 do
+  begin
+    AMerged.TotalCollisions := AMerged.TotalCollisions + Tallies[W].TotalCollisions;
+    for I := 0 to NUM_Z_SLICES - 1 do
+      AMerged.EnergyLossSlices[I] := AMerged.EnergyLossSlices[I] + Tallies[W].EnergyLossSlices[I];
+  end;
+
+  if AShared.IsPass1 then
+    Exit;
+
+  for W := 0 to WorkerCount - 1 do
+  begin
+    for S := 0 to NumSpecies - 1 do
+      for I := 0 to AShared.NumCells - 1 do
+        AMerged.FluxBySpecies[S][I] := AMerged.FluxBySpecies[S][I] + Tallies[W].FluxBySpecies[S][I];
+
+    for S := 0 to NumBatchSrc - 1 do
+      for I := 0 to AShared.NumCells - 1 do
+        AMerged.SourceMetalFlux[S][I] := AMerged.SourceMetalFlux[S][I] + Tallies[W].SourceMetalFlux[S][I];
+
+    if AShared.IncludeResputtering then
+      for I := 0 to AShared.NumCells - 1 do
+        AMerged.ResputterFlux[I] := AMerged.ResputterFlux[I] + Tallies[W].ResputterFlux[I];
+
+    for I := 0 to AShared.NumCells - 1 do
+    begin
+      AMerged.SumFluxAll[I] := AMerged.SumFluxAll[I] + Tallies[W].SumFluxAll[I];
+      AMerged.SumEnergyFlux[I] := AMerged.SumEnergyFlux[I] + Tallies[W].SumEnergyFlux[I];
+      AMerged.SumPolarFlux[I] := AMerged.SumPolarFlux[I] + Tallies[W].SumPolarFlux[I];
+      AMerged.SumMomentumFlux[I] := AMerged.SumMomentumFlux[I] + Tallies[W].SumMomentumFlux[I];
+    end;
+
+    for P := 0 to NumProbes - 1 do
+      for S := 0 to NumSpecies - 1 do
+      begin
+        AMerged.ProbeFlux[P][S] := AMerged.ProbeFlux[P][S] + Tallies[W].ProbeFlux[P][S];
+        AMerged.ProbeEnergyFlux[P][S] := AMerged.ProbeEnergyFlux[P][S] + Tallies[W].ProbeEnergyFlux[P][S];
+        AMerged.ProbePolarFlux[P][S] := AMerged.ProbePolarFlux[P][S] + Tallies[W].ProbePolarFlux[P][S];
+        for I := 0 to PROBE_TOTAL_BINS - 1 do
+          AMerged.ProbeCounts[P][S][I] := AMerged.ProbeCounts[P][S][I] + Tallies[W].ProbeCounts[P][S][I];
+      end;
+  end;
+
+  if AShared.RecordBladePackets then
+  begin
+    TotalPackets := 0;
+    for W := 0 to WorkerCount - 1 do
+      TotalPackets := TotalPackets + Tallies[W].BladePacketCount;
+    SetLength(AMerged.BladePackets, TotalPackets);
+    AMerged.BladePacketCount := TotalPackets;
+    Offset := 0;
+    for W := 0 to WorkerCount - 1 do
+    begin
+      if Tallies[W].BladePacketCount > 0 then
+      begin
+        Move(Tallies[W].BladePackets[0], AMerged.BladePackets[Offset],
+          Tallies[W].BladePacketCount * SizeOf(TBladePlanePacket));
+        Offset := Offset + Tallies[W].BladePacketCount;
+      end;
+    end;
+  end;
+end;
+
+procedure ComputeRossnagelProfile(var AShared: TTransportShared;
+  const AEnergyLossEvPerS: array of Double; ARarefactionAlpha: Double);
+const
+  KAPPA_GAS_W_MK = 0.018;
+var
+  I, Pass: Integer;
+  DzM, PowerW, DeltaTLin, Ratio: Double;
+  RawT, TmpT: array[0..NUM_Z_SLICES - 1] of Double;
+begin
+  DzM := (AShared.ZRefMm / NUM_Z_SLICES) * 1.0e-3;
+  if DzM <= 0.0 then
+    DzM := 1.0e-3;
+
+  for I := 0 to NUM_Z_SLICES - 1 do
+  begin
+    PowerW := Max(0.0, AEnergyLossEvPerS[I]) * E_CHARGE_C;
+    DeltaTLin := PowerW / (4.0 * Pi * KAPPA_GAS_W_MK * DzM);
+    Ratio := 1.0 + 1.75 * ARarefactionAlpha * (DeltaTLin / AShared.GasTempK);
+    if Ratio < 1.0 then
+      Ratio := 1.0;
+    RawT[I] := EnsureRange(AShared.GasTempK * Power(Ratio, 1.0 / 1.75),
+      AShared.GasTempK, 5000.0);
+  end;
+
+  for Pass := 1 to 2 do
+  begin
+    for I := 0 to NUM_Z_SLICES - 1 do
+    begin
+      if I = 0 then
+        TmpT[I] := 0.75 * RawT[0] + 0.25 * RawT[1]
+      else if I = NUM_Z_SLICES - 1 then
+        TmpT[I] := 0.25 * RawT[NUM_Z_SLICES - 2] + 0.75 * RawT[NUM_Z_SLICES - 1]
+      else
+        TmpT[I] := 0.25 * RawT[I - 1] + 0.5 * RawT[I] + 0.25 * RawT[I + 1];
+    end;
+    for I := 0 to NUM_Z_SLICES - 1 do
+      RawT[I] := TmpT[I];
+  end;
+
+  for I := 0 to NUM_Z_SLICES - 1 do
+    AShared.GasTempSlices[I] := Max(AShared.GasTempK, RawT[I]);
+
+  Ratio := AShared.GasTempK;
+  for I := 0 to NUM_Z_SLICES - 1 do
+    if AShared.GasTempSlices[I] > Ratio then
+      Ratio := AShared.GasTempSlices[I];
+  Ratio := Sqrt(Ratio / AShared.GasTempK);
+  for I := 0 to NUM_GAS - 1 do
+    AShared.GasSigmaVBase[I] := AShared.GasSigmaVBase[I] * Ratio;
+end;
+
+function SampleGridBilinear(const AGrid: TArray<Double>; ANx, ANy: Integer;
+  AHalfWx, AHalfWy, AInvDx, AInvDy, AX, AY: Double): Double; inline;
+var
+  Fx, Fy, Tx, Ty: Double;
+  X0, Y0, X1, Y1: Integer;
+  V00, V10, V01, V11: Double;
+begin
+  Fx := (AX + AHalfWx) * AInvDx - 0.5;
+  Fy := (AY + AHalfWy) * AInvDy - 0.5;
+  X0 := Floor(Fx);
+  Y0 := Floor(Fy);
+  Tx := Fx - X0;
+  Ty := Fy - Y0;
+  if X0 < 0 then begin X0 := 0; Tx := 0.0; end
+  else if X0 >= ANx - 1 then begin X0 := ANx - 1; Tx := 0.0; end;
+  if Y0 < 0 then begin Y0 := 0; Ty := 0.0; end
+  else if Y0 >= ANy - 1 then begin Y0 := ANy - 1; Ty := 0.0; end;
+  X1 := Min(ANx - 1, X0 + 1);
+  Y1 := Min(ANy - 1, Y0 + 1);
+
+  V00 := AGrid[Y0 * ANx + X0];
+  V10 := AGrid[Y0 * ANx + X1];
+  V01 := AGrid[Y1 * ANx + X0];
+  V11 := AGrid[Y1 * ANx + X1];
+
+  Result := (1.0 - Ty) * ((1.0 - Tx) * V00 + Tx * V10) +
+            Ty * ((1.0 - Tx) * V01 + Tx * V11);
+end;
+
+procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
+  AWidthXMm, AWidthYMm: Double);
+var
+  Src: TArray<Double>;
+  HalfWx, HalfWy, Dx, Dy, InvDx, InvDy: Double;
+  CosTab, SinTab: array[0..ROTATE_SAMPLES - 1] of Double;
+  K, Ix, Iy, ValidCount: Integer;
+  Angle, Xc, Yc, R, Rx, Ry, Acc: Double;
+begin
+  if Length(AGrid) <> ANx * ANy then
+    Exit;
+
+  Src := Copy(AGrid);
+  HalfWx := 0.5 * AWidthXMm;
+  HalfWy := 0.5 * AWidthYMm;
+  Dx := AWidthXMm / ANx;
+  Dy := AWidthYMm / ANy;
+  InvDx := 1.0 / Dx;
+  InvDy := 1.0 / Dy;
+
+  for K := 0 to ROTATE_SAMPLES - 1 do
+  begin
+    Angle := (2.0 * Pi * K) / ROTATE_SAMPLES;
+    CosTab[K] := Cos(Angle);
+    SinTab[K] := Sin(Angle);
+  end;
+
+  for Iy := 0 to ANy - 1 do
+  begin
+    Yc := -HalfWy + (Iy + 0.5) * Dy;
+    for Ix := 0 to ANx - 1 do
+    begin
+      Xc := -HalfWx + (Ix + 0.5) * Dx;
+      R := Sqrt(Xc * Xc + Yc * Yc);
+      Acc := 0.0;
+      ValidCount := 0;
+      for K := 0 to ROTATE_SAMPLES - 1 do
+      begin
+        Rx := R * CosTab[K];
+        Ry := R * SinTab[K];
+        if (Abs(Rx) <= HalfWx) and (Abs(Ry) <= HalfWy) then
+        begin
+          Acc := Acc + SampleGridBilinear(Src, ANx, ANy, HalfWx, HalfWy, InvDx, InvDy, Rx, Ry);
+          Inc(ValidCount);
+        end;
+      end;
+      if ValidCount > 0 then
+        AGrid[Iy * ANx + Ix] := Acc / ValidCount;
+    end;
+  end;
+end;
+
+function PrepareSource(ABatchIdx: Integer; const ASrcCfg: TSourceConfig;
+  const AConfig: TTransportConfig; var ASpecies: TArray<TSpeciesInfo>): TPreparedSource;
+var
+  I, ChCount, SIdx, StripIdx: Integer;
+  Mat: TMaterialEntry;
+  VmM, VmO, VmN, StoichO, StoichN, AlphaO, AlphaN, AtomVolM: Double;
+  TotalRate, Acc: Double;
+begin
+  Result := Default(TPreparedSource);
+  Result.BatchIdx := ABatchIdx;
+  Result.Config := ASrcCfg;
+  Mat := ASrcCfg.Material;
+
+  Result.Rates := ComputeTargetEmissionRates(Mat, ASrcCfg.BergState,
+    ASrcCfg.IonCurrentA, AConfig.PressureArPa, ASrcCfg.NegIonYieldOverride);
+
+  VmM := Mat.MassAmu / Max(0.01, Mat.DensityGcm3);
+  if (Mat.Oxide.MetalStoichX > 0.0) and (Mat.Oxide.ReactiveStoichY > 0.0) and
+     (Mat.Oxide.DensityGcm3 > 0.0) then
+  begin
+    StoichO := Mat.Oxide.ReactiveStoichY / Mat.Oxide.MetalStoichX;
+    VmO := (Mat.MassAmu + StoichO * MASS_O_AMU) / Mat.Oxide.DensityGcm3;
+    AlphaO := Mat.Oxide.AlphaWall;
+    if AlphaO <= 0.0 then
+      AlphaO := 0.5;
+  end
+  else
+  begin
+    StoichO := 0.0;
+    VmO := VmM;
+    AlphaO := 0.0;
+  end;
+
+  if (Mat.Nitride.MetalStoichX > 0.0) and (Mat.Nitride.ReactiveStoichY > 0.0) and
+     (Mat.Nitride.DensityGcm3 > 0.0) then
+  begin
+    StoichN := Mat.Nitride.ReactiveStoichY / Mat.Nitride.MetalStoichX;
+    VmN := (Mat.MassAmu + StoichN * MASS_N_AMU) / Mat.Nitride.DensityGcm3;
+    AlphaN := Mat.Nitride.AlphaWall;
+    if AlphaN <= 0.0 then
+      AlphaN := 0.5;
+  end
+  else
+  begin
+    StoichN := 0.0;
+    VmN := VmM;
+    AlphaN := 0.0;
+  end;
+
+  Result.VmMetalCm3Mol := VmM;
+  Result.VmOxideCm3Mol := VmO;
+  Result.VmNitrideCm3Mol := VmN;
+  Result.StoichRatioO := StoichO;
+  Result.StoichRatioN := StoichN;
+  Result.AlphaWallO := AlphaO;
+  Result.AlphaWallN := AlphaN;
+  Result.FilmZ := Max(1, Mat.AtomicNumberZ);
+  Result.FilmMassAmu := Max(1.0, Mat.MassAmu);
+  Result.FilmUsEv := Max(1.0, Mat.SurfaceBindingEv);
+
+  AtomVolM := (VmM / AVOGADRO) * 1.0e10;
+
+  SetLength(Result.Channels, Length(Result.Rates.SputteredRatesPerS) + 4);
+  ChCount := 0;
+
+  for I := 0 to High(Result.Rates.SputteredRatesPerS) do
+  begin
+    if Result.Rates.SputteredRatesPerS[I].FluxPerS <= 0.0 then
+      Continue;
+    if (ASrcCfg.Pose.Kind = pskEvaporator) and
+       (SameText(Result.Rates.SputteredRatesPerS[I].SpeciesName, 'O') or
+        SameText(Result.Rates.SputteredRatesPerS[I].SpeciesName, 'N')) then
+      Continue;
+
+    SIdx := FindOrAddSpecies(ASpecies,
+      Result.Rates.SputteredRatesPerS[I].SpeciesName,
+      Result.Rates.SputteredRatesPerS[I].Kind,
+      Result.Rates.SputteredRatesPerS[I].AtomicNumberZ,
+      Result.Rates.SputteredRatesPerS[I].MassAmu,
+      Result.Rates.SputteredRatesPerS[I].ChargeSign);
+
+    Result.Channels[ChCount].SpeciesIdx := SIdx;
+    Result.Channels[ChCount].Kind := Result.Rates.SputteredRatesPerS[I].Kind;
+    Result.Channels[ChCount].SpeciesName := Result.Rates.SputteredRatesPerS[I].SpeciesName;
+    Result.Channels[ChCount].RatePerS := Result.Rates.SputteredRatesPerS[I].FluxPerS;
+    Result.Channels[ChCount].IsDepositingMetal := ASpecies[SIdx].IsDepositingMetal;
+    if ASpecies[SIdx].IsDepositingMetal then
+      Result.Channels[ChCount].AtomVolAngstromMm2 := AtomVolM
+    else
+      Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
+    Inc(ChCount);
+  end;
+
+  if ASrcCfg.Pose.Kind = pskMagnetron then
+  begin
+    if (Result.Rates.ReflectedArRatePerS > 0.0) and (AConfig.PressureArPa > 0.0) then
+    begin
+      SIdx := FindOrAddSpecies(ASpecies, 'Ar', skReflectedGas, Z_AR, 39.948, 0);
+      Result.Channels[ChCount].SpeciesIdx := SIdx;
+      Result.Channels[ChCount].Kind := skReflectedGas;
+      Result.Channels[ChCount].SpeciesName := 'Ar';
+      Result.Channels[ChCount].RatePerS := Result.Rates.ReflectedArRatePerS;
+      Result.Channels[ChCount].IsDepositingMetal := False;
+      Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
+      Inc(ChCount);
+    end;
+
+    if (Result.Rates.ReflectedORatePerS > 0.0) and
+       ((AConfig.PressureO2Pa > 0.0) or (ASrcCfg.BergState.PartialPressureO2Pa > 0.0)) then
+    begin
+      SIdx := FindOrAddSpecies(ASpecies, 'O', skReflectedGas, Z_O, MASS_O_AMU, 0);
+      Result.Channels[ChCount].SpeciesIdx := SIdx;
+      Result.Channels[ChCount].Kind := skReflectedGas;
+      Result.Channels[ChCount].SpeciesName := 'O';
+      Result.Channels[ChCount].RatePerS := Result.Rates.ReflectedORatePerS;
+      Result.Channels[ChCount].IsDepositingMetal := False;
+      Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
+      Inc(ChCount);
+    end;
+
+    if (Result.Rates.ReflectedNRatePerS > 0.0) and
+       ((AConfig.PressureN2Pa > 0.0) or (ASrcCfg.BergState.PartialPressureN2Pa > 0.0)) then
+    begin
+      SIdx := FindOrAddSpecies(ASpecies, 'N', skReflectedGas, Z_N, MASS_N_AMU, 0);
+      Result.Channels[ChCount].SpeciesIdx := SIdx;
+      Result.Channels[ChCount].Kind := skReflectedGas;
+      Result.Channels[ChCount].SpeciesName := 'N';
+      Result.Channels[ChCount].RatePerS := Result.Rates.ReflectedNRatePerS;
+      Result.Channels[ChCount].IsDepositingMetal := False;
+      Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
+      Inc(ChCount);
+    end;
+
+    if (Result.Rates.NegIonRatePerS > 0.0) and
+       (SameText(Result.Rates.NegIonSpecies, 'O-') or SameText(Result.Rates.NegIonSpecies, 'CN-')) then
+    begin
+      SIdx := FindOrAddSpecies(ASpecies, Result.Rates.NegIonSpecies, skNegativeIon,
+        Result.Rates.NegIonAtomicNumberZ, Result.Rates.NegIonMassAmu, -1);
+      if SameText(Result.Rates.NegIonSpecies, 'O-') then
+        StripIdx := FindOrAddSpecies(ASpecies, 'O', skCxNeutral, Z_O, MASS_O_AMU, 0)
+      else
+        StripIdx := FindOrAddSpecies(ASpecies, 'CN', skCxNeutral, Z_CN, MASS_CN_AMU, 0);
+      ASpecies[SIdx].StrippedSpeciesIdx := StripIdx;
+
+      Result.Channels[ChCount].SpeciesIdx := SIdx;
+      Result.Channels[ChCount].Kind := skNegativeIon;
+      Result.Channels[ChCount].SpeciesName := Result.Rates.NegIonSpecies;
+      Result.Channels[ChCount].RatePerS := Result.Rates.NegIonRatePerS;
+      Result.Channels[ChCount].IsDepositingMetal := False;
+      Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
+      Inc(ChCount);
+    end;
+  end;
+
+  SetLength(Result.Channels, ChCount);
+  TotalRate := 0.0;
+  for I := 0 to ChCount - 1 do
+    TotalRate := TotalRate + Result.Channels[I].RatePerS;
+  Result.TotalRatePerS := TotalRate;
+
+  if TotalRate > 0.0 then
+  begin
+    Acc := 0.0;
+    for I := 0 to ChCount - 1 do
+    begin
+      Acc := Acc + Result.Channels[I].RatePerS / TotalRate;
+      Result.Channels[I].CumProb := Acc;
+    end;
+    Result.Channels[ChCount - 1].CumProb := 1.0;
+  end;
+end;
+
+function RunTransportMC(const AConfig: TTransportConfig): TTransportResult;
+var
+  Stopwatch: TStopwatch;
+  GridNx, GridNy, NumCells, NumThreads, NumProbes: Integer;
+  GasTempK, ChiMinDeg, DepTimeSec: Double;
+  PAr, PO2, PN2, TotalGasP: Double;
+  HasGas: Boolean;
+  AllSpecies: TArray<TSpeciesInfo>;
+  AllPrepared: TArray<TPreparedSource>;
+  LutGroups: TArray<TLutGroup>;
+  GasMix: TMultiGasMixture;
+  GasActive: array[0..NUM_GAS - 1] of Boolean;
+  GasNMax: array[0..NUM_GAS - 1] of Double;
+  GasSigmaV: array[0..NUM_GAS - 1] of Double;
+  TotalNMax: Double;
+  I, J, G, S, P, BatchIdx, NumBatches, BatchStart, BatchEnd, NumSpecies: Integer;
+  Shared: TTransportShared;
+  Pass1Tally, BatchTally: TWorkerTally;
+  Pass1Particles: Int64;
+  WeightScale, CellAreaMm2, InvCellArea, ProbeAreaMm2: Double;
+  GasFluxO2Mm2, GasFluxN2Mm2: Double;
+  SumFluxAll, SumEnergyFlux, SumPolarFlux, SumMomentumFlux: TArray<Double>;
+  AccDepFlux, AccThetaOWeighted, AccThetaNWeighted: TArray<Double>;
+  BatchMetalTot, BatchOFlux, BatchNFlux, BatchResput, GrossMetal: Double;
+  AlphaO, AlphaN: Double;
+  SupplyO, SupplyN, DemandO, DemandN, RatioO, RatioN, ThetaO, ThetaN, ThetaM: Double;
+  ScaleNet, VmEff, AtomVolEff, DeltaH, NetBatchMetal: Double;
+  PacketCount, NewPacketCount, Offset: Integer;
+  ProbeEdges: TProbeEdges;
+  TotalProbeFlux, TotalProbeE, TotalProbePol: TArray<TArray<Double>>;
+  TotalProbeCounts: TArray<TArray<TArray<Double>>>;
+  MaxLiftZ, WeightedZ, WeightedM, WeightedUs, TotalRateAll: Double;
+begin
+  Stopwatch := TStopwatch.StartNew;
+  Result := Default(TTransportResult);
+
+  if AConfig.Geometry.BladeEnabled and (AConfig.SubstrateMotion = smRotate) then
+    raise EArgumentException.Create('Moving blade and substrate rotation are mutually interlocked');
+  if Length(AConfig.Sources) = 0 then
+    raise EArgumentException.Create('At least one source configuration is required');
+  if AConfig.DepositionTimeSec < 0.0 then
+    raise EArgumentOutOfRangeException.Create('DepositionTimeSec must be non-negative');
+
+  GridNx := AConfig.GridNx;
+  if GridNx <= 0 then
+    GridNx := 64;
+  GridNy := AConfig.GridNy;
+  if GridNy <= 0 then
+    GridNy := 64;
+  NumCells := GridNx * GridNy;
+
+  GasTempK := AConfig.GasTempK;
+  if GasTempK <= 0.0 then
+    GasTempK := 300.0;
+  ChiMinDeg := AConfig.ChiMinDeg;
+  if ChiMinDeg <= 0.0 then
+    ChiMinDeg := 1.0;
+  DepTimeSec := AConfig.DepositionTimeSec;
+
+  NumThreads := AConfig.NumThreads;
+  if NumThreads <= 0 then
+    NumThreads := Max(1, TThread.ProcessorCount);
+
+  PAr := Max(0.0, AConfig.PressureArPa);
+  PO2 := Max(0.0, AConfig.PressureO2Pa);
+  PN2 := Max(0.0, AConfig.PressureN2Pa);
+  TotalGasP := PAr + PO2 + PN2;
+  HasGas := TotalGasP > 0.0;
+
+  SetLength(AllSpecies, 0);
+  SetLength(AllPrepared, Length(AConfig.Sources));
+  for I := 0 to High(AConfig.Sources) do
+    AllPrepared[I] := PrepareSource(I, AConfig.Sources[I], AConfig, AllSpecies);
+
+  NumSpecies := Length(AllSpecies);
+  SetLength(LutGroups, 0);
+  GasMix := CreateMultiGasMixture(PAr, PO2, PN2, GasTempK);
+  TotalNMax := 0.0;
+  for G := 0 to NUM_GAS - 1 do
+  begin
+    GasNMax[G] := GasMix.PartialDensityMm3[G];
+    GasActive[G] := GasNMax[G] > 0.0;
+    GasSigmaV[G] := Sqrt((KB_SI * GasTempK) / (GasMix.GasMassAmu[G] * AMU_KG)) * 1.0e-3;
+    TotalNMax := TotalNMax + GasNMax[G];
+  end;
+
+  if HasGas then
+  begin
+    for S := 0 to NumSpecies - 1 do
+      AllSpecies[S].LutGroupIdx := FindOrAddLutGroup(LutGroups,
+        AllSpecies[S].AtomicNumberZ, AllSpecies[S].MassAmu);
+
+    for I := 0 to High(LutGroups) do
+    begin
+      for G := 0 to NUM_GAS - 1 do
+      begin
+        if GasActive[G] then
+        begin
+          LutGroups[I].Luts[G] := BuildScatteringLUT(
+            LutGroups[I].AtomicNumberZ, LutGroups[I].MassAmu,
+            GasMix.GasZ[G], GasMix.GasMassAmu[G],
+            AConfig.Potential, ChiMinDeg);
+          LutGroups[I].MuAmu[G] := (LutGroups[I].MassAmu * GasMix.GasMassAmu[G]) /
+            (LutGroups[I].MassAmu + GasMix.GasMassAmu[G]);
+          LutGroups[I].SigmaMaxMm2[G] := LutGroups[I].Luts[G].SigmaTotAtEnergyMm2(0.005);
+        end;
+      end;
+    end;
+  end;
+
+  CellAreaMm2 := (AConfig.Geometry.SubstrateWidthXMm / GridNx) *
+    (AConfig.Geometry.SubstrateWidthYMm / GridNy);
+  if CellAreaMm2 <= 0.0 then
+    raise EArgumentOutOfRangeException.Create('Substrate dimensions must be positive');
+  InvCellArea := 1.0 / CellAreaMm2;
+
+  Result.GridNx := GridNx;
+  Result.GridNy := GridNy;
+  SetLength(Result.SpeciesNames, NumSpecies);
+  SetLength(Result.SpeciesKinds, NumSpecies);
+  SetLength(Result.SpeciesMassesAmu, NumSpecies);
+  SetLength(Result.SpeciesChargeSigns, NumSpecies);
+  SetLength(Result.FluxBySpecies, NumSpecies);
+  for S := 0 to NumSpecies - 1 do
+  begin
+    Result.SpeciesNames[S] := AllSpecies[S].Name;
+    Result.SpeciesKinds[S] := AllSpecies[S].Kind;
+    Result.SpeciesMassesAmu[S] := AllSpecies[S].MassAmu;
+    Result.SpeciesChargeSigns[S] := AllSpecies[S].ChargeSign;
+    SetLength(Result.FluxBySpecies[S], NumCells);
+  end;
+
+  SetLength(Result.ThicknessAngstrom, NumCells);
+  SetLength(Result.MeanEnergyEv, NumCells);
+  SetLength(Result.MeanPolarRad, NumCells);
+  SetLength(Result.DepEnergyPerAtomEv, NumCells);
+  SetLength(Result.PeeningMomentumPStar, NumCells);
+  SetLength(Result.SubstrateThetaO, NumCells);
+  SetLength(Result.SubstrateThetaN, NumCells);
+  SetLength(Result.GasTempProfileK, NUM_Z_SLICES);
+  for I := 0 to NUM_Z_SLICES - 1 do
+    Result.GasTempProfileK[I] := GasTempK;
+
+  SetLength(SumFluxAll, NumCells);
+  SetLength(SumEnergyFlux, NumCells);
+  SetLength(SumPolarFlux, NumCells);
+  SetLength(SumMomentumFlux, NumCells);
+  SetLength(AccDepFlux, NumCells);
+  SetLength(AccThetaOWeighted, NumCells);
+  SetLength(AccThetaNWeighted, NumCells);
+
+  NumProbes := Length(AConfig.MdProbes);
+  ProbeEdges := BuildProbeEdges;
+  if NumProbes > 0 then
+  begin
+    SetLength(TotalProbeFlux, NumProbes);
+    SetLength(TotalProbeE, NumProbes);
+    SetLength(TotalProbePol, NumProbes);
+    SetLength(TotalProbeCounts, NumProbes);
+    for P := 0 to NumProbes - 1 do
+    begin
+      SetLength(TotalProbeFlux[P], NumSpecies);
+      SetLength(TotalProbeE[P], NumSpecies);
+      SetLength(TotalProbePol[P], NumSpecies);
+      SetLength(TotalProbeCounts[P], NumSpecies);
+      for S := 0 to NumSpecies - 1 do
+        SetLength(TotalProbeCounts[P][S], PROBE_TOTAL_BINS);
+    end;
+  end;
+
+  if PO2 > 0.0 then
+    GasFluxO2Mm2 := (PO2 / Sqrt(2.0 * Pi * MASS_O2_AMU * AMU_KG * KB_SI * GasTempK)) * 1.0e-6
+  else
+    GasFluxO2Mm2 := 0.0;
+
+  if PN2 > 0.0 then
+    GasFluxN2Mm2 := (PN2 / Sqrt(2.0 * Pi * MASS_N2_AMU * AMU_KG * KB_SI * GasTempK)) * 1.0e-6
+  else
+    GasFluxN2Mm2 := 0.0;
+
+  if AConfig.SourceMode = srmCosputter then
+    NumBatches := 1
+  else
+    NumBatches := Length(AllPrepared);
+
+  for BatchIdx := 0 to NumBatches - 1 do
+  begin
+    if AConfig.SourceMode = srmCosputter then
+    begin
+      BatchStart := 0;
+      BatchEnd := High(AllPrepared);
+    end
+    else
+    begin
+      BatchStart := BatchIdx;
+      BatchEnd := BatchIdx;
+    end;
+
+    Shared := Default(TTransportShared);
+    Shared.Geometry := AConfig.Geometry;
+    Shared.GridNx := GridNx;
+    Shared.GridNy := GridNy;
+    Shared.NumCells := NumCells;
+    Shared.HalfWx := 0.5 * AConfig.Geometry.SubstrateWidthXMm;
+    Shared.HalfWy := 0.5 * AConfig.Geometry.SubstrateWidthYMm;
+    Shared.InvDx := GridNx / AConfig.Geometry.SubstrateWidthXMm;
+    Shared.InvDy := GridNy / AConfig.Geometry.SubstrateWidthYMm;
+    Shared.CellAreaMm2 := CellAreaMm2;
+    Shared.DepositionTimeSec := DepTimeSec;
+    Shared.IncludeResputtering := AConfig.IncludeResputtering;
+    Shared.RecordBladePackets := AConfig.RecordBladePackets;
+    Shared.UseTimeSlicedBlade := AConfig.UseTimeSlicedBlade;
+    Shared.BladeTrajectory := AConfig.BladeTrajectory;
+    if (Length(AConfig.BladeTrajectory.TimesSec) >= 2) and
+       (Length(AConfig.BladeTrajectory.BladePosXMm) >= 2) and
+       (AConfig.BladeTrajectory.TimesSec[Min(High(AConfig.BladeTrajectory.TimesSec),
+         High(AConfig.BladeTrajectory.BladePosXMm))] > AConfig.BladeTrajectory.TimesSec[0]) then
+    begin
+      Shared.TrajHasSpan := True;
+      Shared.TrajT0 := AConfig.BladeTrajectory.TimesSec[0];
+      Shared.TrajDt := AConfig.BladeTrajectory.TimesSec[Min(High(AConfig.BladeTrajectory.TimesSec),
+        High(AConfig.BladeTrajectory.BladePosXMm))] - Shared.TrajT0;
+    end;
+    Shared.BladeMarginX := Shared.HalfWx + Max(10.0, 50.0 * Max(0.0, AConfig.Geometry.BladeGapZMm));
+    Shared.BladeMarginY := Shared.HalfWy + Max(10.0, 50.0 * Max(0.0, AConfig.Geometry.BladeGapZMm));
+    Shared.HasGas := HasGas;
+    Shared.GasTempK := GasTempK;
+    Shared.GasMixture := GasMix;
+    for G := 0 to NUM_GAS - 1 do
+    begin
+      Shared.GasActive[G] := GasActive[G];
+      Shared.GasNMaxMm3[G] := GasNMax[G];
+      Shared.GasSigmaVBase[G] := GasSigmaV[G];
+    end;
+    Shared.TotalNMaxMm3 := TotalNMax;
+    Shared.Species := AllSpecies;
+    Shared.LutGroups := LutGroups;
+    Shared.MdProbes := AConfig.MdProbes;
+    Shared.ProbeEdges := ProbeEdges;
+
+    SetLength(Shared.BatchSources, BatchEnd - BatchStart + 1);
+    MaxLiftZ := 1.0;
+    WeightedZ := 0.0;
+    WeightedM := 0.0;
+    WeightedUs := 0.0;
+    TotalRateAll := 0.0;
+    for I := BatchStart to BatchEnd do
+    begin
+      Shared.BatchSources[I - BatchStart] := AllPrepared[I];
+      Shared.BatchSources[I - BatchStart].BatchIdx := I - BatchStart;
+      if AllPrepared[I].Config.Pose.LiftZMm > MaxLiftZ then
+        MaxLiftZ := AllPrepared[I].Config.Pose.LiftZMm;
+      WeightedZ := WeightedZ + AllPrepared[I].FilmZ * Max(1.0, AllPrepared[I].TotalRatePerS);
+      WeightedM := WeightedM + AllPrepared[I].FilmMassAmu * Max(1.0, AllPrepared[I].TotalRatePerS);
+      WeightedUs := WeightedUs + AllPrepared[I].FilmUsEv * Max(1.0, AllPrepared[I].TotalRatePerS);
+      TotalRateAll := TotalRateAll + Max(1.0, AllPrepared[I].TotalRatePerS);
+    end;
+
+    Shared.ZRefMm := MaxLiftZ;
+    Shared.InvDzSlice := NUM_Z_SLICES / Shared.ZRefMm;
+    Shared.FilmZRef := Max(1, Round(WeightedZ / TotalRateAll));
+    Shared.FilmMassRef := Max(1.0, WeightedM / TotalRateAll);
+    Shared.FilmUsRef := Max(1.0, WeightedUs / TotalRateAll);
+
+    for I := 0 to NUM_Z_SLICES - 1 do
+      Shared.GasTempSlices[I] := GasTempK;
+
+    if HasGas and (AConfig.RarefactionAlpha > 0.0) and (AConfig.NumParticles > 0) then
+    begin
+      Shared.IsPass1 := True;
+      Pass1Particles := Min(AConfig.NumParticles, Int64(PASS1_MAX_PARTICLES));
+      WeightScale := 1.0;
+      ExecuteParallelPass(Shared, Pass1Particles, WeightScale, NumThreads,
+        AConfig.Seed xor (UInt64($A5A55A5A00000001) + UInt64(BatchIdx)), Pass1Tally);
+      ComputeRossnagelProfile(Shared, Pass1Tally.EnergyLossSlices, AConfig.RarefactionAlpha);
+    end;
+
+    for I := 0 to NUM_Z_SLICES - 1 do
+      Result.GasTempProfileK[I] := Shared.GasTempSlices[I];
+
+    Shared.IsPass1 := False;
+    if AConfig.NumParticles > 0 then
+    begin
+      ExecuteParallelPass(Shared, AConfig.NumParticles, 1.0, NumThreads,
+        AConfig.Seed + UInt64(BatchIdx) * UInt64($9E3779B97F4A7C15), BatchTally);
+
+      Result.TotalGasCollisions := Result.TotalGasCollisions + BatchTally.TotalCollisions;
+
+      if AConfig.SubstrateMotion = smRotate then
+      begin
+        for S := 0 to NumSpecies - 1 do
+          AzimuthallyAverageGrid(BatchTally.FluxBySpecies[S], GridNx, GridNy,
+            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        for S := 0 to High(Shared.BatchSources) do
+          AzimuthallyAverageGrid(BatchTally.SourceMetalFlux[S], GridNx, GridNy,
+            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        if AConfig.IncludeResputtering then
+          AzimuthallyAverageGrid(BatchTally.ResputterFlux, GridNx, GridNy,
+            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        AzimuthallyAverageGrid(BatchTally.SumFluxAll, GridNx, GridNy,
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        AzimuthallyAverageGrid(BatchTally.SumEnergyFlux, GridNx, GridNy,
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        AzimuthallyAverageGrid(BatchTally.SumPolarFlux, GridNx, GridNy,
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        AzimuthallyAverageGrid(BatchTally.SumMomentumFlux, GridNx, GridNy,
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+      end;
+
+      for S := 0 to NumSpecies - 1 do
+        for I := 0 to NumCells - 1 do
+          Result.FluxBySpecies[S][I] := Result.FluxBySpecies[S][I] +
+            BatchTally.FluxBySpecies[S][I] * InvCellArea;
+
+      for I := 0 to NumCells - 1 do
+      begin
+        SumFluxAll[I] := SumFluxAll[I] + BatchTally.SumFluxAll[I];
+        SumEnergyFlux[I] := SumEnergyFlux[I] + BatchTally.SumEnergyFlux[I];
+        SumPolarFlux[I] := SumPolarFlux[I] + BatchTally.SumPolarFlux[I];
+        SumMomentumFlux[I] := SumMomentumFlux[I] + BatchTally.SumMomentumFlux[I];
+
+        BatchMetalTot := 0.0;
+        DemandO := 0.0;
+        DemandN := 0.0;
+        AlphaO := 0.0;
+        AlphaN := 0.0;
+        for J := 0 to High(Shared.BatchSources) do
+        begin
+          GrossMetal := BatchTally.SourceMetalFlux[J][I] * InvCellArea;
+          if GrossMetal > 0.0 then
+          begin
+            BatchMetalTot := BatchMetalTot + GrossMetal;
+            DemandO := DemandO + GrossMetal * Shared.BatchSources[J].StoichRatioO;
+            DemandN := DemandN + GrossMetal * Shared.BatchSources[J].StoichRatioN;
+            AlphaO := AlphaO + GrossMetal * Shared.BatchSources[J].AlphaWallO;
+            AlphaN := AlphaN + GrossMetal * Shared.BatchSources[J].AlphaWallN;
+          end;
+        end;
+
+        if BatchMetalTot > 0.0 then
+        begin
+          AlphaO := AlphaO / BatchMetalTot;
+          AlphaN := AlphaN / BatchMetalTot;
+
+          BatchOFlux := 0.0;
+          BatchNFlux := 0.0;
+          for S := 0 to NumSpecies - 1 do
+          begin
+            if AllSpecies[S].IsReactiveO then
+              BatchOFlux := BatchOFlux + BatchTally.FluxBySpecies[S][I] * InvCellArea
+            else if AllSpecies[S].IsReactiveN then
+              BatchNFlux := BatchNFlux + BatchTally.FluxBySpecies[S][I] * InvCellArea;
+          end;
+
+          SupplyO := 2.0 * AlphaO * GasFluxO2Mm2 + BatchOFlux;
+          SupplyN := 2.0 * AlphaN * GasFluxN2Mm2 + BatchNFlux;
+
+          if DemandO > 0.0 then
+            RatioO := SupplyO / DemandO
+          else
+            RatioO := 0.0;
+          if DemandN > 0.0 then
+            RatioN := SupplyN / DemandN
+          else
+            RatioN := 0.0;
+
+          ThetaO := RatioO / (1.0 + RatioO + RatioN);
+          ThetaN := RatioN / (1.0 + RatioO + RatioN);
+          ThetaM := Max(0.0, 1.0 - ThetaO - ThetaN);
+
+          if AConfig.IncludeResputtering then
+            BatchResput := BatchTally.ResputterFlux[I] * InvCellArea
+          else
+            BatchResput := 0.0;
+
+          NetBatchMetal := Max(0.0, BatchMetalTot - BatchResput);
+          ScaleNet := NetBatchMetal / BatchMetalTot;
+
+          DeltaH := 0.0;
+          for J := 0 to High(Shared.BatchSources) do
+          begin
+            GrossMetal := BatchTally.SourceMetalFlux[J][I] * InvCellArea;
+            if GrossMetal > 0.0 then
+            begin
+              VmEff := ThetaM * Shared.BatchSources[J].VmMetalCm3Mol +
+                ThetaO * Shared.BatchSources[J].VmOxideCm3Mol +
+                ThetaN * Shared.BatchSources[J].VmNitrideCm3Mol;
+              AtomVolEff := (VmEff / AVOGADRO) * 1.0e10;
+              DeltaH := DeltaH + (GrossMetal * ScaleNet) * DepTimeSec * AtomVolEff;
+            end;
+          end;
+
+          Result.ThicknessAngstrom[I] := Result.ThicknessAngstrom[I] + DeltaH;
+          AccDepFlux[I] := AccDepFlux[I] + NetBatchMetal * CellAreaMm2;
+          AccThetaOWeighted[I] := AccThetaOWeighted[I] + ThetaO * BatchMetalTot;
+          AccThetaNWeighted[I] := AccThetaNWeighted[I] + ThetaN * BatchMetalTot;
+        end;
+      end;
+
+      for P := 0 to NumProbes - 1 do
+        for S := 0 to NumSpecies - 1 do
+        begin
+          TotalProbeFlux[P][S] := TotalProbeFlux[P][S] + BatchTally.ProbeFlux[P][S];
+          TotalProbeE[P][S] := TotalProbeE[P][S] + BatchTally.ProbeEnergyFlux[P][S];
+          TotalProbePol[P][S] := TotalProbePol[P][S] + BatchTally.ProbePolarFlux[P][S];
+          for I := 0 to PROBE_TOTAL_BINS - 1 do
+            TotalProbeCounts[P][S][I] := TotalProbeCounts[P][S][I] + BatchTally.ProbeCounts[P][S][I];
+        end;
+
+      if AConfig.RecordBladePackets and (BatchTally.BladePacketCount > 0) then
+      begin
+        PacketCount := Length(Result.BladePackets);
+        NewPacketCount := PacketCount + BatchTally.BladePacketCount;
+        SetLength(Result.BladePackets, NewPacketCount);
+        Offset := PacketCount;
+        Move(BatchTally.BladePackets[0], Result.BladePackets[Offset],
+          BatchTally.BladePacketCount * SizeOf(TBladePlanePacket));
+      end;
+    end;
+  end;
+
+  for I := 0 to NumCells - 1 do
+  begin
+    if SumFluxAll[I] > 0.0 then
+    begin
+      Result.MeanEnergyEv[I] := SumEnergyFlux[I] / SumFluxAll[I];
+      Result.MeanPolarRad[I] := SumPolarFlux[I] / SumFluxAll[I];
+    end;
+    if AccDepFlux[I] > 0.0 then
+    begin
+      Result.DepEnergyPerAtomEv[I] := SumEnergyFlux[I] / AccDepFlux[I];
+      Result.PeeningMomentumPStar[I] := SumMomentumFlux[I] / AccDepFlux[I];
+    end;
+    GrossMetal := 0.0;
+    for S := 0 to NumSpecies - 1 do
+      if AllSpecies[S].IsDepositingMetal then
+        GrossMetal := GrossMetal + Result.FluxBySpecies[S][I];
+    if GrossMetal > 0.0 then
+    begin
+      Result.SubstrateThetaO[I] := EnsureRange(AccThetaOWeighted[I] / GrossMetal, 0.0, 1.0);
+      Result.SubstrateThetaN[I] := EnsureRange(AccThetaNWeighted[I] / GrossMetal, 0.0, 1.0);
+    end;
+  end;
+
+  if NumProbes > 0 then
+  begin
+    SetLength(Result.Probe3DEad, NumProbes);
+    for P := 0 to NumProbes - 1 do
+    begin
+      Result.Probe3DEad[P].Name := AConfig.MdProbes[P].Name;
+      Result.Probe3DEad[P].XMm := AConfig.MdProbes[P].XMm;
+      Result.Probe3DEad[P].YMm := AConfig.MdProbes[P].YMm;
+      Result.Probe3DEad[P].RadiusMm := AConfig.MdProbes[P].RadiusMm;
+      Result.Probe3DEad[P].NumEnergyBins := PROBE_E_BINS;
+      Result.Probe3DEad[P].NumPolarBins := PROBE_THETA_BINS;
+      Result.Probe3DEad[P].NumAzimuthBins := PROBE_PHI_BINS;
+      Result.Probe3DEad[P].EnergyEdgesEv := Copy(ProbeEdges.EnergyEdgesEv);
+      Result.Probe3DEad[P].PolarEdgesRad := Copy(ProbeEdges.PolarEdgesRad);
+      Result.Probe3DEad[P].AzimuthEdgesRad := Copy(ProbeEdges.AzimuthEdgesRad);
+
+      ProbeAreaMm2 := Pi * Sqr(Max(1.0e-6, AConfig.MdProbes[P].RadiusMm));
+      SetLength(Result.Probe3DEad[P].Species, NumSpecies);
+      for S := 0 to NumSpecies - 1 do
+      begin
+        Result.Probe3DEad[P].Species[S].SpeciesName := AllSpecies[S].Name;
+        Result.Probe3DEad[P].Species[S].Kind := AllSpecies[S].Kind;
+        Result.Probe3DEad[P].Species[S].MassAmu := AllSpecies[S].MassAmu;
+        Result.Probe3DEad[P].Species[S].ChargeSign := AllSpecies[S].ChargeSign;
+        Result.Probe3DEad[P].Species[S].FluxMm2S := TotalProbeFlux[P][S] / ProbeAreaMm2;
+        if TotalProbeFlux[P][S] > 0.0 then
+        begin
+          Result.Probe3DEad[P].Species[S].MeanEnergyEv := TotalProbeE[P][S] / TotalProbeFlux[P][S];
+          Result.Probe3DEad[P].Species[S].MeanPolarRad := TotalProbePol[P][S] / TotalProbeFlux[P][S];
+        end;
+        SetLength(Result.Probe3DEad[P].Species[S].Counts3D, PROBE_TOTAL_BINS);
+        for I := 0 to PROBE_TOTAL_BINS - 1 do
+          Result.Probe3DEad[P].Species[S].Counts3D[I] := TotalProbeCounts[P][S][I] / ProbeAreaMm2;
+      end;
+    end;
+  end;
+
+  Stopwatch.Stop;
+  Result.ElapsedMs := Stopwatch.Elapsed.TotalMilliseconds;
+end;
+
+function EvaluateBladeTrajectoryFast(const APackets: TArray<TBladePlanePacket>;
+  const ATraj: TBladeTrajectory; ABladeGapZMm: Double;
+  AGridNx, AGridNy: Integer; AWidthXMm, AWidthYMm: Double): TArray<Double>;
+const
+  FAST_LUT_SAMPLES = 1024;
+var
+  NPoints, NumSegs, I, K, Ix, Iy, Lo, Hi, Mid: Integer;
+  GapZ, HalfWx, HalfWy, InvDx, InvDy, InvCellArea: Double;
+  T0, T1, TotalT, StaticX, X0, X1, XMin, XMax, DtSeg, OpenTime, FOpen: Double;
+  UseStatic, UseSortedLut: Boolean;
+  SegDt, SegMinX, SegMaxX, SegInvSpan: TArray<Double>;
+  SortedX: TArray<Double>;
+  Packet: TBladePlanePacket;
+  Xb, VzAbs, DtGap, XSub, YSub: Double;
+begin
+  if (AGridNx <= 0) or (AGridNy <= 0) or (AWidthXMm <= 0.0) or (AWidthYMm <= 0.0) then
+    raise EArgumentOutOfRangeException.Create('Grid dimensions and substrate width must be positive');
+
+  SetLength(Result, AGridNx * AGridNy);
+  if Length(APackets) = 0 then
+    Exit;
+
+  GapZ := Max(0.0, ABladeGapZMm);
+  HalfWx := 0.5 * AWidthXMm;
+  HalfWy := 0.5 * AWidthYMm;
+  InvDx := AGridNx / AWidthXMm;
+  InvDy := AGridNy / AWidthYMm;
+  InvCellArea := InvDx * InvDy;
+
+  NPoints := Min(Length(ATraj.TimesSec), Length(ATraj.BladePosXMm));
+  UseStatic := (NPoints <= 1) or (ATraj.TimesSec[NPoints - 1] <= ATraj.TimesSec[0]);
+  UseSortedLut := False;
+  StaticX := 0.0;
+  TotalT := 0.0;
+  NumSegs := 0;
+
+  if UseStatic then
+    StaticX := InterpolateBladePosX(ATraj, 0.0)
+  else
+  begin
+    T0 := ATraj.TimesSec[0];
+    T1 := ATraj.TimesSec[NPoints - 1];
+    TotalT := T1 - T0;
+    if NPoints <= 65 then
+    begin
+      NumSegs := NPoints - 1;
+      SetLength(SegDt, NumSegs);
+      SetLength(SegMinX, NumSegs);
+      SetLength(SegMaxX, NumSegs);
+      SetLength(SegInvSpan, NumSegs);
+      for K := 0 to NumSegs - 1 do
+      begin
+        DtSeg := Max(0.0, ATraj.TimesSec[K + 1] - ATraj.TimesSec[K]);
+        X0 := ATraj.BladePosXMm[K];
+        X1 := ATraj.BladePosXMm[K + 1];
+        XMin := Min(X0, X1);
+        XMax := Max(X0, X1);
+        SegDt[K] := DtSeg;
+        SegMinX[K] := XMin;
+        SegMaxX[K] := XMax;
+        if XMax > XMin then
+          SegInvSpan[K] := 1.0 / (XMax - XMin)
+        else
+          SegInvSpan[K] := 0.0;
+      end;
+    end
+    else
+    begin
+      UseSortedLut := True;
+      SetLength(SortedX, FAST_LUT_SAMPLES);
+      for K := 0 to FAST_LUT_SAMPLES - 1 do
+        SortedX[K] := InterpolateBladePosX(ATraj, T0 + ((K + 0.5) / FAST_LUT_SAMPLES) * TotalT);
+      TArray.Sort<Double>(SortedX);
+    end;
+  end;
+
+  for I := 0 to High(APackets) do
+  begin
+    Packet := APackets[I];
+    if (Packet.Weight <= 0.0) or (Packet.Vz >= -1.0e-12) then
+      Continue;
+
+    Xb := Double(Packet.Xb);
+    if UseStatic then
+    begin
+      if Xb > StaticX then
+        FOpen := 1.0
+      else
+        Continue;
+    end
+    else if UseSortedLut then
+    begin
+      if Xb <= SortedX[0] then
+        Continue
+      else if Xb > SortedX[FAST_LUT_SAMPLES - 1] then
+        FOpen := 1.0
+      else
+      begin
+        Lo := 0;
+        Hi := FAST_LUT_SAMPLES;
+        while Lo < Hi do
+        begin
+          Mid := (Lo + Hi) shr 1;
+          if SortedX[Mid] < Xb then
+            Lo := Mid + 1
+          else
+            Hi := Mid;
+        end;
+        FOpen := Lo / FAST_LUT_SAMPLES;
+      end;
+    end
+    else
+    begin
+      OpenTime := 0.0;
+      for K := 0 to NumSegs - 1 do
+      begin
+        if SegDt[K] <= 0.0 then
+          Continue;
+        if Xb <= SegMinX[K] then
+          Continue
+        else if Xb >= SegMaxX[K] then
+          OpenTime := OpenTime + SegDt[K]
+        else
+          OpenTime := OpenTime + SegDt[K] * ((Xb - SegMinX[K]) * SegInvSpan[K]);
+      end;
+      FOpen := OpenTime / TotalT;
+      if FOpen <= 0.0 then
+        Continue;
+    end;
+
+    VzAbs := Abs(Double(Packet.Vz));
+    DtGap := GapZ / VzAbs;
+    XSub := Xb + Double(Packet.Vx) * DtGap;
+    YSub := Double(Packet.Yb) + Double(Packet.Vy) * DtGap;
+    if (XSub < -HalfWx) or (XSub > HalfWx) or (YSub < -HalfWy) or (YSub > HalfWy) then
+      Continue;
+
+    Ix := Floor((XSub + HalfWx) * InvDx);
+    Iy := Floor((YSub + HalfWy) * InvDy);
+    if Ix >= AGridNx then Ix := AGridNx - 1;
+    if Iy >= AGridNy then Iy := AGridNy - 1;
+    if (Ix >= 0) and (Iy >= 0) then
+      Result[Iy * AGridNx + Ix] := Result[Iy * AGridNx + Ix] +
+        Double(Packet.Weight) * FOpen * InvCellArea;
+  end;
+end;
+
+end.
