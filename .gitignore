@@ -1,0 +1,15 @@
+out/
+dist/
+.superpowers/
+.worktrees/
+__history/
+__recovery/
+*.dcu
+*.local
+*.dsk
+*.dsv
+*.identcache
+*.stat
+*.tvsconfig
+*.res
+*.~*
