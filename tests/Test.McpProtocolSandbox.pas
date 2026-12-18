@@ -1,0 +1,404 @@
+unit Test.McpProtocolSandbox;
+
+interface
+
+uses
+  System.SysUtils, System.Classes, System.IOUtils, System.JSON, System.Math,
+  System.Generics.Collections,
+  DUnitX.TestFramework,
+  PVDCalc.Types,
+  PVDCalc.ProjectIO,
+  PVDCalc.McpServer;
+
+type
+  [TestFixture]
+  TMcpProtocolSandboxTests = class
+  private
+    procedure AssertMcpErrorCode(const AExpectedCode: string; const AProc: TProc);
+  public
+    [Test]
+    procedure TestWorkDirSandboxAllowReadAndInboxGuard;
+    [Test]
+    procedure TestProtocolNotificationsPingErrorsAndJournalCompaction;
+  end;
+
+implementation
+
+procedure TMcpProtocolSandboxTests.AssertMcpErrorCode(const AExpectedCode: string;
+  const AProc: TProc);
+var
+  CaughtCode: string;
+begin
+  CaughtCode := '';
+  try
+    AProc();
+    Assert.Fail('Expected EMCPError with code ' + AExpectedCode + ' but no exception was raised');
+  except
+    on E: EMCPError do
+      CaughtCode := E.Code;
+  end;
+  Assert.AreEqual(AExpectedCode, CaughtCode);
+end;
+
+procedure TMcpProtocolSandboxTests.TestWorkDirSandboxAllowReadAndInboxGuard;
+var
+  TempRoot, WorkRoot, ExtDir, ExtEvilDir, WorkEvilDir: string;
+  ExtFile, ExtEvilFile, ExtMissingFile, InboxFile, RelResolved: string;
+  WorkDir: TWorkDir;
+  Proj: TPvdProject;
+  Utf8NoBom: TUTF8Encoding;
+begin
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcMcpSandbox_' + TGuid.NewGuid.ToString);
+  WorkRoot := TPath.Combine(TempRoot, 'work');
+  WorkEvilDir := TPath.Combine(TempRoot, 'work_evil');
+  ExtDir := TPath.Combine(TempRoot, 'ext_read');
+  ExtEvilDir := TPath.Combine(TempRoot, 'ext_read_evil');
+  TDirectory.CreateDirectory(WorkRoot);
+  TDirectory.CreateDirectory(WorkEvilDir);
+  TDirectory.CreateDirectory(ExtDir);
+  TDirectory.CreateDirectory(ExtEvilDir);
+  Utf8NoBom := TUTF8Encoding.Create(False);
+  try
+    AssertMcpErrorCode('invalid_argument',
+      procedure
+      var
+        W: TWorkDir;
+      begin
+        W := TWorkDir.CreateFromArgs([]);
+        W.Free;
+      end);
+
+    AssertMcpErrorCode('invalid_argument',
+      procedure
+      var
+        W: TWorkDir;
+      begin
+        W := TWorkDir.CreateFromArgs(['--workdir', WorkRoot, '--unknown-flag']);
+        W.Free;
+      end);
+
+    AssertMcpErrorCode('invalid_argument',
+      procedure
+      var
+        W: TWorkDir;
+      begin
+        W := TWorkDir.CreateFromArgs(['--workdir', 'relative_dir']);
+        W.Free;
+      end);
+
+    WorkDir := TWorkDir.CreateFromArgs(['--workdir', WorkRoot, '--allow-read=' + ExtDir]);
+    try
+      WorkDir.EnsureLayout;
+      Assert.IsTrue(TDirectory.Exists(WorkDir.ProjectsDir));
+      Assert.IsTrue(TDirectory.Exists(WorkDir.JobsDir));
+      Assert.IsTrue(TDirectory.Exists(WorkDir.InboxDir));
+      Assert.IsTrue(TDirectory.Exists(WorkDir.OutputsDir));
+      Assert.IsTrue(TDirectory.Exists(WorkDir.LogDir));
+      Assert.AreEqual<Integer>(1, Length(WorkDir.AllowReadRoots));
+
+      RelResolved := WorkDir.ResolvePath('projects\a.pvdx', True);
+      Assert.AreEqual(TPath.Combine(WorkDir.ProjectsDir, 'a.pvdx'), RelResolved);
+      Assert.AreEqual(RelResolved, WorkDir.ResolvePath('projects/a.pvdx', False));
+
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('..\..\x.pvdx', False); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('..\..\x.pvdx', True); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('C:\Windows\win.ini', False); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('C:\Windows\win.ini', True); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('\\server\share\a.pvdx', False); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('\\server\share\a.pvdx', True); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath(TPath.Combine(WorkEvilDir, 'a.pvdx'), False); end);
+
+      InboxFile := TPath.Combine(WorkDir.InboxDir, 's1.pvdx');
+      TFile.WriteAllText(InboxFile, '{}', Utf8NoBom);
+      AssertMcpErrorCode('inbox_readonly',
+        procedure begin WorkDir.ResolvePath('inbox\s1.pvdx', True); end);
+      Assert.AreEqual(InboxFile, WorkDir.ResolvePath('inbox\s1.pvdx', False));
+
+      ExtFile := TPath.Combine(ExtDir, 'scan.csv');
+      ExtEvilFile := TPath.Combine(ExtEvilDir, 'evil.csv');
+      ExtMissingFile := TPath.Combine(ExtDir, 'missing.csv');
+      TFile.WriteAllText(ExtFile, 'x,y' + sLineBreak + '0,10' + sLineBreak, Utf8NoBom);
+      TFile.WriteAllText(ExtEvilFile, 'x,y' + sLineBreak + '0,10' + sLineBreak, Utf8NoBom);
+
+      Assert.AreEqual(ExtFile, WorkDir.ResolvePath(ExtFile, False));
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath(ExtFile, True); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath(ExtEvilFile, False); end);
+
+      Proj := CreateDefaultAdsC310Project;
+      Proj.Sources[0].UseImportedBField := True;
+      Proj.Sources[0].BFieldCsvPath := ExtFile;
+      SetLength(Proj.CalibrationDatasets, 1);
+      Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
+      Proj.CalibrationDatasets[0].Name := 'ds1';
+      Proj.CalibrationDatasets[0].Kind := cdkProfilmProfile;
+      Proj.CalibrationDatasets[0].Enabled := True;
+      Proj.CalibrationDatasets[0].Weight := 1.0;
+      Proj.CalibrationDatasets[0].FilePath := ExtFile;
+      Proj.CalibrationDatasets[0].TelemetryLogPath := ExtFile;
+      Proj.CalibrationDatasets[0].RecipePath := ExtFile;
+      WorkDir.ValidateProjectPaths(Proj, WorkDir.ProjectsDir, True);
+      Assert.AreEqual(ExtFile, Proj.Sources[0].BFieldCsvPath);
+      Assert.AreEqual(ExtFile, Proj.CalibrationDatasets[0].FilePath);
+
+      Proj.CalibrationDatasets[0].FilePath := ExtEvilFile;
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ValidateProjectPaths(Proj, WorkDir.ProjectsDir, True); end);
+
+      Proj.CalibrationDatasets[0].FilePath := '..\..\outside.csv';
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ValidateProjectPaths(Proj, WorkDir.ProjectsDir, False); end);
+
+      Proj.CalibrationDatasets[0].FilePath := ExtMissingFile;
+      AssertMcpErrorCode('not_found',
+        procedure begin WorkDir.ValidateProjectPaths(Proj, WorkDir.ProjectsDir, True); end);
+    finally
+      WorkDir.Free;
+    end;
+  finally
+    Utf8NoBom.Free;
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+procedure TMcpProtocolSandboxTests.TestProtocolNotificationsPingErrorsAndJournalCompaction;
+var
+  TempRoot, SampleFile, ExpectedSha: string;
+  WorkDir: TWorkDir;
+  Session: TMcpSession;
+  Resp, Diag: string;
+  Handled: Boolean;
+  Schema, RespObj, ResultObj, ErrObj, ServerInfo, ToolPayload, ItemObj: TJSONObject;
+  ToolsArr, ContentArr, LinesArr: TJSONArray;
+  RawBytes: TBytes;
+  JournalLines: TArray<string>;
+  Line1, Line2, ValObj, AtomicObj: TJSONObject;
+  NumVal: TJSONNumber;
+  FinVal: TJSONValue;
+  StampDir, StampId, AtomicPath: string;
+  AtomicBytes: TBytes;
+  Utf8NoBom: TUTF8Encoding;
+begin
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcMcpProto_' + TGuid.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempRoot);
+  Utf8NoBom := TUTF8Encoding.Create(False);
+  try
+    WorkDir := TWorkDir.Create(TempRoot);
+    try
+      WorkDir.EnsureLayout;
+      SampleFile := TPath.Combine(WorkDir.OutputsDir, 'sample.txt');
+      TFile.WriteAllText(SampleFile, 'pvdcalc-journal-sha256-payload', Utf8NoBom);
+      ExpectedSha := FileSHA256(SampleFile);
+
+      Session := TMcpSession.Create(WorkDir, False);
+      try
+        Schema := SchemaObject([]);
+        AddProp(Schema, 'n', 'integer', 'Array length');
+        Session.Registry.Register(
+          'echo_array',
+          'Returns a 100-element array with a sibling file key.',
+          Schema,
+          function(const AParams: TJSONObject): TJSONObject
+          var
+            Arr: TJSONArray;
+            I, Count: Integer;
+          begin
+            Count := JSONArgs.OptInt(AParams, 'n', 100);
+            Result := TJSONObject.Create;
+            Result.AddPair('file', 'outputs\sample.txt');
+            Arr := TJSONArray.Create;
+            for I := 0 to Count - 1 do
+              Arr.Add(I);
+            Result.AddPair('values', Arr);
+          end);
+
+        Handled := Session.HandleLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}', Resp, Diag);
+        Assert.IsTrue(Handled);
+        Assert.AreEqual('', Diag);
+        RespObj := TJSONObject.ParseJSONValue(Resp) as TJSONObject;
+        try
+          Assert.IsNotNull(RespObj);
+          ResultObj := RespObj.GetValue<TJSONObject>('result');
+          Assert.AreEqual('2024-11-05', ResultObj.GetValue<string>('protocolVersion'));
+          ServerInfo := ResultObj.GetValue<TJSONObject>('serverInfo');
+          Assert.AreEqual('pvdcalc', ServerInfo.GetValue<string>('name'));
+        finally
+          RespObj.Free;
+        end;
+
+        Handled := Session.HandleLine('{"jsonrpc":"2.0","method":"notifications/initialized"}', Resp, Diag);
+        Assert.IsFalse(Handled);
+        Assert.AreEqual('', Resp);
+        Assert.AreEqual('', Diag);
+
+        Handled := Session.HandleLine('{"jsonrpc":"2.0","id":2,"method":"ping"}', Resp, Diag);
+        Assert.IsTrue(Handled);
+        RespObj := TJSONObject.ParseJSONValue(Resp) as TJSONObject;
+        try
+          ResultObj := RespObj.GetValue<TJSONObject>('result');
+          Assert.IsNotNull(ResultObj);
+          Assert.AreEqual(0, ResultObj.Count);
+        finally
+          RespObj.Free;
+        end;
+
+        Handled := Session.HandleLine('{"jsonrpc":"2.0","id":3,"method":"tools/list"}', Resp, Diag);
+        Assert.IsTrue(Handled);
+        RespObj := TJSONObject.ParseJSONValue(Resp) as TJSONObject;
+        try
+          ResultObj := RespObj.GetValue<TJSONObject>('result');
+          ToolsArr := ResultObj.GetValue<TJSONArray>('tools');
+          Assert.AreEqual(1, ToolsArr.Count);
+          Assert.AreEqual('echo_array', (ToolsArr.Items[0] as TJSONObject).GetValue<string>('name'));
+        finally
+          RespObj.Free;
+        end;
+
+        Handled := Session.HandleLine(
+          '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo_array","arguments":{"n":100}}}',
+          Resp, Diag);
+        Assert.IsTrue(Handled);
+        RespObj := TJSONObject.ParseJSONValue(Resp) as TJSONObject;
+        try
+          ResultObj := RespObj.GetValue<TJSONObject>('result');
+          Assert.IsNull(ResultObj.FindValue('isError'));
+          ContentArr := ResultObj.GetValue<TJSONArray>('content');
+          ItemObj := ContentArr.Items[0] as TJSONObject;
+          ToolPayload := TJSONObject.ParseJSONValue(ItemObj.GetValue<string>('text')) as TJSONObject;
+          try
+            LinesArr := ToolPayload.GetValue<TJSONArray>('values');
+            Assert.AreEqual(100, LinesArr.Count);
+          finally
+            ToolPayload.Free;
+          end;
+        finally
+          RespObj.Free;
+        end;
+
+        Handled := Session.HandleLine(
+          '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nonexistent_tool","arguments":{}}}',
+          Resp, Diag);
+        Assert.IsTrue(Handled);
+        RespObj := TJSONObject.ParseJSONValue(Resp) as TJSONObject;
+        try
+          ResultObj := RespObj.GetValue<TJSONObject>('result');
+          Assert.IsTrue(ResultObj.GetValue<Boolean>('isError'));
+          ContentArr := ResultObj.GetValue<TJSONArray>('content');
+          ItemObj := ContentArr.Items[0] as TJSONObject;
+          ToolPayload := TJSONObject.ParseJSONValue(ItemObj.GetValue<string>('text')) as TJSONObject;
+          try
+            Assert.AreEqual('tool_not_found', ToolPayload.GetValue<string>('code'));
+          finally
+            ToolPayload.Free;
+          end;
+        finally
+          RespObj.Free;
+        end;
+
+        Handled := Session.HandleLine('{"jsonrpc":"2.0","id":6,"method":"resources/list"}', Resp, Diag);
+        Assert.IsTrue(Handled);
+        RespObj := TJSONObject.ParseJSONValue(Resp) as TJSONObject;
+        try
+          ErrObj := RespObj.GetValue<TJSONObject>('error');
+          Assert.AreEqual(-32601, ErrObj.GetValue<Integer>('code'));
+        finally
+          RespObj.Free;
+        end;
+
+        Handled := Session.HandleLine('{malformed json', Resp, Diag);
+        Assert.IsFalse(Handled);
+        Assert.AreEqual('', Resp);
+        Assert.IsTrue(Diag <> '');
+
+        Assert.AreEqual(1, Session.Registry.Count);
+        NumVal := JSONArgs.SafeNum(NaN);
+        try
+          Assert.AreEqual(0.0, NumVal.AsDouble, 1.0e-12);
+        finally
+          NumVal.Free;
+        end;
+        FinVal := JSONArgs.FiniteOrNull(Infinity);
+        try
+          Assert.IsTrue(FinVal is TJSONNull);
+        finally
+          FinVal.Free;
+        end;
+        FinVal := JSONArgs.FiniteOrNull(3.5);
+        try
+          Assert.IsTrue(FinVal is TJSONNumber);
+          Assert.AreEqual(3.5, (FinVal as TJSONNumber).AsDouble, 1.0e-12);
+        finally
+          FinVal.Free;
+        end;
+
+        StampDir := NewStampFolder(WorkDir.OutputsDir, 'calc', StampId);
+        Assert.IsTrue(TDirectory.Exists(StampDir));
+        Assert.IsTrue(StampId.StartsWith('calc-'));
+        AtomicPath := TPath.Combine(StampDir, 'atomic.json');
+        AtomicObj := TJSONObject.Create;
+        try
+          AtomicObj.AddPair('ok', TJSONBool.Create(True));
+          WriteJSONFileAtomic(AtomicPath, AtomicObj);
+        finally
+          AtomicObj.Free;
+        end;
+        Assert.IsTrue(TFile.Exists(AtomicPath));
+        AtomicBytes := TFile.ReadAllBytes(AtomicPath);
+        Assert.IsTrue(Length(AtomicBytes) >= 2);
+        Assert.IsFalse((Length(AtomicBytes) >= 3) and (AtomicBytes[0] = $EF) and
+          (AtomicBytes[1] = $BB) and (AtomicBytes[2] = $BF));
+
+        Assert.IsTrue(TFile.Exists(Session.Journal.Path));
+        RawBytes := TFile.ReadAllBytes(Session.Journal.Path);
+        Assert.IsTrue(Length(RawBytes) >= 3);
+        Assert.IsFalse((RawBytes[0] = $EF) and (RawBytes[1] = $BB) and (RawBytes[2] = $BF),
+          'calls.jsonl must not contain a UTF-8 BOM');
+
+        JournalLines := TFile.ReadAllLines(Session.Journal.Path, Utf8NoBom);
+        Assert.AreEqual<Integer>(2, Length(JournalLines));
+
+        Line1 := TJSONObject.ParseJSONValue(JournalLines[0]) as TJSONObject;
+        try
+          Assert.AreEqual('echo_array', Line1.GetValue<string>('tool'));
+          ResultObj := Line1.GetValue<TJSONObject>('result');
+          ValObj := ResultObj.GetValue<TJSONObject>('values');
+          Assert.AreEqual(100, ValObj.GetValue<Integer>('_len'));
+          Assert.AreEqual(ExpectedSha, ValObj.GetValue<string>('_sha256'));
+        finally
+          Line1.Free;
+        end;
+
+        Line2 := TJSONObject.ParseJSONValue(JournalLines[1]) as TJSONObject;
+        try
+          Assert.AreEqual('nonexistent_tool', Line2.GetValue<string>('tool'));
+          ErrObj := Line2.GetValue<TJSONObject>('error');
+          Assert.AreEqual('tool_not_found', ErrObj.GetValue<string>('code'));
+        finally
+          Line2.Free;
+        end;
+      finally
+        Session.Free;
+      end;
+    finally
+      WorkDir.Free;
+    end;
+  finally
+    Utf8NoBom.Free;
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+initialization
+  TDUnitX.RegisterTestFixture(TMcpProtocolSandboxTests);
+
+end.

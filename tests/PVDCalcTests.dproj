@@ -58,7 +58,7 @@
     <PropertyGroup Condition="'$(Base_Win64)'!=''">
         <DCC_DcuOutput>..\out\dcu_tests</DCC_DcuOutput>
         <DCC_ExeOutput>..\out\bin</DCC_ExeOutput>
-        <DCC_UnitSearchPath>..\src\core;..\src\cli;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>..\src\core;..\src\cli;..\src\mcp;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DCC_Namespace>Winapi;System.Win;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;$(DCC_Namespace)</DCC_Namespace>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_1)'!=''">
@@ -100,6 +100,7 @@
         <DCCReference Include="..\src\core\PVDCalc.LFPSO.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.LammpsExport.pas"/>
         <DCCReference Include="..\src\cli\PVDCalc.CliRunner.pas"/>
+        <DCCReference Include="..\src\mcp\PVDCalc.McpServer.pas"/>
         <DCCReference Include="Test.TypesMaterials.pas"/>
         <DCCReference Include="Test.BergReactive.pas"/>
         <DCCReference Include="Test.TargetBCA.pas"/>
@@ -114,6 +115,7 @@
         <DCCReference Include="Test.LfpsoBenchmarkV7.pas"/>
         <DCCReference Include="Test.CliPlan2.pas"/>
         <DCCReference Include="Test.McpCoreHelpers.pas"/>
+        <DCCReference Include="Test.McpProtocolSandbox.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
