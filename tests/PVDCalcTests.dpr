@@ -31,7 +31,8 @@ uses
   Test.TransportGeometry in 'Test.TransportGeometry.pas',
   Test.SheathBipolar in 'Test.SheathBipolar.pas',
   Test.ProjectLammpsIO in 'Test.ProjectLammpsIO.pas',
-  Test.CliPlan1 in 'Test.CliPlan1.pas';
+  Test.CliPlan1 in 'Test.CliPlan1.pas',
+  Test.ProjectLfpsoSchema in 'Test.ProjectLfpsoSchema.pas';
 
 var
   Runner: ITestRunner;

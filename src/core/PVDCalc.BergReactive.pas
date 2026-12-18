@@ -21,6 +21,7 @@ type
     AlphaWallO2: Double;
     AlphaTargetN2: Double;
     AlphaWallN2: Double;
+    YieldVoltageExp: Double;
   end;
 
   TBergState = record
@@ -85,6 +86,7 @@ type
     FluxFactorO2: Double;
     FluxFactorN2: Double;
     ChamberVolM3: Double;
+    YieldVoltageExp: Double;
   end;
 
   TBergEval = record
@@ -184,6 +186,22 @@ begin
   Result.FluxFactorO2 := 1.0 / Sqrt(2.0 * Pi * (MASS_O2_AMU * AMU_KG) * KB_SI * Result.GasTempK);
   Result.FluxFactorN2 := 1.0 / Sqrt(2.0 * Pi * (MASS_N2_AMU * AMU_KG) * KB_SI * Result.GasTempK);
   Result.ChamberVolM3 := Power(Result.WallAreaM2, 1.5) / (6.0 * Sqrt(Pi));
+  Result.YieldVoltageExp := AInput.YieldVoltageExp;
+end;
+
+function ComputeMetallicYield(const AP: TBergParams;
+  AThetaO, AThetaN: Double): Double; inline;
+var
+  ThetaM, Vd: Double;
+begin
+  if Abs(AP.YieldVoltageExp) <= 1.0e-12 then
+    Exit(AP.Target.MetallicYieldAt500eV);
+  ProjectToSimplex(AThetaO, AThetaN);
+  ThetaM := Max(0.0, 1.0 - AThetaO - AThetaN);
+  Vd := ThetaM * AP.Target.MetallicVoltageV +
+        AThetaO * AP.Target.Oxide.DischargeVoltageV +
+        AThetaN * AP.Target.Nitride.DischargeVoltageV;
+  Result := AP.Target.MetallicYieldAt500eV * Power(Max(50.0, Vd) / 500.0, AP.YieldVoltageExp);
 end;
 
 procedure SolveTargetCoverage(const AP: TBergParams; FO2, FN2: Double;
@@ -299,7 +317,7 @@ begin
   RTargN := Abs(AN * ThetaTargetM - Disp * ThetaTargetN - SN * ThetaTargetN) / Scale;
 
   AreaRatio := AP.TargetAreaM2 / AP.WallAreaM2;
-  Fmw := AP.IonFluxM2s * Max(0.0, AP.Target.MetallicYieldAt500eV) * ThetaTargetM * AreaRatio;
+  Fmw := AP.IonFluxM2s * Max(0.0, ComputeMetallicYield(AP, ThetaTargetO, ThetaTargetN)) * ThetaTargetM * AreaRatio;
   FcOw := SO * ThetaTargetO * AreaRatio;
   FcNw := SN * ThetaTargetN * AreaRatio;
   Ftotw := Fmw + FcOw + FcNw;
@@ -344,7 +362,7 @@ begin
   SolveTargetCoverage(AP, FO2, FN2, Result.ThetaTargetO, Result.ThetaTargetN);
   ThetaTargetM := Max(0.0, 1.0 - Result.ThetaTargetO - Result.ThetaTargetN);
   AreaRatio := AP.TargetAreaM2 / AP.WallAreaM2;
-  Fmw := AP.IonFluxM2s * Max(0.0, AP.Target.MetallicYieldAt500eV) * ThetaTargetM * AreaRatio;
+  Fmw := AP.IonFluxM2s * Max(0.0, ComputeMetallicYield(AP, Result.ThetaTargetO, Result.ThetaTargetN)) * ThetaTargetM * AreaRatio;
   FcOw := AP.IonFluxM2s * Max(0.0, AP.Target.Oxide.SputterYieldAt500eV) * Result.ThetaTargetO * AreaRatio;
   FcNw := AP.IonFluxM2s * Max(0.0, AP.Target.Nitride.SputterYieldAt500eV) * Result.ThetaTargetN * AreaRatio;
   BO := AP.NuO * AP.AlphaWallO2 * FO2;
@@ -380,7 +398,7 @@ begin
     ThetaMetal * AP.Target.GammaSEE +
     ThetaTargetO * AP.Target.Oxide.GammaSEE +
     ThetaTargetN * AP.Target.Nitride.GammaSEE;
-  Result.EffectiveMetalYield := ThetaMetal * AP.Target.MetallicYieldAt500eV;
+  Result.EffectiveMetalYield := ThetaMetal * ComputeMetallicYield(AP, ThetaTargetO, ThetaTargetN);
   Result.EffectiveOxideYield := ThetaTargetO * AP.Target.Oxide.SputterYieldAt500eV;
   Result.EffectiveNitrideYield := ThetaTargetN * AP.Target.Nitride.SputterYieldAt500eV;
   Result.ResidualNorm := AResidual;
@@ -892,7 +910,7 @@ begin
   Result[1] := (AN * ThTM - Disp * ThTN - SN * ThTN) / SURFACE_SITE_DENSITY_M2;
 
   AreaRatio := AP.TargetAreaM2 / AP.WallAreaM2;
-  Fmw := AP.IonFluxM2s * Max(0.0, AP.Target.MetallicYieldAt500eV) * ThTM * AreaRatio;
+  Fmw := AP.IonFluxM2s * Max(0.0, ComputeMetallicYield(AP, ThTO, ThTN)) * ThTM * AreaRatio;
   FcOw := SO * ThTO * AreaRatio;
   FcNw := SN * ThTN * AreaRatio;
   Ftotw := Fmw + FcOw + FcNw;
@@ -936,7 +954,12 @@ begin
   FN2 := AP.FluxFactorN2 * PEstN;
   SO := AP.IonFluxM2s * Max(0.0, AP.Target.Oxide.SputterYieldAt500eV);
   SN := AP.IonFluxM2s * Max(0.0, AP.Target.Nitride.SputterYieldAt500eV);
-  Sm := AP.IonFluxM2s * Max(0.0, AP.Target.MetallicYieldAt500eV);
+  if Abs(AP.YieldVoltageExp) <= 1.0e-12 then
+    Sm := AP.IonFluxM2s * Max(0.0, AP.Target.MetallicYieldAt500eV)
+  else
+    Sm := AP.IonFluxM2s * Max(0.0,
+      Max(ComputeMetallicYield(AP, 0.0, 0.0),
+          Max(ComputeMetallicYield(AP, 1.0, 0.0), ComputeMetallicYield(AP, 0.0, 1.0))));
 
   LamTarget := ((AP.NuO + AP.DispRate) * AP.AlphaTargetO2 * FO2 +
                 AP.NuN * AP.AlphaTargetN2 * FN2 + Max(SO, SN)) / SURFACE_SITE_DENSITY_M2;
@@ -1091,7 +1114,8 @@ begin
     SumQTargetN := SumQTargetN + AParams[K].AlphaTargetN2 * FN2 * ThetaM * AParams[K].TargetAreaM2;
 
     AreaRatio := AParams[K].TargetAreaM2 / P0.WallAreaM2;
-    Weight := AParams[K].IonFluxM2s * Max(0.0, AParams[K].Target.MetallicYieldAt500eV) * ThetaM * AreaRatio;
+    Weight := AParams[K].IonFluxM2s * Max(0.0,
+      ComputeMetallicYield(AParams[K], Result.ThetaTargetO[K], Result.ThetaTargetN[K])) * ThetaM * AreaRatio;
     SumFmw := SumFmw + Weight;
     SumFcOw := SumFcOw + AParams[K].IonFluxM2s * Max(0.0, AParams[K].Target.Oxide.SputterYieldAt500eV) * Result.ThetaTargetO[K] * AreaRatio;
     SumFcNw := SumFcNw + AParams[K].IonFluxM2s * Max(0.0, AParams[K].Target.Nitride.SputterYieldAt500eV) * Result.ThetaTargetN[K] * AreaRatio;

@@ -10,6 +10,25 @@ const
   PVDX_SCHEMA_VERSION = 1;
 
 type
+  TCalDatasetKind = (cdkProfilmProfile, cdkXrcxRatePoint, cdkReactiveHysteresis, cdkTelemetryRun);
+  TAdsGasChannelRole = (gcrAuto, gcrNone, gcrAr, gcrO2, gcrN2);
+  TFitParamId = (
+    fpRacetrackR0,
+    fpRacetrackSigma,
+    fpRarefactionAlpha,
+    fpBergAlphaTargetO2,
+    fpBergAlphaWallO2,
+    fpBergAlphaTargetN2,
+    fpBergAlphaWallN2,
+    fpPumpSpeedLps,
+    fpBergYieldVoltageExp,
+    fpOMinusYield,
+    fpSheathNiScale,
+    fpSheathVp0,
+    fpSheathTe,
+    fpMetalIonFrac
+  );
+
   TPvdSourceProject = record
     Name: string;
     Kind: TPvdSourceKind;
@@ -45,6 +64,7 @@ type
     AlphaWallO2: Double;
     AlphaTargetN2: Double;
     AlphaWallN2: Double;
+    YieldVoltageExp: Double;
   end;
 
   TPvdSubstrateProject = record
@@ -61,6 +81,7 @@ type
     BiasFreqKHz: Double;
     BiasDuty: Double;
     IncludeResputtering: Boolean;
+    IncludeIonBiasResputtering: Boolean;
   end;
 
   TPvdPlasmaProject = record
@@ -84,6 +105,48 @@ type
     SplitMolecularImpacts: Boolean;
     Seed: UInt64;
     NumThreads: Integer;
+    UseGPU: Boolean;
+  end;
+
+  TCalibrationDatasetSpec = record
+    Name: string;
+    Kind: TCalDatasetKind;
+    Enabled: Boolean;
+    Weight: Double;
+    FilePath: string;
+    TelemetryLogPath: string;
+    RecipePath: string;
+    PsuChannel: string;
+    TargetLayerMaterial: string;
+    GasMfc1: TAdsGasChannelRole;
+    GasMfc4: TAdsGasChannelRole;
+    LiftZMmOverride: Double;
+    PressureArMTorrOverride: Double;
+    DischargePowerWOverride: Double;
+    IonCurrentAOverride: Double;
+    DepositionTimeSecOverride: Double;
+    HasBiasVOverride: Boolean;
+    BiasVOverride: Double;
+  end;
+
+  TFitParamBound = record
+    Param: TFitParamId;
+    SourceIndex: Integer;
+    Enabled: Boolean;
+    MinVal: Double;
+    MaxVal: Double;
+    InitVal: Double;
+    LogScale: Boolean;
+  end;
+
+  TPvdLfpsoOptions = record
+    Population: Integer;
+    MaxIterations: Integer;
+    Tolerance: Double;
+    FitParticles: Int64;
+    RelSigma: Double;
+    UseConstriction: Boolean;
+    Shake: Boolean;
   end;
 
   TPvdProject = record
@@ -99,8 +162,13 @@ type
     MdProbes: TArray<TMdProbeSpec>;
     BladeTrajectory: TBladeTrajectory;
     Simulation: TPvdSimulationProject;
+    CalibrationDatasets: TArray<TCalibrationDatasetSpec>;
+    FitBounds: TArray<TFitParamBound>;
+    Lfpso: TPvdLfpsoOptions;
   end;
 
+function FitParamIdToStr(AParam: TFitParamId): string;
+function TryStrToFitParamId(const AStr: string; out AParam: TFitParamId): Boolean;
 function CreateDefaultAdsC310Project: TPvdProject;
 function LoadProjectFromFile(const AFilePath: string): TPvdProject;
 procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
@@ -113,6 +181,109 @@ uses
 
 const
   PVDX_UNITS_TAG = 'canonical_mm_A_eV_V';
+  FIT_PARAM_KEYS: array[TFitParamId] of string = (
+    'racetrack_r0',
+    'racetrack_sigma',
+    'rarefaction_alpha',
+    'berg_alpha_t',
+    'berg_alpha_w',
+    'berg_alpha_t_N2',
+    'berg_alpha_w_N2',
+    'pump_speed_Lps',
+    'berg_yield_voltage_exp',
+    'o_minus_yield',
+    'sheath_ni_scale',
+    'sheath_Vp0',
+    'sheath_Te',
+    'metal_ion_frac'
+  );
+  CAL_DATASET_KIND_KEYS: array[TCalDatasetKind] of string = (
+    'profilm_profile',
+    'xrcx_rate_point',
+    'reactive_hysteresis',
+    'telemetry_run'
+  );
+  ADS_GAS_ROLE_KEYS: array[TAdsGasChannelRole] of string = (
+    'auto',
+    'none',
+    'Ar',
+    'O2',
+    'N2'
+  );
+
+function FitParamIdToStr(AParam: TFitParamId): string;
+begin
+  Result := FIT_PARAM_KEYS[AParam];
+end;
+
+function TryStrToFitParamId(const AStr: string; out AParam: TFitParamId): Boolean;
+var
+  Trimmed: string;
+  P: TFitParamId;
+begin
+  Trimmed := Trim(AStr);
+  for P := Low(TFitParamId) to High(TFitParamId) do
+    if SameText(Trimmed, FIT_PARAM_KEYS[P]) then
+    begin
+      AParam := P;
+      Exit(True);
+    end;
+  AParam := fpRacetrackR0;
+  Result := False;
+end;
+
+function CalDatasetKindToStr(AKind: TCalDatasetKind): string;
+begin
+  Result := CAL_DATASET_KIND_KEYS[AKind];
+end;
+
+function TryStrToCalDatasetKind(const AStr: string; out AKind: TCalDatasetKind): Boolean;
+var
+  Trimmed: string;
+  K: TCalDatasetKind;
+begin
+  Trimmed := Trim(AStr);
+  for K := Low(TCalDatasetKind) to High(TCalDatasetKind) do
+    if SameText(Trimmed, CAL_DATASET_KIND_KEYS[K]) then
+    begin
+      AKind := K;
+      Exit(True);
+    end;
+  AKind := cdkProfilmProfile;
+  Result := False;
+end;
+
+function AdsGasRoleToStr(ARole: TAdsGasChannelRole): string;
+begin
+  Result := ADS_GAS_ROLE_KEYS[ARole];
+end;
+
+function TryStrToAdsGasRole(const AStr: string; out ARole: TAdsGasChannelRole): Boolean;
+var
+  Trimmed: string;
+  R: TAdsGasChannelRole;
+begin
+  Trimmed := Trim(AStr);
+  for R := Low(TAdsGasChannelRole) to High(TAdsGasChannelRole) do
+    if SameText(Trimmed, ADS_GAS_ROLE_KEYS[R]) then
+    begin
+      ARole := R;
+      Exit(True);
+    end;
+  ARole := gcrAuto;
+  Result := False;
+end;
+
+function DefaultLfpsoOptions: TPvdLfpsoOptions;
+begin
+  Result.Population := 24;
+  Result.MaxIterations := 60;
+  Result.Tolerance := 1.0e-4;
+  Result.FitParticles := 50000;
+  Result.RelSigma := 0.05;
+  Result.UseConstriction := True;
+  Result.Shake := True;
+end;
 
 function SourceKindToStr(AKind: TPvdSourceKind): string;
 begin
@@ -267,6 +438,18 @@ begin
     Result := ADefault;
 end;
 
+function ReadJsonDoubleAny(AObj: TJSONObject; const AKeys: array of string;
+  ADefault: Double): Double;
+var
+  I: Integer;
+begin
+  if AObj <> nil then
+    for I := 0 to High(AKeys) do
+      if AObj.TryGetValue<Double>(AKeys[I], Result) then
+        Exit;
+  Result := ADefault;
+end;
+
 function ReadJsonBool(AObj: TJSONObject; const AKey: string; ADefault: Boolean): Boolean;
 begin
   if (AObj = nil) or (not AObj.TryGetValue<Boolean>(AKey, Result)) then
@@ -360,6 +543,7 @@ begin
   Result.Reactive.AlphaWallO2 := 0.8;
   Result.Reactive.AlphaTargetN2 := 0.0;
   Result.Reactive.AlphaWallN2 := 0.0;
+  Result.Reactive.YieldVoltageExp := 0.0;
 
   Result.Substrate.WidthXMm := 20.0;
   Result.Substrate.WidthYMm := 36.0;
@@ -374,6 +558,7 @@ begin
   Result.Substrate.BiasFreqKHz := 40.0;
   Result.Substrate.BiasDuty := 0.5;
   Result.Substrate.IncludeResputtering := True;
+  Result.Substrate.IncludeIonBiasResputtering := False;
 
   Result.Plasma.Vp0V := 15.0;
   Result.Plasma.ElectronTempEv := 2.5;
@@ -402,13 +587,15 @@ begin
   Result.Simulation.SplitMolecularImpacts := True;
   Result.Simulation.Seed := 42;
   Result.Simulation.NumThreads := 0;
+  Result.Simulation.UseGPU := False;
+  Result.Lfpso := DefaultLfpsoOptions;
 end;
 
 procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
 var
-  Root, ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj: TJSONObject;
-  SrcObj, PoseObj, ProbeObj: TJSONObject;
-  SourcesArr, ProbesArr: TJSONArray;
+  Root, ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj, LfpsoObj: TJSONObject;
+  SrcObj, PoseObj, ProbeObj, CalObj, BoundObj: TJSONObject;
+  SourcesArr, ProbesArr, CalArr, BoundsArr: TJSONArray;
   I: Integer;
   ParentDir, JsonText: string;
   Utf8NoBom: TUTF8Encoding;
@@ -491,6 +678,7 @@ begin
     ReactiveObj.AddPair('alpha_wall_O2', TJSONNumber.Create(AProject.Reactive.AlphaWallO2));
     ReactiveObj.AddPair('alpha_target_N2', TJSONNumber.Create(AProject.Reactive.AlphaTargetN2));
     ReactiveObj.AddPair('alpha_wall_N2', TJSONNumber.Create(AProject.Reactive.AlphaWallN2));
+    ReactiveObj.AddPair('yield_voltage_exp', TJSONNumber.Create(AProject.Reactive.YieldVoltageExp));
     Root.AddPair('reactive', ReactiveObj);
 
     SubObj := TJSONObject.Create;
@@ -507,6 +695,7 @@ begin
     SubObj.AddPair('bias_freq_kHz', TJSONNumber.Create(AProject.Substrate.BiasFreqKHz));
     SubObj.AddPair('bias_duty', TJSONNumber.Create(AProject.Substrate.BiasDuty));
     SubObj.AddPair('include_resputtering', TJSONBool.Create(AProject.Substrate.IncludeResputtering));
+    SubObj.AddPair('include_ion_bias_resputtering', TJSONBool.Create(AProject.Substrate.IncludeIonBiasResputtering));
     Root.AddPair('substrate', SubObj);
 
     PlasmaObj := TJSONObject.Create;
@@ -547,7 +736,59 @@ begin
     SimObj.AddPair('split_molecular_impacts', TJSONBool.Create(AProject.Simulation.SplitMolecularImpacts));
     SimObj.AddPair('seed', TJSONNumber.Create(AProject.Simulation.Seed));
     SimObj.AddPair('num_threads', TJSONNumber.Create(AProject.Simulation.NumThreads));
+    SimObj.AddPair('use_gpu', TJSONBool.Create(AProject.Simulation.UseGPU));
     Root.AddPair('simulation', SimObj);
+
+    CalArr := TJSONArray.Create;
+    for I := 0 to High(AProject.CalibrationDatasets) do
+    begin
+      CalObj := TJSONObject.Create;
+      CalObj.AddPair('name', AProject.CalibrationDatasets[I].Name);
+      CalObj.AddPair('kind', CalDatasetKindToStr(AProject.CalibrationDatasets[I].Kind));
+      CalObj.AddPair('enabled', TJSONBool.Create(AProject.CalibrationDatasets[I].Enabled));
+      CalObj.AddPair('weight', TJSONNumber.Create(AProject.CalibrationDatasets[I].Weight));
+      CalObj.AddPair('file_path', AProject.CalibrationDatasets[I].FilePath);
+      CalObj.AddPair('telemetry_log_path', AProject.CalibrationDatasets[I].TelemetryLogPath);
+      CalObj.AddPair('recipe_path', AProject.CalibrationDatasets[I].RecipePath);
+      CalObj.AddPair('psu_channel', AProject.CalibrationDatasets[I].PsuChannel);
+      CalObj.AddPair('target_layer_material', AProject.CalibrationDatasets[I].TargetLayerMaterial);
+      CalObj.AddPair('gas_mfc1', AdsGasRoleToStr(AProject.CalibrationDatasets[I].GasMfc1));
+      CalObj.AddPair('gas_mfc4', AdsGasRoleToStr(AProject.CalibrationDatasets[I].GasMfc4));
+      CalObj.AddPair('lift_z_mm_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].LiftZMmOverride));
+      CalObj.AddPair('pressure_Ar_mTorr_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].PressureArMTorrOverride));
+      CalObj.AddPair('discharge_power_W_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].DischargePowerWOverride));
+      CalObj.AddPair('ion_current_A_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].IonCurrentAOverride));
+      CalObj.AddPair('deposition_time_sec_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].DepositionTimeSecOverride));
+      CalObj.AddPair('has_bias_V_override', TJSONBool.Create(AProject.CalibrationDatasets[I].HasBiasVOverride));
+      CalObj.AddPair('bias_V_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].BiasVOverride));
+      CalArr.AddElement(CalObj);
+    end;
+    Root.AddPair('calibration_datasets', CalArr);
+
+    BoundsArr := TJSONArray.Create;
+    for I := 0 to High(AProject.FitBounds) do
+    begin
+      BoundObj := TJSONObject.Create;
+      BoundObj.AddPair('param', FitParamIdToStr(AProject.FitBounds[I].Param));
+      BoundObj.AddPair('source_index', TJSONNumber.Create(AProject.FitBounds[I].SourceIndex));
+      BoundObj.AddPair('enabled', TJSONBool.Create(AProject.FitBounds[I].Enabled));
+      BoundObj.AddPair('min', TJSONNumber.Create(AProject.FitBounds[I].MinVal));
+      BoundObj.AddPair('max', TJSONNumber.Create(AProject.FitBounds[I].MaxVal));
+      BoundObj.AddPair('init', TJSONNumber.Create(AProject.FitBounds[I].InitVal));
+      BoundObj.AddPair('log_scale', TJSONBool.Create(AProject.FitBounds[I].LogScale));
+      BoundsArr.AddElement(BoundObj);
+    end;
+    Root.AddPair('fit_bounds', BoundsArr);
+
+    LfpsoObj := TJSONObject.Create;
+    LfpsoObj.AddPair('population', TJSONNumber.Create(AProject.Lfpso.Population));
+    LfpsoObj.AddPair('max_iterations', TJSONNumber.Create(AProject.Lfpso.MaxIterations));
+    LfpsoObj.AddPair('tolerance', TJSONNumber.Create(AProject.Lfpso.Tolerance));
+    LfpsoObj.AddPair('fit_particles', TJSONNumber.Create(AProject.Lfpso.FitParticles));
+    LfpsoObj.AddPair('rel_sigma', TJSONNumber.Create(AProject.Lfpso.RelSigma));
+    LfpsoObj.AddPair('use_constriction', TJSONBool.Create(AProject.Lfpso.UseConstriction));
+    LfpsoObj.AddPair('shake', TJSONBool.Create(AProject.Lfpso.Shake));
+    Root.AddPair('lfpso', LfpsoObj);
 
     JsonText := Root.Format(2) + sLineBreak;
     ParentDir := TPath.GetDirectoryName(AFilePath);
@@ -567,11 +808,11 @@ end;
 
 function LoadProjectFromFile(const AFilePath: string): TPvdProject;
 var
-  Content: string;
+  Content, EnumStr: string;
   JsonVal: TJSONValue;
-  Root, ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj: TJSONObject;
-  SrcObj, PoseObj, ProbeObj: TJSONObject;
-  SourcesArr, ProbesArr: TJSONArray;
+  Root, ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj, LfpsoObj: TJSONObject;
+  SrcObj, PoseObj, ProbeObj, CalObj, BoundObj: TJSONObject;
+  SourcesArr, ProbesArr, CalArr, BoundsArr: TJSONArray;
   I: Integer;
 begin
   if not TFile.Exists(AFilePath) then
@@ -588,6 +829,7 @@ begin
   try
     Root := JsonVal as TJSONObject;
     Result := Default(TPvdProject);
+    Result.Lfpso := DefaultLfpsoOptions;
     Result.SchemaVersion := ReadJsonInt(Root, 'schema_version', PVDX_SCHEMA_VERSION);
     Result.Name := ReadJsonString(Root, 'name', '');
     Result.SourceMode := StrToSourceMode(ReadJsonString(Root, 'source_mode', 'sequential'));
@@ -608,6 +850,7 @@ begin
       Result.Substrate.BiasFreqKHz := ReadJsonDouble(SubObj, 'bias_freq_kHz', 0.0);
       Result.Substrate.BiasDuty := ReadJsonDouble(SubObj, 'bias_duty', 0.5);
       Result.Substrate.IncludeResputtering := ReadJsonBool(SubObj, 'include_resputtering', True);
+      Result.Substrate.IncludeIonBiasResputtering := ReadJsonBool(SubObj, 'include_ion_bias_resputtering', False);
     end;
 
     ChamberObj := Root.GetValue<TJSONObject>('chamber', nil);
@@ -698,6 +941,7 @@ begin
       Result.Reactive.AlphaWallO2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_O2', 0.0);
       Result.Reactive.AlphaTargetN2 := ReadJsonDouble(ReactiveObj, 'alpha_target_N2', 0.0);
       Result.Reactive.AlphaWallN2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_N2', 0.0);
+      Result.Reactive.YieldVoltageExp := ReadJsonDouble(ReactiveObj, 'yield_voltage_exp', 0.0);
     end;
 
     PlasmaObj := Root.GetValue<TJSONObject>('plasma', nil);
@@ -748,6 +992,80 @@ begin
       Result.Simulation.SplitMolecularImpacts := ReadJsonBool(SimObj, 'split_molecular_impacts', True);
       Result.Simulation.Seed := ReadJsonUInt64(SimObj, 'seed', 42);
       Result.Simulation.NumThreads := ReadJsonInt(SimObj, 'num_threads', 0);
+      Result.Simulation.UseGPU := ReadJsonBool(SimObj, 'use_gpu', False);
+    end;
+
+    CalArr := Root.GetValue<TJSONArray>('calibration_datasets', nil);
+    if CalArr <> nil then
+    begin
+      SetLength(Result.CalibrationDatasets, CalArr.Count);
+      for I := 0 to CalArr.Count - 1 do
+      begin
+        if not (CalArr.Items[I] is TJSONObject) then
+          Continue;
+        CalObj := CalArr.Items[I] as TJSONObject;
+        Result.CalibrationDatasets[I].Name := ReadJsonString(CalObj, 'name', '');
+        EnumStr := ReadJsonString(CalObj, 'kind', 'profilm_profile');
+        if not TryStrToCalDatasetKind(EnumStr, Result.CalibrationDatasets[I].Kind) then
+          raise EArgumentException.CreateFmt(
+            'Unknown calibration dataset kind "%s" at calibration_datasets[%d]', [EnumStr, I]);
+        Result.CalibrationDatasets[I].Enabled := ReadJsonBool(CalObj, 'enabled', True);
+        Result.CalibrationDatasets[I].Weight := ReadJsonDouble(CalObj, 'weight', 1.0);
+        Result.CalibrationDatasets[I].FilePath := ReadJsonString(CalObj, 'file_path', '');
+        Result.CalibrationDatasets[I].TelemetryLogPath := ReadJsonString(CalObj, 'telemetry_log_path', '');
+        Result.CalibrationDatasets[I].RecipePath := ReadJsonString(CalObj, 'recipe_path', '');
+        Result.CalibrationDatasets[I].PsuChannel := ReadJsonString(CalObj, 'psu_channel', '');
+        Result.CalibrationDatasets[I].TargetLayerMaterial := ReadJsonString(CalObj, 'target_layer_material', '');
+        EnumStr := ReadJsonString(CalObj, 'gas_mfc1', 'auto');
+        if not TryStrToAdsGasRole(EnumStr, Result.CalibrationDatasets[I].GasMfc1) then
+          raise EArgumentException.CreateFmt(
+            'Unknown gas role "%s" at calibration_datasets[%d].gas_mfc1', [EnumStr, I]);
+        EnumStr := ReadJsonString(CalObj, 'gas_mfc4', 'auto');
+        if not TryStrToAdsGasRole(EnumStr, Result.CalibrationDatasets[I].GasMfc4) then
+          raise EArgumentException.CreateFmt(
+            'Unknown gas role "%s" at calibration_datasets[%d].gas_mfc4', [EnumStr, I]);
+        Result.CalibrationDatasets[I].LiftZMmOverride := ReadJsonDouble(CalObj, 'lift_z_mm_override', 0.0);
+        Result.CalibrationDatasets[I].PressureArMTorrOverride := ReadJsonDouble(CalObj, 'pressure_Ar_mTorr_override', 0.0);
+        Result.CalibrationDatasets[I].DischargePowerWOverride := ReadJsonDouble(CalObj, 'discharge_power_W_override', 0.0);
+        Result.CalibrationDatasets[I].IonCurrentAOverride := ReadJsonDouble(CalObj, 'ion_current_A_override', 0.0);
+        Result.CalibrationDatasets[I].DepositionTimeSecOverride := ReadJsonDouble(CalObj, 'deposition_time_sec_override', 0.0);
+        Result.CalibrationDatasets[I].HasBiasVOverride := ReadJsonBool(CalObj, 'has_bias_V_override', False);
+        Result.CalibrationDatasets[I].BiasVOverride := ReadJsonDouble(CalObj, 'bias_V_override', 0.0);
+      end;
+    end;
+
+    BoundsArr := Root.GetValue<TJSONArray>('fit_bounds', nil);
+    if BoundsArr <> nil then
+    begin
+      SetLength(Result.FitBounds, BoundsArr.Count);
+      for I := 0 to BoundsArr.Count - 1 do
+      begin
+        if not (BoundsArr.Items[I] is TJSONObject) then
+          Continue;
+        BoundObj := BoundsArr.Items[I] as TJSONObject;
+        EnumStr := ReadJsonString(BoundObj, 'param', '');
+        if not TryStrToFitParamId(EnumStr, Result.FitBounds[I].Param) then
+          raise EArgumentException.CreateFmt(
+            'Unknown fit parameter "%s" at fit_bounds[%d]', [EnumStr, I]);
+        Result.FitBounds[I].SourceIndex := ReadJsonInt(BoundObj, 'source_index', 0);
+        Result.FitBounds[I].Enabled := ReadJsonBool(BoundObj, 'enabled', True);
+        Result.FitBounds[I].MinVal := ReadJsonDoubleAny(BoundObj, ['min', 'min_val'], 0.0);
+        Result.FitBounds[I].MaxVal := ReadJsonDoubleAny(BoundObj, ['max', 'max_val'], 0.0);
+        Result.FitBounds[I].InitVal := ReadJsonDoubleAny(BoundObj, ['init', 'init_val'], 0.0);
+        Result.FitBounds[I].LogScale := ReadJsonBool(BoundObj, 'log_scale', False);
+      end;
+    end;
+
+    LfpsoObj := Root.GetValue<TJSONObject>('lfpso', nil);
+    if LfpsoObj <> nil then
+    begin
+      Result.Lfpso.Population := ReadJsonInt(LfpsoObj, 'population', Result.Lfpso.Population);
+      Result.Lfpso.MaxIterations := ReadJsonInt(LfpsoObj, 'max_iterations', Result.Lfpso.MaxIterations);
+      Result.Lfpso.Tolerance := ReadJsonDouble(LfpsoObj, 'tolerance', Result.Lfpso.Tolerance);
+      Result.Lfpso.FitParticles := ReadJsonInt64(LfpsoObj, 'fit_particles', Result.Lfpso.FitParticles);
+      Result.Lfpso.RelSigma := ReadJsonDouble(LfpsoObj, 'rel_sigma', Result.Lfpso.RelSigma);
+      Result.Lfpso.UseConstriction := ReadJsonBool(LfpsoObj, 'use_constriction', Result.Lfpso.UseConstriction);
+      Result.Lfpso.Shake := ReadJsonBool(LfpsoObj, 'shake', Result.Lfpso.Shake);
     end;
   finally
     JsonVal.Free;
@@ -769,6 +1087,7 @@ function ValidateProject(const AProject: TPvdProject; out AErrors: TArray<string
 var
   ErrList: TList<string>;
   I: Integer;
+  ParamKey: string;
 begin
   ErrList := TList<string>.Create;
   try
@@ -802,6 +1121,7 @@ begin
     CheckFinite(ErrList, AProject.Reactive.AlphaWallO2, 'reactive.alpha_wall_O2');
     CheckFinite(ErrList, AProject.Reactive.AlphaTargetN2, 'reactive.alpha_target_N2');
     CheckFinite(ErrList, AProject.Reactive.AlphaWallN2, 'reactive.alpha_wall_N2');
+    CheckFinite(ErrList, AProject.Reactive.YieldVoltageExp, 'reactive.yield_voltage_exp');
 
     CheckFinite(ErrList, AProject.Substrate.WidthXMm, 'substrate.width_x_mm');
     CheckFinite(ErrList, AProject.Substrate.WidthYMm, 'substrate.width_y_mm');
@@ -929,6 +1249,74 @@ begin
       ErrList.Add('bias_duty must be within [0, 1]');
     if AProject.Gas.GasTempK <= 0.0 then
       ErrList.Add('gas_temp_K must be positive');
+
+    CheckFinite(ErrList, AProject.Lfpso.Tolerance, 'lfpso.tolerance');
+    CheckFinite(ErrList, AProject.Lfpso.RelSigma, 'lfpso.rel_sigma');
+    if (AProject.Lfpso.Population < 0) or
+       ((Length(AProject.FitBounds) > 0) and (AProject.Lfpso.Population <= 0)) then
+      ErrList.Add('lfpso.population must be positive');
+    if (AProject.Lfpso.MaxIterations < 0) or
+       ((Length(AProject.FitBounds) > 0) and (AProject.Lfpso.MaxIterations <= 0)) then
+      ErrList.Add('lfpso.max_iterations must be positive');
+    if (AProject.Lfpso.FitParticles < 0) or
+       ((Length(AProject.FitBounds) > 0) and (AProject.Lfpso.FitParticles <= 0)) then
+      ErrList.Add('lfpso.fit_particles must be positive');
+    if AProject.Lfpso.Tolerance < 0.0 then
+      ErrList.Add('lfpso.tolerance must be non-negative');
+    if AProject.Lfpso.RelSigma < 0.0 then
+      ErrList.Add('lfpso.rel_sigma must be non-negative');
+
+    for I := 0 to High(AProject.CalibrationDatasets) do
+    begin
+      CheckFinite(ErrList, AProject.CalibrationDatasets[I].Weight,
+        Format('calibration_datasets[%d].weight', [I]));
+      CheckFinite(ErrList, AProject.CalibrationDatasets[I].LiftZMmOverride,
+        Format('calibration_datasets[%d].lift_z_mm_override', [I]));
+      CheckFinite(ErrList, AProject.CalibrationDatasets[I].PressureArMTorrOverride,
+        Format('calibration_datasets[%d].pressure_Ar_mTorr_override', [I]));
+      CheckFinite(ErrList, AProject.CalibrationDatasets[I].DischargePowerWOverride,
+        Format('calibration_datasets[%d].discharge_power_W_override', [I]));
+      CheckFinite(ErrList, AProject.CalibrationDatasets[I].IonCurrentAOverride,
+        Format('calibration_datasets[%d].ion_current_A_override', [I]));
+      CheckFinite(ErrList, AProject.CalibrationDatasets[I].DepositionTimeSecOverride,
+        Format('calibration_datasets[%d].deposition_time_sec_override', [I]));
+      CheckFinite(ErrList, AProject.CalibrationDatasets[I].BiasVOverride,
+        Format('calibration_datasets[%d].bias_V_override', [I]));
+      if (AProject.CalibrationDatasets[I].Weight < 0.0) or
+         (AProject.CalibrationDatasets[I].Enabled and (AProject.CalibrationDatasets[I].Weight <= 0.0)) then
+        ErrList.Add(Format('calibration_datasets[%d].weight must be positive', [I]));
+    end;
+
+    for I := 0 to High(AProject.FitBounds) do
+    begin
+      ParamKey := FitParamIdToStr(AProject.FitBounds[I].Param);
+      CheckFinite(ErrList, AProject.FitBounds[I].MinVal,
+        Format('fit_bounds[%d].min (%s)', [I, ParamKey]));
+      CheckFinite(ErrList, AProject.FitBounds[I].MaxVal,
+        Format('fit_bounds[%d].max (%s)', [I, ParamKey]));
+      CheckFinite(ErrList, AProject.FitBounds[I].InitVal,
+        Format('fit_bounds[%d].init (%s)', [I, ParamKey]));
+      if AProject.FitBounds[I].Enabled then
+      begin
+        if (Length(AProject.Sources) > 0) and
+           ((AProject.FitBounds[I].SourceIndex < 0) or
+            (AProject.FitBounds[I].SourceIndex >= Length(AProject.Sources))) then
+          ErrList.Add(Format('fit_bounds[%d].source_index (%s) out of range [0..%d]',
+            [I, ParamKey, High(AProject.Sources)]));
+        if IsFiniteDouble(AProject.FitBounds[I].MinVal) and
+           IsFiniteDouble(AProject.FitBounds[I].MaxVal) and
+           (AProject.FitBounds[I].MinVal > AProject.FitBounds[I].MaxVal) then
+          ErrList.Add(Format('fit_bounds[%d] (%s): inverted range min (%g) > max (%g)',
+            [I, ParamKey, AProject.FitBounds[I].MinVal, AProject.FitBounds[I].MaxVal]));
+        if AProject.FitBounds[I].LogScale then
+        begin
+          if IsFiniteDouble(AProject.FitBounds[I].MinVal) and (AProject.FitBounds[I].MinVal <= 0.0) then
+            ErrList.Add(Format('fit_bounds[%d] (%s): log_scale requires min > 0', [I, ParamKey]));
+          if IsFiniteDouble(AProject.FitBounds[I].MaxVal) and (AProject.FitBounds[I].MaxVal <= 0.0) then
+            ErrList.Add(Format('fit_bounds[%d] (%s): log_scale requires max > 0', [I, ParamKey]));
+        end;
+      end;
+    end;
 
     AErrors := ErrList.ToArray;
     Result := Length(AErrors) = 0;

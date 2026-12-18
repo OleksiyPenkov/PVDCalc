@@ -105,6 +105,7 @@
         <DCCReference Include="Test.SheathBipolar.pas"/>
         <DCCReference Include="Test.ProjectLammpsIO.pas"/>
         <DCCReference Include="Test.CliPlan1.pas"/>
+        <DCCReference Include="Test.ProjectLfpsoSchema.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
