@@ -29,6 +29,7 @@ uses
   PVDCalc.CliRunner in '..\src\cli\PVDCalc.CliRunner.pas',
   PVDCalc.McpServer in '..\src\mcp\PVDCalc.McpServer.pas',
   PVDCalc.McpJobs in '..\src\mcp\PVDCalc.McpJobs.pas',
+  PVDCalc.McpTools in '..\src\mcp\PVDCalc.McpTools.pas',
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
   Test.BergReactive in 'Test.BergReactive.pas',
   Test.TargetBCA in 'Test.TargetBCA.pas',
@@ -44,7 +45,8 @@ uses
   Test.CliPlan2 in 'Test.CliPlan2.pas',
   Test.McpCoreHelpers in 'Test.McpCoreHelpers.pas',
   Test.McpProtocolSandbox in 'Test.McpProtocolSandbox.pas',
-  Test.McpJobs in 'Test.McpJobs.pas';
+  Test.McpJobs in 'Test.McpJobs.pas',
+  Test.McpToolsV8 in 'Test.McpToolsV8.pas';
 
 var
   Runner: ITestRunner;

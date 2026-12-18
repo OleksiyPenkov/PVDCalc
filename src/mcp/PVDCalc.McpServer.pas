@@ -129,6 +129,7 @@ type
   private
     FWorkDir: TWorkDir;
     FJournal: TJournal;
+    FJobs: TObject;
     FRegistry: TToolRegistry;
   public
     constructor Create(AWorkDir: TWorkDir; ARegisterTools: Boolean = True);
@@ -162,7 +163,8 @@ implementation
 
 uses
   Winapi.Windows, System.Hash, System.DateUtils, System.Diagnostics,
-  System.StrUtils, System.Math;
+  System.StrUtils, System.Math,
+  PVDCalc.McpJobs, PVDCalc.McpTools;
 
 function IsPathInsideRoot(const AFullPath, ARoot: string): Boolean;
 begin
@@ -1316,12 +1318,15 @@ begin
   FRegistry := TToolRegistry.Create;
   if ARegisterTools then
   begin
+    FJobs := TJobManager.Create(FWorkDir, FJournal);
+    RegisterPvdMcpTools(FRegistry, FWorkDir, TJobManager(FJobs));
   end;
 end;
 
 destructor TMcpSession.Destroy;
 begin
   FRegistry.Free;
+  FJobs.Free;
   FJournal.Free;
   inherited Destroy;
 end;

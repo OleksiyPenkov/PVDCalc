@@ -102,6 +102,7 @@
         <DCCReference Include="..\src\cli\PVDCalc.CliRunner.pas"/>
         <DCCReference Include="..\src\mcp\PVDCalc.McpServer.pas"/>
         <DCCReference Include="..\src\mcp\PVDCalc.McpJobs.pas"/>
+        <DCCReference Include="..\src\mcp\PVDCalc.McpTools.pas"/>
         <DCCReference Include="Test.TypesMaterials.pas"/>
         <DCCReference Include="Test.BergReactive.pas"/>
         <DCCReference Include="Test.TargetBCA.pas"/>
@@ -118,6 +119,7 @@
         <DCCReference Include="Test.McpCoreHelpers.pas"/>
         <DCCReference Include="Test.McpProtocolSandbox.pas"/>
         <DCCReference Include="Test.McpJobs.pas"/>
+        <DCCReference Include="Test.McpToolsV8.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
