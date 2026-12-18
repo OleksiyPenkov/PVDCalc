@@ -141,6 +141,7 @@ type
   end;
 
 function MCPErrorJSON(const ACode, AMsg, ADetail: string): TJSONObject;
+function EnsureBaseDirForCombine(const ARoot: string): string;
 function FileSHA256(const APath: string): string;
 function FileSizeOf(const APath: string): Int64;
 function FileModifiedUTC(const APath: string): string;
@@ -165,6 +166,14 @@ uses
   Winapi.Windows, System.Hash, System.DateUtils, System.Diagnostics,
   System.StrUtils, System.Math,
   PVDCalc.McpJobs, PVDCalc.McpTools;
+
+function EnsureBaseDirForCombine(const ARoot: string): string;
+begin
+  if ARoot.EndsWith(':') then
+    Result := ARoot + '\'
+  else
+    Result := ARoot;
+end;
 
 function IsPathInsideRoot(const AFullPath, ARoot: string): Boolean;
 begin
@@ -295,14 +304,19 @@ end;
 class function JSONArgs.OptUInt64(const P: TJSONObject; const Key: string; Default: UInt64): UInt64;
 var
   V: TJSONValue;
+  D: Double;
 begin
   if not Has(P, Key) then
     Exit(Default);
   V := P.Values[Key];
   if not (V is TJSONNumber) then
     raise EMCPError.Create('invalid_argument', Format('"%s" must be an unsigned integer', [Key]));
-  if not TryStrToUInt64(Trim(TJSONNumber(V).Value), Result) then
+  if TryStrToUInt64(Trim(TJSONNumber(V).Value), Result) then
+    Exit;
+  D := OptFloat(P, Key, 0.0);
+  if IsNan(D) or IsInfinite(D) or (D < 0.0) or (D > 9007199254740992.0) or (Frac(D) <> 0.0) then
     raise EMCPError.Create('invalid_argument', Format('"%s" must be an unsigned 64-bit integer', [Key]));
+  Result := UInt64(Round(D));
 end;
 
 class function JSONArgs.OptBool(const P: TJSONObject; const Key: string; Default: Boolean): Boolean;
@@ -465,7 +479,7 @@ end;
 
 procedure TWorkDir.EnsureLayout;
 begin
-  TDirectory.CreateDirectory(FRoot);
+  TDirectory.CreateDirectory(EnsureBaseDirForCombine(FRoot));
   TDirectory.CreateDirectory(ProjectsDir);
   TDirectory.CreateDirectory(JobsDir);
   TDirectory.CreateDirectory(InboxDir);
@@ -507,7 +521,7 @@ begin
     if HasRootOrDrive then
       raise EMCPError.Create('path_outside_workdir',
         'Only paths relative to the working directory are accepted for writing', APath);
-    Full := ExpandFileName(TPath.Combine(FRoot, S));
+    Full := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(FRoot), S));
     if not IsPathInsideRoot(Full, FRoot) then
       raise EMCPError.Create('path_outside_workdir',
         'Path resolves outside the working directory', APath);
@@ -529,7 +543,7 @@ begin
     end
     else
     begin
-      Full := ExpandFileName(TPath.Combine(FRoot, S));
+      Full := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(FRoot), S));
       if not IsPathInsideRoot(Full, FRoot) then
         raise EMCPError.Create('path_outside_workdir',
           'Path resolves outside the working directory', APath);
@@ -564,11 +578,11 @@ begin
       if not TPath.HasValidPathChars(BaseStr, False) then
         raise EMCPError.Create('invalid_argument',
           'Project base directory contains invalid characters', AProjectBaseDir);
-      Base := ExpandFileName(BaseStr);
+      Base := ExpandFileName(EnsureBaseDirForCombine(BaseStr));
     end
     else
       Base := FRoot;
-    Full := ExpandFileName(TPath.Combine(Base, S));
+    Full := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(Base), S));
   end;
 
   if not IsAllowedReadPath(Full) then
@@ -623,27 +637,27 @@ end;
 
 function TWorkDir.ProjectsDir: string;
 begin
-  Result := TPath.Combine(FRoot, 'projects');
+  Result := TPath.Combine(EnsureBaseDirForCombine(FRoot), 'projects');
 end;
 
 function TWorkDir.JobsDir: string;
 begin
-  Result := TPath.Combine(FRoot, 'jobs');
+  Result := TPath.Combine(EnsureBaseDirForCombine(FRoot), 'jobs');
 end;
 
 function TWorkDir.InboxDir: string;
 begin
-  Result := TPath.Combine(FRoot, 'inbox');
+  Result := TPath.Combine(EnsureBaseDirForCombine(FRoot), 'inbox');
 end;
 
 function TWorkDir.OutputsDir: string;
 begin
-  Result := TPath.Combine(FRoot, 'outputs');
+  Result := TPath.Combine(EnsureBaseDirForCombine(FRoot), 'outputs');
 end;
 
 function TWorkDir.LogDir: string;
 begin
-  Result := TPath.Combine(FRoot, 'log');
+  Result := TPath.Combine(EnsureBaseDirForCombine(FRoot), 'log');
 end;
 
 function TWorkDir.AllowReadRoots: TArray<string>;
@@ -670,27 +684,31 @@ end;
 
 function FileModifiedUTC(const APath: string): string;
 begin
-  Result := FormatDateTime('yyyy-mm-dd"T"hh:nn:ss"Z"', TFile.GetLastWriteTimeUtc(APath));
+  Result := FormatDateTime('yyyy-mm-dd"T"hh:nn:ss"Z"', TFile.GetLastWriteTimeUtc(APath),
+    TFormatSettings.Invariant);
 end;
 
 function NowUTCString: string;
 begin
-  Result := FormatDateTime('yyyy-mm-dd"T"hh:nn:ss.zzz"Z"', TTimeZone.Local.ToUniversalTime(Now));
+  Result := FormatDateTime('yyyy-mm-dd"T"hh:nn:ss.zzz"Z"',
+    TTimeZone.Local.ToUniversalTime(Now), TFormatSettings.Invariant);
 end;
 
 function NewStampFolder(const AParentDir, APrefix: string; out AFolderId: string): string;
 var
   Guid: TGUID;
-  Stamp, Hex4, Candidate: string;
+  BaseDir, Stamp, Hex4, Candidate: string;
 begin
-  if not TDirectory.Exists(AParentDir) then
-    TDirectory.CreateDirectory(AParentDir);
+  BaseDir := EnsureBaseDirForCombine(AParentDir);
+  if not TDirectory.Exists(BaseDir) then
+    TDirectory.CreateDirectory(BaseDir);
   repeat
     Guid := TGUID.NewGuid;
     Hex4 := LowerCase(IntToHex(Guid.D1 and $FFFF, 4));
-    Stamp := FormatDateTime('yyyymmdd-hhnnss', TTimeZone.Local.ToUniversalTime(Now));
+    Stamp := FormatDateTime('yyyymmdd-hhnnss', TTimeZone.Local.ToUniversalTime(Now),
+      TFormatSettings.Invariant);
     AFolderId := Format('%s-%s-%s', [APrefix, Stamp, Hex4]);
-    Candidate := TPath.Combine(AParentDir, AFolderId);
+    Candidate := TPath.Combine(BaseDir, AFolderId);
   until not TDirectory.Exists(Candidate);
   TDirectory.CreateDirectory(Candidate);
   Result := Candidate;
@@ -754,7 +772,7 @@ var
       Full := ExpandFileName(S);
     end
     else
-      Full := ExpandFileName(TPath.Combine(RootNorm, S));
+      Full := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(RootNorm), S));
     if not IsPathInsideRoot(Full, RootNorm) then
       Exit;
     if TFile.Exists(Full) then
@@ -767,7 +785,7 @@ begin
     Exit;
   if not TPath.HasValidPathChars(Trim(AWorkDirRoot), False) then
     Exit;
-  RootNorm := ExcludeTrailingPathDelimiter(ExpandFileName(Trim(AWorkDirRoot)));
+  RootNorm := ExcludeTrailingPathDelimiter(ExpandFileName(EnsureBaseDirForCombine(Trim(AWorkDirRoot))));
   Result := Candidate('file');
   if Result = '' then
     Result := Candidate('path');
@@ -1037,10 +1055,15 @@ var
   Obj: TJSONObject;
 begin
   Obj := BuildEnvelope(AId);
-  if AResult = nil then
-    Obj.AddPair(TJSONPair.Create('result', TJSONObject.Create))
-  else
-    Obj.AddPair(TJSONPair.Create('result', TJSONValue(AResult.Clone)));
+  try
+    if AResult = nil then
+      Obj.AddPair(TJSONPair.Create('result', TJSONObject.Create))
+    else
+      Obj.AddPair(TJSONPair.Create('result', TJSONValue(AResult.Clone)));
+  except
+    Obj.Free;
+    raise;
+  end;
   Result := SerializeAndFree(Obj);
 end;
 
@@ -1129,12 +1152,22 @@ var
   Obj, ResultObj: TJSONObject;
 begin
   Obj := BuildEnvelope(AId);
-  ResultObj := TJSONObject.Create;
-  if ATools = nil then
-    ResultObj.AddPair('tools', TJSONArray.Create)
-  else
-    ResultObj.AddPair(TJSONPair.Create('tools', TJSONValue(ATools.Clone)));
-  Obj.AddPair('result', ResultObj);
+  try
+    ResultObj := TJSONObject.Create;
+    try
+      if ATools = nil then
+        ResultObj.AddPair('tools', TJSONArray.Create)
+      else
+        ResultObj.AddPair(TJSONPair.Create('tools', TJSONValue(ATools.Clone)));
+    except
+      ResultObj.Free;
+      raise;
+    end;
+    Obj.AddPair('result', ResultObj);
+  except
+    Obj.Free;
+    raise;
+  end;
   Result := SerializeAndFree(Obj);
 end;
 

@@ -125,9 +125,6 @@ function DrawPositiveSeedFromGuid: Int64;
 
 implementation
 
-uses
-  Winapi.Windows;
-
 type
   TJobWorker = class(TThread)
   private
@@ -180,8 +177,6 @@ begin
   if Result <= 0 then
     Result := 1;
 end;
-
-{ TJob }
 
 constructor TJob.Create(const AId: string; AKind: TJobKind; const ADir: string);
 begin
@@ -238,8 +233,6 @@ begin
       try
         if (FState = jsFailed) and (FErrorObj <> nil) then
           Obj.AddPair('error', FErrorObj.Clone as TJSONValue);
-        if (FState = jsCancelled) and (FResultObj <> nil) then
-          Obj.AddPair('partial', FResultObj.Clone as TJSONValue);
         WriteJSONFileAtomic(TPath.Combine(FDir, 'job.json'), Obj);
       finally
         Obj.Free;
@@ -493,8 +486,6 @@ begin
   end;
 end;
 
-{ TJobWorker }
-
 constructor TJobWorker.Create(AManager: TJobManager);
 begin
   FManager := AManager;
@@ -524,8 +515,6 @@ begin
     end;
   end;
 end;
-
-{ TJobManager }
 
 constructor TJobManager.Create(AWorkDir: TWorkDir; AJournal: TJournal);
 begin
@@ -873,8 +862,6 @@ begin
             StatusObj.Free;
           end;
           Msg := Format('Job %s was cancelled and has no result.', [AId]);
-          if Job.HasResult then
-            Msg := Msg + ' A partial result is in job.json under "partial".';
           raise EMCPError.Create('job_cancelled', Msg, Detail);
         end;
 

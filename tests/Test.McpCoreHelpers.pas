@@ -301,7 +301,7 @@ var
   ProgressProc: TLfpsoProgressProc;
 begin
   TempDir := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_mcp_abort_%d_%d', [TThread.GetTickCount, Random(1000000)]));
+    Format('pvdcalc_mcp_abort_%d_%s', [TThread.GetTickCount, LowerCase(IntToHex(TGUID.NewGuid.D1, 8))]));
   TDirectory.CreateDirectory(TempDir);
   try
     Proj := CreateDefaultAdsC310Project;

@@ -211,6 +211,22 @@ begin
     finally
       WorkDir.Free;
     end;
+
+    WorkDir := TWorkDir.Create('Z:\');
+    try
+      Assert.AreEqual('Z:', WorkDir.Root);
+      Assert.AreEqual('Z:\projects', WorkDir.ProjectsDir);
+      Assert.AreEqual('Z:\jobs', WorkDir.JobsDir);
+      Assert.AreEqual('Z:\inbox', WorkDir.InboxDir);
+      Assert.AreEqual('Z:\outputs', WorkDir.OutputsDir);
+      Assert.AreEqual('Z:\log', WorkDir.LogDir);
+      Assert.AreEqual('Z:\projects\a.pvdx', WorkDir.ResolvePath('projects\a.pvdx', False));
+      Assert.AreEqual('Z:\projects\a.pvdx', WorkDir.ResolvePath('projects\a.pvdx', True));
+      Assert.AreEqual('Z:\projects\a.pvdx', WorkDir.ResolveProjectReadPath(WorkDir.Root, 'projects\a.pvdx'));
+      Assert.AreEqual('projects\a.pvdx', WorkDir.RelativePath('Z:\projects\a.pvdx'));
+    finally
+      WorkDir.Free;
+    end;
   finally
     Utf8NoBom.Free;
     if TDirectory.Exists(TempRoot) then
@@ -389,6 +405,25 @@ begin
           Assert.AreEqual(3.5, (FinVal as TJSONNumber).AsDouble, 1.0e-12);
         finally
           FinVal.Free;
+        end;
+
+        ValObj := TJSONObject.ParseJSONValue(
+          '{"s":1e5,"f":100.0,"u":18446744073709551615,"maxd":9007199254740992.0,"neg":-1,"frac":1.5,"overd":9007199254740994.0,"big":1e20}') as TJSONObject;
+        try
+          Assert.AreEqual<UInt64>(100000, JSONArgs.OptUInt64(ValObj, 's', 0));
+          Assert.AreEqual<UInt64>(100, JSONArgs.OptUInt64(ValObj, 'f', 0));
+          Assert.AreEqual<UInt64>(High(UInt64), JSONArgs.OptUInt64(ValObj, 'u', 0));
+          Assert.AreEqual<UInt64>(9007199254740992, JSONArgs.OptUInt64(ValObj, 'maxd', 0));
+          AssertMcpErrorCode('invalid_argument',
+            procedure begin JSONArgs.OptUInt64(ValObj, 'neg', 0); end);
+          AssertMcpErrorCode('invalid_argument',
+            procedure begin JSONArgs.OptUInt64(ValObj, 'frac', 0); end);
+          AssertMcpErrorCode('invalid_argument',
+            procedure begin JSONArgs.OptUInt64(ValObj, 'overd', 0); end);
+          AssertMcpErrorCode('invalid_argument',
+            procedure begin JSONArgs.OptUInt64(ValObj, 'big', 0); end);
+        finally
+          ValObj.Free;
         end;
 
         StampDir := NewStampFolder(WorkDir.OutputsDir, 'calc', StampId);

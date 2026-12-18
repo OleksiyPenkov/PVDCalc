@@ -22,21 +22,22 @@ function Fail([string] $Text) {
 
 function Stop-Server {
     if ($null -eq $script:Proc) { return }
+    $proc = $script:Proc
+    $script:Proc = $null
     try {
-        if (-not $script:Proc.HasExited) {
-            $script:Proc.StandardInput.Close()
-            if (-not $script:Proc.WaitForExit(15000)) {
-                $script:Proc.Kill()
+        if (-not $proc.HasExited) {
+            $proc.StandardInput.Close()
+            if (-not $proc.WaitForExit(15000)) {
+                $proc.Kill()
+                $null = $proc.WaitForExit(5000)
                 Fail 'PVDCalcMCP.exe did not exit within 15 s after stdin close'
             }
         }
-        if ($script:Proc.ExitCode -ne 0) {
-            Fail "PVDCalcMCP.exe exited with code $($script:Proc.ExitCode), expected 0"
+        if ($proc.ExitCode -ne 0) {
+            Fail "PVDCalcMCP.exe exited with code $($proc.ExitCode), expected 0"
         }
-    } catch {
-        if ($_ -is [System.Management.Automation.ExitException]) { throw }
     } finally {
-        $script:Proc = $null
+        $proc.Dispose()
     }
 }
 

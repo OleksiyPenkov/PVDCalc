@@ -1115,16 +1115,19 @@ begin
         end;
 
         Res1 := FetchJobResultOk(Session, NextId, Job1Id);
-        Res2 := FetchJobResultOk(Session, NextId, Job2Id);
         try
-          Chi2_1 := Res1.GetValue<Double>('best_chi2');
-          Chi2_2 := Res2.GetValue<Double>('best_chi2');
-          Param1 := (Res1.GetValue<TJSONArray>('fitted_params').Items[0] as TJSONObject).GetValue<Double>('value');
-          Param2 := (Res2.GetValue<TJSONArray>('fitted_params').Items[0] as TJSONObject).GetValue<Double>('value');
-          Assert.AreEqual(Chi2_1, Chi2_2, 0.0, 'Seeded fit_chamber best_chi2 must be bit-identical');
-          Assert.AreEqual(Param1, Param2, 0.0, 'Seeded fit_chamber fitted_params[0].value must be bit-identical');
+          Res2 := FetchJobResultOk(Session, NextId, Job2Id);
+          try
+            Chi2_1 := Res1.GetValue<Double>('best_chi2');
+            Chi2_2 := Res2.GetValue<Double>('best_chi2');
+            Param1 := (Res1.GetValue<TJSONArray>('fitted_params').Items[0] as TJSONObject).GetValue<Double>('value');
+            Param2 := (Res2.GetValue<TJSONArray>('fitted_params').Items[0] as TJSONObject).GetValue<Double>('value');
+            Assert.AreEqual(Chi2_1, Chi2_2, 0.0, 'Seeded fit_chamber best_chi2 must be bit-identical');
+            Assert.AreEqual(Param1, Param2, 0.0, 'Seeded fit_chamber fitted_params[0].value must be bit-identical');
+          finally
+            Res2.Free;
+          end;
         finally
-          Res2.Free;
           Res1.Free;
         end;
 
@@ -1190,16 +1193,19 @@ begin
         end;
 
         Res1 := FetchJobResultOk(Session, NextId, Opt1Id);
-        Res2 := FetchJobResultOk(Session, NextId, Opt2Id);
         try
-          Cost1 := Res1.GetValue<Double>('best_cost');
-          Cost2 := Res2.GetValue<Double>('best_cost');
-          Rate1 := Res1.GetValue<Double>('achieved_rate_As');
-          Rate2 := Res2.GetValue<Double>('achieved_rate_As');
-          Assert.AreEqual(Cost1, Cost2, 0.0, 'Seeded optimize_process best_cost must be bit-identical');
-          Assert.AreEqual(Rate1, Rate2, 0.0, 'Seeded optimize_process achieved_rate_As must be bit-identical');
+          Res2 := FetchJobResultOk(Session, NextId, Opt2Id);
+          try
+            Cost1 := Res1.GetValue<Double>('best_cost');
+            Cost2 := Res2.GetValue<Double>('best_cost');
+            Rate1 := Res1.GetValue<Double>('achieved_rate_As');
+            Rate2 := Res2.GetValue<Double>('achieved_rate_As');
+            Assert.AreEqual(Cost1, Cost2, 0.0, 'Seeded optimize_process best_cost must be bit-identical');
+            Assert.AreEqual(Rate1, Rate2, 0.0, 'Seeded optimize_process achieved_rate_As must be bit-identical');
+          finally
+            Res2.Free;
+          end;
         finally
-          Res2.Free;
           Res1.Free;
         end;
       finally
@@ -1426,13 +1432,15 @@ var
     Line := ReadLineUtf8(120000);
     Parsed := TJSONObject.ParseJSONValue(Line);
     Assert.IsNotNull(Parsed, 'Invalid JSON-RPC response line: ' + Line);
-    if not (Parsed is TJSONObject) then
-    begin
+    try
+      if not (Parsed is TJSONObject) then
+        Assert.Fail('JSON-RPC response is not an object: ' + Line);
+      Result := TJSONObject(Parsed);
+      Assert.AreEqual(ReqId, Result.GetValue<Integer>('id', -1), 'Mismatched JSON-RPC response id');
+    except
       Parsed.Free;
-      Assert.Fail('JSON-RPC response is not an object: ' + Line);
+      raise;
     end;
-    Result := TJSONObject(Parsed);
-    Assert.AreEqual(ReqId, Result.GetValue<Integer>('id', -1), 'Mismatched JSON-RPC response id');
   end;
 
   function CallPipeTool(const AToolName: string; AArgs: TJSONObject; AExpectError: Boolean = False): TJSONObject;
@@ -1459,17 +1467,17 @@ var
       TextPayload := ItemObj.GetValue<string>('text');
       Parsed := TJSONObject.ParseJSONValue(TextPayload);
       Assert.IsNotNull(Parsed, 'Tool text payload is not JSON: ' + TextPayload);
-      Result := Parsed as TJSONObject;
-      if AExpectError then
-        Assert.IsTrue(IsErr, 'Expected error for ' + AToolName + ' but got: ' + TextPayload)
-      else if IsErr then
-      begin
-        try
+      try
+        if not (Parsed is TJSONObject) then
+          Assert.Fail('Tool text payload is not a JSON object: ' + TextPayload);
+        Result := TJSONObject(Parsed);
+        if AExpectError then
+          Assert.IsTrue(IsErr, 'Expected error for ' + AToolName + ' but got: ' + TextPayload)
+        else if IsErr then
           Assert.Fail('Unexpected tool error for ' + AToolName + ': ' + TextPayload);
-        finally
-          Result.Free;
-          Result := nil;
-        end;
+      except
+        Parsed.Free;
+        raise;
       end;
     finally
       RespObj.Free;

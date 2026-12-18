@@ -299,7 +299,7 @@ var
     S := StringReplace(Trim(AField), '/', '\', [rfReplaceAll]);
     if (S = '') or S.StartsWith('\') or (Pos(':', S) > 0) or (not TPath.HasValidPathChars(S, False)) then
       Exit;
-    Candidate := ExpandFileName(TPath.Combine(AProjectBaseDir, S));
+    Candidate := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(AProjectBaseDir), S));
     if TFile.Exists(Candidate) then
       Exit;
     if TryResolveWorkdirRelative(AWorkDir, S, Fallback) then
@@ -1233,6 +1233,7 @@ begin
   Result := TJSONObject.Create;
   try
     MatsArr := TJSONArray.Create;
+    Result.AddPair('materials', MatsArr);
     for I := 0 to High(Entries) do
     begin
       Entry := Entries[I];
@@ -1255,7 +1256,6 @@ begin
       MatsArr.AddElement(MaterialEntryToJson(Entry));
     end;
     Result.AddPair('count', TJSONNumber.Create(MatsArr.Count));
-    Result.AddPair('materials', MatsArr);
   except
     Result.Free;
     raise;
@@ -1538,10 +1538,17 @@ begin
   OutCsvPath := ParseOptionalWritePath(AParams, 'out_csv', AWorkDir);
   if OutCsvPath = '' then
   begin
-    Stamp := FormatDateTime('yyyymmdd-hhnnss', TTimeZone.Local.ToUniversalTime(Now), TFormatSettings.Invariant);
-    Hex4 := LowerCase(IntToHex(TGUID.NewGuid.D1 and $FFFF, 4));
-    OutCsvPath := TPath.Combine(AWorkDir.OutputsDir,
-      Format('reactive-%s-%s-%s.csv', [GasStr, Stamp, Hex4]));
+    for I := 1 to 64 do
+    begin
+      Stamp := FormatDateTime('yyyymmdd-hhnnss', TTimeZone.Local.ToUniversalTime(Now), TFormatSettings.Invariant);
+      Hex4 := LowerCase(IntToHex(TGUID.NewGuid.D1 and $FFFF, 4));
+      OutCsvPath := TPath.Combine(AWorkDir.OutputsDir,
+        Format('reactive-%s-%s-%s.csv', [GasStr, Stamp, Hex4]));
+      if not TFile.Exists(OutCsvPath) then
+        Break;
+    end;
+    if TFile.Exists(OutCsvPath) then
+      raise EMCPError.Create('internal', 'Failed to allocate unique reactive output CSV path', OutCsvPath);
   end;
 
   ValidateProjectOrRaise(Proj);
