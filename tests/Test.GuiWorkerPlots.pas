@@ -1,0 +1,544 @@
+unit Test.GuiWorkerPlots;
+
+interface
+
+uses
+  System.SysUtils, System.Classes, System.IOUtils, System.Math, System.Diagnostics,
+  Vcl.Graphics,
+  DUnitX.TestFramework,
+  PVDCalc.Types,
+  PVDCalc.Geometry,
+  PVDCalc.BergReactive,
+  PVDCalc.TransportMC,
+  PVDCalc.SheathBipolar,
+  PVDCalc.ProjectIO,
+  PVDCalc.LFPSO,
+  PVDCalc.LammpsExport,
+  PVDCalc.GuiWorker,
+  PVDCalc.PlotRenderer;
+
+type
+  [TestFixture]
+  TGuiWorkerPlotsTests = class
+  private
+    procedure WriteSyntheticProfilmCsv(const APath: string);
+    function BuildSyntheticFitProject(const AProfilmPath: string): TPvdProject;
+    procedure AssertValidBitmap(ABmp: TBitmap; const AContext: string);
+  public
+    [Test]
+    procedure TestCloneProjectAndForwardWorkerQueue;
+    [Test]
+    procedure TestWorkerReactiveSweepAndLammpsExportQueue;
+    [Test]
+    procedure TestWorkerAsyncFitCancelAndRapidTeardownNoLeaks;
+    [Test]
+    procedure TestPlotRendererAllEightBitmapsAndZeroSpanGuards;
+  end;
+
+implementation
+
+procedure TGuiWorkerPlotsTests.WriteSyntheticProfilmCsv(const APath: string);
+var
+  SB: TStringBuilder;
+  Enc: TUTF8Encoding;
+  InvFS: TFormatSettings;
+  I: Integer;
+  XMm, ThickA: Double;
+begin
+  InvFS := TFormatSettings.Invariant;
+  SB := TStringBuilder.Create;
+  Enc := TUTF8Encoding.Create(False);
+  try
+    SB.AppendLine('X Unit: mm');
+    SB.AppendLine('Z Unit: A');
+    SB.AppendLine('X(mm),Thickness(A)');
+    for I := -10 to 10 do
+    begin
+      XMm := I * 1.0;
+      ThickA := 500.0 * Exp(-0.002 * XMm * XMm);
+      SB.AppendLine(Format('%.4f,%.4f', [XMm, ThickA], InvFS));
+    end;
+    TFile.WriteAllText(APath, SB.ToString, Enc);
+  finally
+    Enc.Free;
+    SB.Free;
+  end;
+end;
+
+function TGuiWorkerPlotsTests.BuildSyntheticFitProject(const AProfilmPath: string): TPvdProject;
+begin
+  Result := CreateDefaultAdsC310Project;
+  Result.Name := 'SyntheticCancelFit';
+  Result.Chamber.BladeEnabled := False;
+  Result.Chamber.SubstrateWidthXMm := 40.0;
+  Result.Chamber.SubstrateWidthYMm := 40.0;
+  Result.Chamber.HolderAreaMm2 := 1600.0;
+  Result.Substrate.WidthXMm := 40.0;
+  Result.Substrate.WidthYMm := 40.0;
+  Result.Substrate.HolderAreaMm2 := 1600.0;
+  Result.Substrate.Motion := smRotate;
+  Result.Substrate.IncludeResputtering := False;
+  Result.Substrate.IncludeIonBiasResputtering := False;
+  Result.Reactive.Enabled := False;
+  Result.Gas.PressureArMTorr := 3.0;
+  Result.Gas.PressureO2MTorr := 0.0;
+  Result.Gas.PressureN2MTorr := 0.0;
+  Result.Gas.FlowO2Sccm := 0.0;
+  Result.Gas.FlowN2Sccm := 0.0;
+  Result.MdProbes := nil;
+  Result.BladeTrajectory.TimesSec := nil;
+  Result.BladeTrajectory.BladePosXMm := nil;
+  Result.Simulation.GridNx := 20;
+  Result.Simulation.GridNy := 20;
+  Result.Simulation.NumParticles := 15000;
+  Result.Simulation.RecordBladePackets := False;
+  Result.Simulation.UseTimeSlicedBlade := False;
+  Result.Simulation.UseGPU := False;
+  Result.Simulation.Seed := 101;
+
+  SetLength(Result.CalibrationDatasets, 1);
+  Result.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
+  Result.CalibrationDatasets[0].Name := 'SynthProfile1';
+  Result.CalibrationDatasets[0].Kind := cdkProfilmProfile;
+  Result.CalibrationDatasets[0].Enabled := True;
+  Result.CalibrationDatasets[0].Weight := 1.0;
+  Result.CalibrationDatasets[0].FilePath := AProfilmPath;
+  Result.CalibrationDatasets[0].DepositionTimeSecOverride := 100.0;
+
+  SetLength(Result.FitBounds, 2);
+  Result.FitBounds[0].Param := fpRacetrackR0;
+  Result.FitBounds[0].SourceIndex := 0;
+  Result.FitBounds[0].Enabled := True;
+  Result.FitBounds[0].MinVal := 20.0;
+  Result.FitBounds[0].MaxVal := 40.0;
+  Result.FitBounds[0].InitVal := 30.0;
+  Result.FitBounds[0].LogScale := False;
+
+  Result.FitBounds[1].Param := fpRarefactionAlpha;
+  Result.FitBounds[1].SourceIndex := 0;
+  Result.FitBounds[1].Enabled := True;
+  Result.FitBounds[1].MinVal := 0.1;
+  Result.FitBounds[1].MaxVal := 0.9;
+  Result.FitBounds[1].InitVal := 0.5;
+  Result.FitBounds[1].LogScale := False;
+
+  Result.Lfpso.Population := 16;
+  Result.Lfpso.MaxIterations := 80;
+  Result.Lfpso.Tolerance := 1e-8;
+  Result.Lfpso.FitParticles := 15000;
+  Result.Lfpso.RelSigma := 0.05;
+  Result.Lfpso.UseConstriction := True;
+  Result.Lfpso.Shake := True;
+end;
+
+procedure TGuiWorkerPlotsTests.AssertValidBitmap(ABmp: TBitmap; const AContext: string);
+begin
+  Assert.IsNotNull(ABmp, AContext + ': bitmap must not be nil');
+  Assert.IsTrue(ABmp.Width >= 200, Format('%s: width %d < 200', [AContext, ABmp.Width]));
+  Assert.IsTrue(ABmp.Height >= 160, Format('%s: height %d < 160', [AContext, ABmp.Height]));
+end;
+
+procedure TGuiWorkerPlotsTests.TestCloneProjectAndForwardWorkerQueue;
+var
+  OrigProj, ClonedProj: TPvdProject;
+  OrigSrcName: string;
+  Worker: TPvdGuiWorkerThread;
+  DoneFired: Boolean;
+  LogCount: Integer;
+  Outcome: TPvdGuiWorkerOutcome;
+  SW: TStopwatch;
+begin
+  OrigProj := LoadProjectFromFile(ResolveDataFilePath('default_ads_c310.pvdx'));
+  OrigProj.Simulation.NumParticles := 20000;
+  OrigProj.Simulation.UseTimeSlicedBlade := False;
+  OrigProj.Simulation.UseGPU := False;
+
+  OrigSrcName := OrigProj.Sources[0].Name;
+  ClonedProj := ClonePvdProject(OrigProj);
+  OrigProj.Sources[0].Name := 'MUTATED_SOURCE_NAME';
+  if Length(OrigProj.BladeTrajectory.BladePosXMm) > 0 then
+    OrigProj.BladeTrajectory.BladePosXMm[0] := 999.0;
+  if Length(OrigProj.MdProbes) > 0 then
+    OrigProj.MdProbes[0].Name := 'MUTATED_PROBE';
+
+  Assert.AreEqual(OrigSrcName, ClonedProj.Sources[0].Name);
+  Assert.AreNotEqual(999.0, ClonedProj.BladeTrajectory.BladePosXMm[0], 1e-9);
+  Assert.AreNotEqual('MUTATED_PROBE', ClonedProj.MdProbes[0].Name);
+
+  DoneFired := False;
+  LogCount := 0;
+  Outcome := Default(TPvdGuiWorkerOutcome);
+
+  Worker := TPvdGuiWorkerThread.CreateForward(ClonedProj, '', False,
+    procedure(const AMsg: string)
+    begin
+      if AMsg <> '' then
+        Inc(LogCount);
+    end,
+    procedure(const AOut: TPvdGuiWorkerOutcome)
+    begin
+      Outcome := AOut;
+      DoneFired := True;
+    end);
+  try
+    SW := TStopwatch.StartNew;
+    while (not DoneFired) and (SW.ElapsedMilliseconds < 30000) do
+      CheckSynchronize(20);
+    Worker.WaitFor;
+    TThread.RemoveQueuedEvents(Worker);
+  finally
+    Worker.Free;
+  end;
+
+  Assert.IsTrue(DoneFired, 'Forward worker OnDone callback must fire');
+  Assert.IsTrue(LogCount > 0, 'Forward worker should emit at least one log line');
+  Assert.AreEqual(Ord(gwkTransportAndSheath), Ord(Outcome.Kind));
+  Assert.IsFalse(Outcome.Cancelled, 'Forward worker should not be cancelled');
+  Assert.AreEqual('', Outcome.ErrorMessage, 'Forward worker ErrorMessage must be empty');
+  Assert.IsTrue(Outcome.Pipeline.MeanThicknessA > 0.0, 'MeanThicknessA must be positive');
+  Assert.IsTrue(Outcome.Pipeline.HasBladeRampMap, 'HasBladeRampMap must be True');
+  Assert.AreEqual(
+    ClonedProj.Simulation.GridNx * ClonedProj.Simulation.GridNy,
+    Integer(Length(Outcome.Pipeline.BladeRampThicknessAngstrom)));
+end;
+
+procedure TGuiWorkerPlotsTests.TestWorkerReactiveSweepAndLammpsExportQueue;
+var
+  Proj: TPvdProject;
+  Worker: TPvdGuiWorkerThread;
+  DoneFired: Boolean;
+  Outcome: TPvdGuiWorkerOutcome;
+  SW: TStopwatch;
+  TempDir: string;
+begin
+  Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads_c310.pvdx'));
+  Proj.Simulation.NumParticles := 10000;
+  Proj.Simulation.UseTimeSlicedBlade := False;
+  Proj.Simulation.UseGPU := False;
+
+  DoneFired := False;
+  Outcome := Default(TPvdGuiWorkerOutcome);
+  Worker := TPvdGuiWorkerThread.CreateReactiveSweep(Proj, False, 20.0, 12,
+    nil,
+    procedure(const AOut: TPvdGuiWorkerOutcome)
+    begin
+      Outcome := AOut;
+      DoneFired := True;
+    end);
+  try
+    SW := TStopwatch.StartNew;
+    while (not DoneFired) and (SW.ElapsedMilliseconds < 15000) do
+      CheckSynchronize(20);
+    Worker.WaitFor;
+    TThread.RemoveQueuedEvents(Worker);
+  finally
+    Worker.Free;
+  end;
+
+  Assert.IsTrue(DoneFired, 'Reactive sweep OnDone callback must fire');
+  Assert.AreEqual(Ord(gwkReactiveSweep), Ord(Outcome.Kind));
+  Assert.IsFalse(Outcome.Cancelled);
+  Assert.AreEqual('', Outcome.ErrorMessage);
+  Assert.AreEqual(13, Integer(Length(Outcome.ReactiveSweep.UpSweep)));
+  Assert.AreEqual(13, Integer(Length(Outcome.ReactiveSweep.DownSweep)));
+
+  TempDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcGuiLammps_' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempDir);
+  try
+    DoneFired := False;
+    Outcome := Default(TPvdGuiWorkerOutcome);
+    Worker := TPvdGuiWorkerThread.CreateExportLammps(Proj, '', TempDir, 0, 500, 42,
+      nil,
+      procedure(const AOut: TPvdGuiWorkerOutcome)
+      begin
+        Outcome := AOut;
+        DoneFired := True;
+      end);
+    try
+      SW := TStopwatch.StartNew;
+      while (not DoneFired) and (SW.ElapsedMilliseconds < 30000) do
+        CheckSynchronize(20);
+      Worker.WaitFor;
+      TThread.RemoveQueuedEvents(Worker);
+    finally
+      Worker.Free;
+    end;
+
+    Assert.IsTrue(DoneFired, 'LAMMPS export OnDone callback must fire');
+    Assert.AreEqual(Ord(gwkExportLammps), Ord(Outcome.Kind));
+    Assert.IsFalse(Outcome.Cancelled);
+    Assert.AreEqual('', Outcome.ErrorMessage);
+    Assert.IsTrue(TFile.Exists(TPath.Combine(TempDir, 'deposit_stream.in')),
+      'deposit_stream.in must exist');
+    Assert.IsTrue(TFile.Exists(TPath.Combine(TempDir, 'impacts_schedule.dat')),
+      'impacts_schedule.dat must exist');
+    Assert.IsTrue(Outcome.LammpsSummary.TotalExportedRows > 0);
+  finally
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
+end;
+
+procedure TGuiWorkerPlotsTests.TestWorkerAsyncFitCancelAndRapidTeardownNoLeaks;
+var
+  TempDir, ProfilmPath: string;
+  FitProj: TPvdProject;
+  Worker: TPvdGuiWorkerThread;
+  GotProgress: Boolean;
+  WaitSW, JoinSW: TStopwatch;
+begin
+  TempDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcGuiFitCancel_' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempDir);
+  try
+    ProfilmPath := TPath.Combine(TempDir, 'synth_profilm.csv');
+    WriteSyntheticProfilmCsv(ProfilmPath);
+    FitProj := BuildSyntheticFitProject(ProfilmPath);
+
+    GotProgress := False;
+    Worker := TPvdGuiWorkerThread.CreateFitChamber(FitProj, TempDir,
+      procedure(const AMsg: string)
+      begin
+      end,
+      procedure(const AInfo: TLfpsoProgressInfo)
+      begin
+        GotProgress := True;
+      end,
+      procedure(const AOut: TPvdGuiWorkerOutcome)
+      begin
+      end);
+    try
+      WaitSW := TStopwatch.StartNew;
+      while (not GotProgress) and (WaitSW.ElapsedMilliseconds < 50) do
+        CheckSynchronize(10);
+
+      JoinSW := TStopwatch.StartNew;
+      Worker.RequestCancel;
+      Assert.IsTrue(Worker.IsCancelRequested);
+      Worker.WaitFor;
+      TThread.RemoveQueuedEvents(Worker);
+      JoinSW.Stop;
+    finally
+      Worker.Free;
+    end;
+
+    Assert.IsTrue(JoinSW.ElapsedMilliseconds < 3000,
+      Format('Cancelled fit worker join took %d ms (>= 3000 ms)', [JoinSW.ElapsedMilliseconds]));
+
+    Worker := TPvdGuiWorkerThread.CreateFitChamber(FitProj, TempDir,
+      procedure(const AMsg: string)
+      begin
+      end,
+      procedure(const AInfo: TLfpsoProgressInfo)
+      begin
+      end,
+      procedure(const AOut: TPvdGuiWorkerOutcome)
+      begin
+      end);
+    try
+      Sleep(30);
+      JoinSW := TStopwatch.StartNew;
+      Worker.RequestCancel;
+      Worker.WaitFor;
+      TThread.RemoveQueuedEvents(Worker);
+      JoinSW.Stop;
+    finally
+      Worker.Free;
+    end;
+
+    Assert.IsTrue(JoinSW.ElapsedMilliseconds < 3000,
+      Format('Immediate-cancel fit worker join took %d ms (>= 3000 ms)', [JoinSW.ElapsedMilliseconds]));
+  finally
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
+end;
+
+procedure TGuiWorkerPlotsTests.TestPlotRendererAllEightBitmapsAndZeroSpanGuards;
+var
+  Proj: TPvdProject;
+  Pipe, EmptyPipe, ZeroSpanPipe: TPvdGuiPipelineResult;
+  Sweep: TPvdGuiReactiveSweepResult;
+  Bmp: TBitmap;
+  F: TFluxMapField;
+  EmptySheath: TSheathResult;
+  EmptyProbe: TProbeEad3D;
+  EmptyTraj: TBladeTrajectory;
+  PngPath: string;
+  PngBytes: TBytes;
+begin
+  Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads_c310.pvdx'));
+  Proj.Simulation.NumParticles := 15000;
+  Proj.Simulation.UseTimeSlicedBlade := False;
+  Proj.Simulation.UseGPU := False;
+
+  Pipe := RunGuiForwardPipeline(Proj, '', False);
+  Sweep := RunGuiReactiveSweep(Proj, False, 20.0, 8);
+
+  Bmp := RenderChamber3DBitmap(Pipe.Project, 35.0, 25.0, False);
+  try
+    AssertValidBitmap(Bmp, 'Chamber3D valid');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderChamber3DBitmap(Pipe.Project, 35.0, 25.0, True);
+  try
+    AssertValidBitmap(Bmp, 'Chamber3D cross-section valid');
+  finally
+    Bmp.Free;
+  end;
+
+  for F := Low(TFluxMapField) to High(TFluxMapField) do
+  begin
+    Bmp := RenderFluxMapBitmap(Pipe, F, 0);
+    try
+      AssertValidBitmap(Bmp, 'FluxMap valid field ' + IntToStr(Ord(F)));
+    finally
+      Bmp.Free;
+    end;
+  end;
+
+  Bmp := RenderLinecutBitmap(Pipe, fmfThicknessA, 0);
+  try
+    AssertValidBitmap(Bmp, 'Linecut valid');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderSheathIedBitmap(Pipe.PrimarySheath);
+  try
+    AssertValidBitmap(Bmp, 'SheathIED valid');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderProbeEadPolarBitmap(Pipe.Transport.Probe3DEad[0], 0);
+  try
+    AssertValidBitmap(Bmp, 'ProbeEadPolar valid');
+    PngPath := TPath.Combine(TPath.GetTempPath, 'PVDCalcPlot_' + TGUID.NewGuid.ToString + '.png');
+    try
+      SaveBitmapAsPng(Bmp, PngPath);
+      Assert.IsTrue(TFile.Exists(PngPath), 'Saved PNG file must exist');
+      PngBytes := TFile.ReadAllBytes(PngPath);
+      Assert.IsTrue(Length(PngBytes) > 8, 'Saved PNG must have header bytes');
+      Assert.AreEqual(Byte($89), PngBytes[0]);
+      Assert.AreEqual(Byte($50), PngBytes[1]);
+      Assert.AreEqual(Byte($4E), PngBytes[2]);
+      Assert.AreEqual(Byte($47), PngBytes[3]);
+    finally
+      if TFile.Exists(PngPath) then
+        TFile.Delete(PngPath);
+    end;
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderReactiveCurveBitmap(Sweep.UpSweep, Sweep.DownSweep, False);
+  try
+    AssertValidBitmap(Bmp, 'ReactiveCurve valid');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderFitConvergenceBitmap(
+    TArray<Integer>.Create(1, 2, 3, 4),
+    TArray<Double>.Create(12.5, 4.2, 1.1, 0.35),
+    'LFPSO Convergence');
+  try
+    AssertValidBitmap(Bmp, 'FitConvergence valid');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderBladeRampFitBitmap(
+    TArray<Double>.Create(-6.0, 0.0, 6.0),
+    TArray<Double>.Create(1000.0, 1750.0, 2500.0),
+    TArray<Double>.Create(1020.0, 1740.0, 2480.0),
+    Pipe.Project.BladeTrajectory);
+  try
+    AssertValidBitmap(Bmp, 'BladeRampFit valid');
+  finally
+    Bmp.Free;
+  end;
+
+  EmptyPipe := Default(TPvdGuiPipelineResult);
+  ZeroSpanPipe := Default(TPvdGuiPipelineResult);
+  ZeroSpanPipe.Project := Pipe.Project;
+  ZeroSpanPipe.Transport.GridNx := 10;
+  ZeroSpanPipe.Transport.GridNy := 10;
+  SetLength(ZeroSpanPipe.Transport.ThicknessAngstrom, 100);
+  EmptySheath := Default(TSheathResult);
+  EmptyProbe := Default(TProbeEad3D);
+  EmptyTraj := Default(TBladeTrajectory);
+
+  Bmp := RenderChamber3DBitmap(Default(TPvdProject), 0.0, 0.0, False, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'Chamber3D degenerate');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderFluxMapBitmap(EmptyPipe, fmfThicknessA, 0, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'FluxMap empty');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderFluxMapBitmap(ZeroSpanPipe, fmfThicknessA, 0, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'FluxMap zero-span');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderLinecutBitmap(ZeroSpanPipe, fmfThicknessA, 0, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'Linecut zero-span');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderSheathIedBitmap(EmptySheath, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'SheathIED empty');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderProbeEadPolarBitmap(EmptyProbe, 0, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'ProbeEadPolar empty');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderReactiveCurveBitmap(nil, nil, True, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'ReactiveCurve empty');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderFitConvergenceBitmap(
+    TArray<Integer>.Create(1),
+    TArray<Double>.Create(0.0),
+    'Single Point', 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'FitConvergence 1-point');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderBladeRampFitBitmap(nil, nil, nil, EmptyTraj, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'BladeRampFit empty');
+  finally
+    Bmp.Free;
+  end;
+end;
+
+initialization
+  TDUnitX.RegisterTestFixture(TGuiWorkerPlotsTests);
+
+end.

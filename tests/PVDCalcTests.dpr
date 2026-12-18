@@ -30,6 +30,8 @@ uses
   PVDCalc.McpServer in '..\src\mcp\PVDCalc.McpServer.pas',
   PVDCalc.McpJobs in '..\src\mcp\PVDCalc.McpJobs.pas',
   PVDCalc.McpTools in '..\src\mcp\PVDCalc.McpTools.pas',
+  PVDCalc.GuiWorker in '..\src\gui\PVDCalc.GuiWorker.pas',
+  PVDCalc.PlotRenderer in '..\src\gui\PVDCalc.PlotRenderer.pas',
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
   Test.BergReactive in 'Test.BergReactive.pas',
   Test.TargetBCA in 'Test.TargetBCA.pas',
@@ -46,7 +48,8 @@ uses
   Test.McpCoreHelpers in 'Test.McpCoreHelpers.pas',
   Test.McpProtocolSandbox in 'Test.McpProtocolSandbox.pas',
   Test.McpJobs in 'Test.McpJobs.pas',
-  Test.McpToolsV8 in 'Test.McpToolsV8.pas';
+  Test.McpToolsV8 in 'Test.McpToolsV8.pas',
+  Test.GuiWorkerPlots in 'Test.GuiWorkerPlots.pas';
 
 var
   Runner: ITestRunner;
