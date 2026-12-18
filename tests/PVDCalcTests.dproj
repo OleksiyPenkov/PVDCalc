@@ -94,12 +94,15 @@
         <DCCReference Include="..\src\core\PVDCalc.Geometry.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.TransportMC.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.SheathBipolar.pas"/>
+        <DCCReference Include="..\src\core\PVDCalc.ProjectIO.pas"/>
+        <DCCReference Include="..\src\core\PVDCalc.LammpsExport.pas"/>
         <DCCReference Include="Test.TypesMaterials.pas"/>
         <DCCReference Include="Test.BergReactive.pas"/>
         <DCCReference Include="Test.TargetBCA.pas"/>
         <DCCReference Include="Test.ScatteringZBL.pas"/>
         <DCCReference Include="Test.TransportGeometry.pas"/>
         <DCCReference Include="Test.SheathBipolar.pas"/>
+        <DCCReference Include="Test.ProjectLammpsIO.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

@@ -1,0 +1,810 @@
+unit PVDCalc.ProjectIO;
+
+interface
+
+uses
+  System.SysUtils, System.Classes, System.IOUtils, System.Math, System.JSON,
+  PVDCalc.Types, PVDCalc.Geometry, PVDCalc.TransportMC;
+
+const
+  PVDX_SCHEMA_VERSION = 1;
+
+type
+  TPvdSourceProject = record
+    Name: string;
+    Kind: TPvdSourceKind;
+    MaterialSymbol: string;
+    Pose: TSourcePose;
+    UseImportedBField: Boolean;
+    BFieldCsvPath: string;
+    RacetrackR0Mm: Double;
+    RacetrackSigmaRMm: Double;
+    IonCurrentA: Double;
+    DischargePowerW: Double;
+    NegIonYieldOverride: Double;
+  end;
+
+  TPvdGasProject = record
+    PressureArMTorr: Double;
+    PressureO2MTorr: Double;
+    PressureN2MTorr: Double;
+    FlowArSccm: Double;
+    FlowO2Sccm: Double;
+    FlowN2Sccm: Double;
+    PumpSpeedLps: Double;
+    GasTempK: Double;
+    RarefactionAlpha: Double;
+  end;
+
+  TPvdReactiveProject = record
+    Enabled: Boolean;
+    InitThetaO: Double;
+    InitThetaN: Double;
+    OxideOverNitrideDisplacementRate: Double;
+    AlphaTargetO2: Double;
+    AlphaWallO2: Double;
+    AlphaTargetN2: Double;
+    AlphaWallN2: Double;
+  end;
+
+  TPvdSubstrateProject = record
+    WidthXMm: Double;
+    WidthYMm: Double;
+    HolderAreaMm2: Double;
+    Motion: TSubstrateMotion;
+    IsInsulating: Boolean;
+    ThicknessMm: Double;
+    EpsilonR: Double;
+    BiasMode: TBiasMode;
+    BiasV: Double;
+    BiasOffV: Double;
+    BiasFreqKHz: Double;
+    BiasDuty: Double;
+    IncludeResputtering: Boolean;
+  end;
+
+  TPvdPlasmaProject = record
+    Vp0V: Double;
+    ElectronTempEv: Double;
+    NiScale: Double;
+    MetalIonFrac: Double;
+    DissocO2Frac: Double;
+    DissocN2Frac: Double;
+  end;
+
+  TPvdSimulationProject = record
+    Potential: TPotentialModel;
+    ChiMinDeg: Double;
+    GridNx: Integer;
+    GridNy: Integer;
+    NumParticles: Int64;
+    DepositionTimeSec: Double;
+    RecordBladePackets: Boolean;
+    UseTimeSlicedBlade: Boolean;
+    SplitMolecularImpacts: Boolean;
+    Seed: UInt64;
+    NumThreads: Integer;
+  end;
+
+  TPvdProject = record
+    SchemaVersion: Integer;
+    Name: string;
+    Chamber: TChamberGeometry;
+    SourceMode: TSourceMode;
+    Sources: TArray<TPvdSourceProject>;
+    Gas: TPvdGasProject;
+    Reactive: TPvdReactiveProject;
+    Substrate: TPvdSubstrateProject;
+    Plasma: TPvdPlasmaProject;
+    MdProbes: TArray<TMdProbeSpec>;
+    BladeTrajectory: TBladeTrajectory;
+    Simulation: TPvdSimulationProject;
+  end;
+
+function CreateDefaultAdsC310Project: TPvdProject;
+function LoadProjectFromFile(const AFilePath: string): TPvdProject;
+procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
+function ValidateProject(const AProject: TPvdProject; out AErrors: TArray<string>): Boolean;
+
+implementation
+
+uses
+  System.Generics.Collections;
+
+const
+  PVDX_UNITS_TAG = 'canonical_mm_A_eV_V';
+
+function SourceKindToStr(AKind: TPvdSourceKind): string;
+begin
+  case AKind of
+    pskMagnetron: Result := 'magnetron';
+    pskEvaporator: Result := 'evaporator';
+  else
+    Result := 'magnetron';
+  end;
+end;
+
+function StrToSourceKind(const AStr: string): TPvdSourceKind;
+var
+  LowS: string;
+begin
+  LowS := LowerCase(Trim(AStr));
+  if LowS = 'evaporator' then
+    Result := pskEvaporator
+  else
+    Result := pskMagnetron;
+end;
+
+function SubstrateMotionToStr(AMotion: TSubstrateMotion): string;
+begin
+  case AMotion of
+    smStatic: Result := 'static';
+    smRotate: Result := 'rotate';
+  else
+    Result := 'static';
+  end;
+end;
+
+function StrToSubstrateMotion(const AStr: string): TSubstrateMotion;
+var
+  LowS: string;
+begin
+  LowS := LowerCase(Trim(AStr));
+  if LowS = 'rotate' then
+    Result := smRotate
+  else
+    Result := smStatic;
+end;
+
+function SourceModeToStr(AMode: TSourceMode): string;
+begin
+  case AMode of
+    srmSequential: Result := 'sequential';
+    srmCosputter: Result := 'cosputter';
+  else
+    Result := 'sequential';
+  end;
+end;
+
+function StrToSourceMode(const AStr: string): TSourceMode;
+var
+  LowS: string;
+begin
+  LowS := LowerCase(Trim(AStr));
+  if LowS = 'cosputter' then
+    Result := srmCosputter
+  else
+    Result := srmSequential;
+end;
+
+function BiasModeToStr(AMode: TBiasMode): string;
+begin
+  case AMode of
+    bmFloating: Result := 'floating';
+    bmDC: Result := 'DC';
+    bmPulsedDC: Result := 'pulsed_DC';
+    bmRF: Result := 'RF';
+  else
+    Result := 'floating';
+  end;
+end;
+
+function StrToBiasMode(const AStr: string): TBiasMode;
+var
+  LowS: string;
+begin
+  LowS := LowerCase(Trim(AStr));
+  if LowS = 'dc' then
+    Result := bmDC
+  else if (LowS = 'pulsed_dc') or (LowS = 'pulseddc') then
+    Result := bmPulsedDC
+  else if LowS = 'rf' then
+    Result := bmRF
+  else
+    Result := bmFloating;
+end;
+
+function PotentialModelToStr(AModel: TPotentialModel): string;
+begin
+  case AModel of
+    pmZBL: Result := 'ZBL';
+    pmKrC: Result := 'KrC';
+  else
+    Result := 'ZBL';
+  end;
+end;
+
+function StrToPotentialModel(const AStr: string): TPotentialModel;
+var
+  LowS: string;
+begin
+  LowS := LowerCase(Trim(AStr));
+  if LowS = 'krc' then
+    Result := pmKrC
+  else
+    Result := pmZBL;
+end;
+
+function ReadJsonString(AObj: TJSONObject; const AKey, ADefault: string): string;
+begin
+  if (AObj = nil) or (not AObj.TryGetValue<string>(AKey, Result)) then
+    Result := ADefault;
+end;
+
+function ReadJsonInt(AObj: TJSONObject; const AKey: string; ADefault: Integer): Integer;
+begin
+  if (AObj = nil) or (not AObj.TryGetValue<Integer>(AKey, Result)) then
+    Result := ADefault;
+end;
+
+function ReadJsonInt64(AObj: TJSONObject; const AKey: string; ADefault: Int64): Int64;
+var
+  Val: TJSONValue;
+begin
+  Result := ADefault;
+  if AObj = nil then
+    Exit;
+  Val := AObj.GetValue(AKey);
+  if Val <> nil then
+    Result := StrToInt64Def(Trim(Val.Value), ADefault);
+end;
+
+function ReadJsonUInt64(AObj: TJSONObject; const AKey: string; ADefault: UInt64): UInt64;
+var
+  Val: TJSONValue;
+begin
+  Result := ADefault;
+  if AObj = nil then
+    Exit;
+  Val := AObj.GetValue(AKey);
+  if Val <> nil then
+    Result := StrToUInt64Def(Trim(Val.Value), ADefault);
+end;
+
+function ReadJsonDouble(AObj: TJSONObject; const AKey: string; ADefault: Double): Double;
+begin
+  if (AObj = nil) or (not AObj.TryGetValue<Double>(AKey, Result)) then
+    Result := ADefault;
+end;
+
+function ReadJsonBool(AObj: TJSONObject; const AKey: string; ADefault: Boolean): Boolean;
+begin
+  if (AObj = nil) or (not AObj.TryGetValue<Boolean>(AKey, Result)) then
+    Result := ADefault;
+end;
+
+function ReadJsonDoubleArray(AObj: TJSONObject; const AKey: string): TArray<Double>;
+var
+  Arr: TJSONArray;
+  I: Integer;
+  Val: Double;
+begin
+  Result := nil;
+  if (AObj = nil) or (not AObj.TryGetValue<TJSONArray>(AKey, Arr)) or (Arr = nil) then
+    Exit;
+  SetLength(Result, Arr.Count);
+  for I := 0 to Arr.Count - 1 do
+  begin
+    if Arr.Items[I].TryGetValue<Double>(Val) then
+      Result[I] := Val
+    else
+      Result[I] := 0.0;
+  end;
+end;
+
+function WriteDoubleArray(const AValues: TArray<Double>): TJSONArray;
+var
+  I: Integer;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(AValues) do
+    Result.Add(AValues[I]);
+end;
+
+function CreateDefaultAdsC310Project: TPvdProject;
+begin
+  Result := Default(TPvdProject);
+  Result.SchemaVersion := PVDX_SCHEMA_VERSION;
+  Result.Name := 'ADS C310 4-inch SiO2 LVF Preset';
+
+  Result.Chamber.ChamberRadiusMm := 225.0;
+  Result.Chamber.ChamberHeightMm := 350.0;
+  Result.Chamber.WallAreaMm2 := 400000.0;
+  Result.Chamber.ChimneyEnabled := True;
+  Result.Chamber.ChimneyRadiusMm := 62.0;
+  Result.Chamber.ChimneyHeightMm := 50.0;
+  Result.Chamber.ShutterOpen := True;
+  Result.Chamber.ShutterZMm := 55.0;
+  Result.Chamber.SubstrateWidthXMm := 20.0;
+  Result.Chamber.SubstrateWidthYMm := 36.0;
+  Result.Chamber.HolderAreaMm2 := 2500.0;
+  Result.Chamber.BladeEnabled := True;
+  Result.Chamber.BladeGapZMm := 0.3;
+  Result.Chamber.BladeEdgeXMm := -7.5;
+
+  Result.SourceMode := srmSequential;
+  SetLength(Result.Sources, 1);
+  Result.Sources[0].Name := 'DC_B_Si_4in';
+  Result.Sources[0].Kind := pskMagnetron;
+  Result.Sources[0].MaterialSymbol := 'Si';
+  Result.Sources[0].Pose.Kind := pskMagnetron;
+  Result.Sources[0].Pose.CenterXMm := 0.0;
+  Result.Sources[0].Pose.CenterYMm := 0.0;
+  Result.Sources[0].Pose.LiftZMm := 100.0;
+  Result.Sources[0].Pose.TiltThetaRad := 0.0;
+  Result.Sources[0].Pose.TiltPhiRad := 0.0;
+  Result.Sources[0].Pose.TargetRadiusMm := 50.8;
+  Result.Sources[0].UseImportedBField := False;
+  Result.Sources[0].BFieldCsvPath := '';
+  Result.Sources[0].RacetrackR0Mm := 30.0;
+  Result.Sources[0].RacetrackSigmaRMm := 7.0;
+  Result.Sources[0].IonCurrentA := 0.65;
+  Result.Sources[0].DischargePowerW := 250.0;
+  Result.Sources[0].NegIonYieldOverride := -1.0;
+
+  Result.Gas.PressureArMTorr := 2.0;
+  Result.Gas.PressureO2MTorr := 0.5;
+  Result.Gas.PressureN2MTorr := 0.0;
+  Result.Gas.FlowArSccm := 30.0;
+  Result.Gas.FlowO2Sccm := 8.0;
+  Result.Gas.FlowN2Sccm := 0.0;
+  Result.Gas.PumpSpeedLps := 120.0;
+  Result.Gas.GasTempK := 300.0;
+  Result.Gas.RarefactionAlpha := 0.5;
+
+  Result.Reactive.Enabled := True;
+  Result.Reactive.InitThetaO := 0.5;
+  Result.Reactive.InitThetaN := 0.0;
+  Result.Reactive.OxideOverNitrideDisplacementRate := 1.0;
+  Result.Reactive.AlphaTargetO2 := 0.8;
+  Result.Reactive.AlphaWallO2 := 0.8;
+  Result.Reactive.AlphaTargetN2 := 0.0;
+  Result.Reactive.AlphaWallN2 := 0.0;
+
+  Result.Substrate.WidthXMm := 20.0;
+  Result.Substrate.WidthYMm := 36.0;
+  Result.Substrate.HolderAreaMm2 := 2500.0;
+  Result.Substrate.Motion := smStatic;
+  Result.Substrate.IsInsulating := True;
+  Result.Substrate.ThicknessMm := 0.5;
+  Result.Substrate.EpsilonR := 4.6;
+  Result.Substrate.BiasMode := bmFloating;
+  Result.Substrate.BiasV := 0.0;
+  Result.Substrate.BiasOffV := 0.0;
+  Result.Substrate.BiasFreqKHz := 40.0;
+  Result.Substrate.BiasDuty := 0.5;
+  Result.Substrate.IncludeResputtering := True;
+
+  Result.Plasma.Vp0V := 15.0;
+  Result.Plasma.ElectronTempEv := 2.5;
+  Result.Plasma.NiScale := 1.0e16;
+  Result.Plasma.MetalIonFrac := 0.02;
+  Result.Plasma.DissocO2Frac := 0.10;
+  Result.Plasma.DissocN2Frac := 0.05;
+
+  SetLength(Result.MdProbes, 1);
+  Result.MdProbes[0].Name := 'center';
+  Result.MdProbes[0].XMm := 0.0;
+  Result.MdProbes[0].YMm := 0.0;
+  Result.MdProbes[0].RadiusMm := 3.0;
+
+  Result.BladeTrajectory.TimesSec := [0.0, 120.0];
+  Result.BladeTrajectory.BladePosXMm := [-7.5, 7.5];
+
+  Result.Simulation.Potential := pmZBL;
+  Result.Simulation.ChiMinDeg := 0.5;
+  Result.Simulation.GridNx := 40;
+  Result.Simulation.GridNy := 72;
+  Result.Simulation.NumParticles := 200000;
+  Result.Simulation.DepositionTimeSec := 120.0;
+  Result.Simulation.RecordBladePackets := True;
+  Result.Simulation.UseTimeSlicedBlade := True;
+  Result.Simulation.SplitMolecularImpacts := True;
+  Result.Simulation.Seed := 42;
+  Result.Simulation.NumThreads := 0;
+end;
+
+procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
+var
+  Root, ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj: TJSONObject;
+  SrcObj, PoseObj, ProbeObj: TJSONObject;
+  SourcesArr, ProbesArr: TJSONArray;
+  I: Integer;
+  ParentDir, JsonText: string;
+  Utf8NoBom: TUTF8Encoding;
+begin
+  Root := TJSONObject.Create;
+  try
+    if AProject.SchemaVersion > 0 then
+      Root.AddPair('schema_version', TJSONNumber.Create(AProject.SchemaVersion))
+    else
+      Root.AddPair('schema_version', TJSONNumber.Create(PVDX_SCHEMA_VERSION));
+    Root.AddPair('units', PVDX_UNITS_TAG);
+    Root.AddPair('name', AProject.Name);
+
+    ChamberObj := TJSONObject.Create;
+    ChamberObj.AddPair('chamber_radius_mm', TJSONNumber.Create(AProject.Chamber.ChamberRadiusMm));
+    ChamberObj.AddPair('chamber_height_mm', TJSONNumber.Create(AProject.Chamber.ChamberHeightMm));
+    ChamberObj.AddPair('A_wall_mm2', TJSONNumber.Create(AProject.Chamber.WallAreaMm2));
+    ChamberObj.AddPair('chimney_enabled', TJSONBool.Create(AProject.Chamber.ChimneyEnabled));
+    ChamberObj.AddPair('chimney_radius_mm', TJSONNumber.Create(AProject.Chamber.ChimneyRadiusMm));
+    ChamberObj.AddPair('chimney_height_mm', TJSONNumber.Create(AProject.Chamber.ChimneyHeightMm));
+    ChamberObj.AddPair('shutter_open', TJSONBool.Create(AProject.Chamber.ShutterOpen));
+    ChamberObj.AddPair('shutter_z_mm', TJSONNumber.Create(AProject.Chamber.ShutterZMm));
+    ChamberObj.AddPair('substrate_width_x_mm', TJSONNumber.Create(AProject.Chamber.SubstrateWidthXMm));
+    ChamberObj.AddPair('substrate_width_y_mm', TJSONNumber.Create(AProject.Chamber.SubstrateWidthYMm));
+    ChamberObj.AddPair('A_holder_mm2', TJSONNumber.Create(AProject.Chamber.HolderAreaMm2));
+    ChamberObj.AddPair('blade_enabled', TJSONBool.Create(AProject.Chamber.BladeEnabled));
+    ChamberObj.AddPair('blade_gap_z_mm', TJSONNumber.Create(AProject.Chamber.BladeGapZMm));
+    ChamberObj.AddPair('blade_edge_x_mm', TJSONNumber.Create(AProject.Chamber.BladeEdgeXMm));
+    Root.AddPair('chamber', ChamberObj);
+
+    Root.AddPair('source_mode', SourceModeToStr(AProject.SourceMode));
+
+    SourcesArr := TJSONArray.Create;
+    for I := 0 to High(AProject.Sources) do
+    begin
+      SrcObj := TJSONObject.Create;
+      SrcObj.AddPair('name', AProject.Sources[I].Name);
+      SrcObj.AddPair('kind', SourceKindToStr(AProject.Sources[I].Kind));
+      SrcObj.AddPair('material_symbol', AProject.Sources[I].MaterialSymbol);
+
+      PoseObj := TJSONObject.Create;
+      PoseObj.AddPair('center_x_mm', TJSONNumber.Create(AProject.Sources[I].Pose.CenterXMm));
+      PoseObj.AddPair('center_y_mm', TJSONNumber.Create(AProject.Sources[I].Pose.CenterYMm));
+      PoseObj.AddPair('lift_z_mm', TJSONNumber.Create(AProject.Sources[I].Pose.LiftZMm));
+      PoseObj.AddPair('tilt_theta_rad', TJSONNumber.Create(AProject.Sources[I].Pose.TiltThetaRad));
+      PoseObj.AddPair('tilt_phi_rad', TJSONNumber.Create(AProject.Sources[I].Pose.TiltPhiRad));
+      PoseObj.AddPair('target_radius_mm', TJSONNumber.Create(AProject.Sources[I].Pose.TargetRadiusMm));
+      SrcObj.AddPair('pose', PoseObj);
+
+      SrcObj.AddPair('use_imported_b_field', TJSONBool.Create(AProject.Sources[I].UseImportedBField));
+      SrcObj.AddPair('b_field_csv_path', AProject.Sources[I].BFieldCsvPath);
+      SrcObj.AddPair('racetrack_r0_mm', TJSONNumber.Create(AProject.Sources[I].RacetrackR0Mm));
+      SrcObj.AddPair('racetrack_sigma_r_mm', TJSONNumber.Create(AProject.Sources[I].RacetrackSigmaRMm));
+      SrcObj.AddPair('ion_current_A', TJSONNumber.Create(AProject.Sources[I].IonCurrentA));
+      SrcObj.AddPair('discharge_power_W', TJSONNumber.Create(AProject.Sources[I].DischargePowerW));
+      SrcObj.AddPair('neg_ion_yield_override', TJSONNumber.Create(AProject.Sources[I].NegIonYieldOverride));
+      SourcesArr.AddElement(SrcObj);
+    end;
+    Root.AddPair('sources', SourcesArr);
+
+    GasObj := TJSONObject.Create;
+    GasObj.AddPair('pressure_Ar_mTorr', TJSONNumber.Create(AProject.Gas.PressureArMTorr));
+    GasObj.AddPair('pressure_O2_mTorr', TJSONNumber.Create(AProject.Gas.PressureO2MTorr));
+    GasObj.AddPair('pressure_N2_mTorr', TJSONNumber.Create(AProject.Gas.PressureN2MTorr));
+    GasObj.AddPair('flow_Ar_sccm', TJSONNumber.Create(AProject.Gas.FlowArSccm));
+    GasObj.AddPair('flow_O2_sccm', TJSONNumber.Create(AProject.Gas.FlowO2Sccm));
+    GasObj.AddPair('flow_N2_sccm', TJSONNumber.Create(AProject.Gas.FlowN2Sccm));
+    GasObj.AddPair('pump_speed_Lps', TJSONNumber.Create(AProject.Gas.PumpSpeedLps));
+    GasObj.AddPair('gas_temp_K', TJSONNumber.Create(AProject.Gas.GasTempK));
+    GasObj.AddPair('rarefaction_alpha', TJSONNumber.Create(AProject.Gas.RarefactionAlpha));
+    Root.AddPair('gas', GasObj);
+
+    ReactiveObj := TJSONObject.Create;
+    ReactiveObj.AddPair('enabled', TJSONBool.Create(AProject.Reactive.Enabled));
+    ReactiveObj.AddPair('init_theta_O', TJSONNumber.Create(AProject.Reactive.InitThetaO));
+    ReactiveObj.AddPair('init_theta_N', TJSONNumber.Create(AProject.Reactive.InitThetaN));
+    ReactiveObj.AddPair('oxide_over_nitride_displacement_rate',
+      TJSONNumber.Create(AProject.Reactive.OxideOverNitrideDisplacementRate));
+    ReactiveObj.AddPair('alpha_target_O2', TJSONNumber.Create(AProject.Reactive.AlphaTargetO2));
+    ReactiveObj.AddPair('alpha_wall_O2', TJSONNumber.Create(AProject.Reactive.AlphaWallO2));
+    ReactiveObj.AddPair('alpha_target_N2', TJSONNumber.Create(AProject.Reactive.AlphaTargetN2));
+    ReactiveObj.AddPair('alpha_wall_N2', TJSONNumber.Create(AProject.Reactive.AlphaWallN2));
+    Root.AddPair('reactive', ReactiveObj);
+
+    SubObj := TJSONObject.Create;
+    SubObj.AddPair('width_x_mm', TJSONNumber.Create(AProject.Substrate.WidthXMm));
+    SubObj.AddPair('width_y_mm', TJSONNumber.Create(AProject.Substrate.WidthYMm));
+    SubObj.AddPair('A_holder_mm2', TJSONNumber.Create(AProject.Substrate.HolderAreaMm2));
+    SubObj.AddPair('motion', SubstrateMotionToStr(AProject.Substrate.Motion));
+    SubObj.AddPair('is_insulating', TJSONBool.Create(AProject.Substrate.IsInsulating));
+    SubObj.AddPair('thickness_mm', TJSONNumber.Create(AProject.Substrate.ThicknessMm));
+    SubObj.AddPair('epsilon_r', TJSONNumber.Create(AProject.Substrate.EpsilonR));
+    SubObj.AddPair('bias_mode', BiasModeToStr(AProject.Substrate.BiasMode));
+    SubObj.AddPair('bias_V', TJSONNumber.Create(AProject.Substrate.BiasV));
+    SubObj.AddPair('bias_V_off', TJSONNumber.Create(AProject.Substrate.BiasOffV));
+    SubObj.AddPair('bias_freq_kHz', TJSONNumber.Create(AProject.Substrate.BiasFreqKHz));
+    SubObj.AddPair('bias_duty', TJSONNumber.Create(AProject.Substrate.BiasDuty));
+    SubObj.AddPair('include_resputtering', TJSONBool.Create(AProject.Substrate.IncludeResputtering));
+    Root.AddPair('substrate', SubObj);
+
+    PlasmaObj := TJSONObject.Create;
+    PlasmaObj.AddPair('Vp0_V', TJSONNumber.Create(AProject.Plasma.Vp0V));
+    PlasmaObj.AddPair('electron_temp_eV', TJSONNumber.Create(AProject.Plasma.ElectronTempEv));
+    PlasmaObj.AddPair('ni_scale', TJSONNumber.Create(AProject.Plasma.NiScale));
+    PlasmaObj.AddPair('metal_ion_frac', TJSONNumber.Create(AProject.Plasma.MetalIonFrac));
+    PlasmaObj.AddPair('dissoc_O2_frac', TJSONNumber.Create(AProject.Plasma.DissocO2Frac));
+    PlasmaObj.AddPair('dissoc_N2_frac', TJSONNumber.Create(AProject.Plasma.DissocN2Frac));
+    Root.AddPair('plasma', PlasmaObj);
+
+    ProbesArr := TJSONArray.Create;
+    for I := 0 to High(AProject.MdProbes) do
+    begin
+      ProbeObj := TJSONObject.Create;
+      ProbeObj.AddPair('name', AProject.MdProbes[I].Name);
+      ProbeObj.AddPair('x_mm', TJSONNumber.Create(AProject.MdProbes[I].XMm));
+      ProbeObj.AddPair('y_mm', TJSONNumber.Create(AProject.MdProbes[I].YMm));
+      ProbeObj.AddPair('radius_mm', TJSONNumber.Create(AProject.MdProbes[I].RadiusMm));
+      ProbesArr.AddElement(ProbeObj);
+    end;
+    Root.AddPair('md_probes', ProbesArr);
+
+    TrajObj := TJSONObject.Create;
+    TrajObj.AddPair('times_sec', WriteDoubleArray(AProject.BladeTrajectory.TimesSec));
+    TrajObj.AddPair('blade_pos_x_mm', WriteDoubleArray(AProject.BladeTrajectory.BladePosXMm));
+    Root.AddPair('blade_trajectory', TrajObj);
+
+    SimObj := TJSONObject.Create;
+    SimObj.AddPair('potential', PotentialModelToStr(AProject.Simulation.Potential));
+    SimObj.AddPair('chi_min_deg', TJSONNumber.Create(AProject.Simulation.ChiMinDeg));
+    SimObj.AddPair('grid_nx', TJSONNumber.Create(AProject.Simulation.GridNx));
+    SimObj.AddPair('grid_ny', TJSONNumber.Create(AProject.Simulation.GridNy));
+    SimObj.AddPair('num_particles', TJSONNumber.Create(AProject.Simulation.NumParticles));
+    SimObj.AddPair('deposition_time_sec', TJSONNumber.Create(AProject.Simulation.DepositionTimeSec));
+    SimObj.AddPair('record_blade_packets', TJSONBool.Create(AProject.Simulation.RecordBladePackets));
+    SimObj.AddPair('use_time_sliced_blade', TJSONBool.Create(AProject.Simulation.UseTimeSlicedBlade));
+    SimObj.AddPair('split_molecular_impacts', TJSONBool.Create(AProject.Simulation.SplitMolecularImpacts));
+    SimObj.AddPair('seed', TJSONNumber.Create(AProject.Simulation.Seed));
+    SimObj.AddPair('num_threads', TJSONNumber.Create(AProject.Simulation.NumThreads));
+    Root.AddPair('simulation', SimObj);
+
+    JsonText := Root.Format(2) + sLineBreak;
+    ParentDir := TPath.GetDirectoryName(AFilePath);
+    if (ParentDir <> '') and (not TDirectory.Exists(ParentDir)) then
+      TDirectory.CreateDirectory(ParentDir);
+
+    Utf8NoBom := TUTF8Encoding.Create(False);
+    try
+      TFile.WriteAllText(AFilePath, JsonText, Utf8NoBom);
+    finally
+      Utf8NoBom.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+end;
+
+function LoadProjectFromFile(const AFilePath: string): TPvdProject;
+var
+  Content: string;
+  JsonVal: TJSONValue;
+  Root, ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj: TJSONObject;
+  SrcObj, PoseObj, ProbeObj: TJSONObject;
+  SourcesArr, ProbesArr: TJSONArray;
+  I: Integer;
+begin
+  if not TFile.Exists(AFilePath) then
+    raise EFileNotFoundException.CreateFmt('Project file not found: %s', [AFilePath]);
+
+  Content := TFile.ReadAllText(AFilePath, TEncoding.UTF8);
+  JsonVal := TJSONObject.ParseJSONValue(Content);
+  if (JsonVal = nil) or (not (JsonVal is TJSONObject)) then
+  begin
+    JsonVal.Free;
+    raise EArgumentException.CreateFmt('Invalid JSON in project file: %s', [AFilePath]);
+  end;
+
+  try
+    Root := JsonVal as TJSONObject;
+    Result := Default(TPvdProject);
+    Result.SchemaVersion := ReadJsonInt(Root, 'schema_version', PVDX_SCHEMA_VERSION);
+    Result.Name := ReadJsonString(Root, 'name', '');
+    Result.SourceMode := StrToSourceMode(ReadJsonString(Root, 'source_mode', 'sequential'));
+
+    SubObj := Root.GetValue<TJSONObject>('substrate', nil);
+    if SubObj <> nil then
+    begin
+      Result.Substrate.WidthXMm := ReadJsonDouble(SubObj, 'width_x_mm', 0.0);
+      Result.Substrate.WidthYMm := ReadJsonDouble(SubObj, 'width_y_mm', 0.0);
+      Result.Substrate.HolderAreaMm2 := ReadJsonDouble(SubObj, 'A_holder_mm2', 0.0);
+      Result.Substrate.Motion := StrToSubstrateMotion(ReadJsonString(SubObj, 'motion', 'static'));
+      Result.Substrate.IsInsulating := ReadJsonBool(SubObj, 'is_insulating', False);
+      Result.Substrate.ThicknessMm := ReadJsonDouble(SubObj, 'thickness_mm', 0.0);
+      Result.Substrate.EpsilonR := ReadJsonDouble(SubObj, 'epsilon_r', 1.0);
+      Result.Substrate.BiasMode := StrToBiasMode(ReadJsonString(SubObj, 'bias_mode', 'floating'));
+      Result.Substrate.BiasV := ReadJsonDouble(SubObj, 'bias_V', 0.0);
+      Result.Substrate.BiasOffV := ReadJsonDouble(SubObj, 'bias_V_off', 0.0);
+      Result.Substrate.BiasFreqKHz := ReadJsonDouble(SubObj, 'bias_freq_kHz', 0.0);
+      Result.Substrate.BiasDuty := ReadJsonDouble(SubObj, 'bias_duty', 0.5);
+      Result.Substrate.IncludeResputtering := ReadJsonBool(SubObj, 'include_resputtering', True);
+    end;
+
+    ChamberObj := Root.GetValue<TJSONObject>('chamber', nil);
+    if ChamberObj <> nil then
+    begin
+      Result.Chamber.ChamberRadiusMm := ReadJsonDouble(ChamberObj, 'chamber_radius_mm', 0.0);
+      Result.Chamber.ChamberHeightMm := ReadJsonDouble(ChamberObj, 'chamber_height_mm', 0.0);
+      Result.Chamber.WallAreaMm2 := ReadJsonDouble(ChamberObj, 'A_wall_mm2', 0.0);
+      Result.Chamber.ChimneyEnabled := ReadJsonBool(ChamberObj, 'chimney_enabled', False);
+      Result.Chamber.ChimneyRadiusMm := ReadJsonDouble(ChamberObj, 'chimney_radius_mm', 0.0);
+      Result.Chamber.ChimneyHeightMm := ReadJsonDouble(ChamberObj, 'chimney_height_mm', 0.0);
+      Result.Chamber.ShutterOpen := ReadJsonBool(ChamberObj, 'shutter_open', True);
+      Result.Chamber.ShutterZMm := ReadJsonDouble(ChamberObj, 'shutter_z_mm', 0.0);
+      Result.Chamber.SubstrateWidthXMm := ReadJsonDouble(ChamberObj, 'substrate_width_x_mm',
+        Result.Substrate.WidthXMm);
+      Result.Chamber.SubstrateWidthYMm := ReadJsonDouble(ChamberObj, 'substrate_width_y_mm',
+        Result.Substrate.WidthYMm);
+      Result.Chamber.HolderAreaMm2 := ReadJsonDouble(ChamberObj, 'A_holder_mm2',
+        Result.Substrate.HolderAreaMm2);
+      Result.Chamber.BladeEnabled := ReadJsonBool(ChamberObj, 'blade_enabled', False);
+      Result.Chamber.BladeGapZMm := ReadJsonDouble(ChamberObj, 'blade_gap_z_mm', 0.0);
+      Result.Chamber.BladeEdgeXMm := ReadJsonDouble(ChamberObj, 'blade_edge_x_mm', 0.0);
+    end;
+
+    if Result.Substrate.WidthXMm <= 0.0 then
+      Result.Substrate.WidthXMm := Result.Chamber.SubstrateWidthXMm;
+    if Result.Substrate.WidthYMm <= 0.0 then
+      Result.Substrate.WidthYMm := Result.Chamber.SubstrateWidthYMm;
+    if Result.Substrate.HolderAreaMm2 <= 0.0 then
+      Result.Substrate.HolderAreaMm2 := Result.Chamber.HolderAreaMm2;
+
+    SourcesArr := Root.GetValue<TJSONArray>('sources', nil);
+    if SourcesArr <> nil then
+    begin
+      SetLength(Result.Sources, SourcesArr.Count);
+      for I := 0 to SourcesArr.Count - 1 do
+      begin
+        if not (SourcesArr.Items[I] is TJSONObject) then
+          Continue;
+        SrcObj := SourcesArr.Items[I] as TJSONObject;
+        Result.Sources[I].Name := ReadJsonString(SrcObj, 'name', '');
+        Result.Sources[I].Kind := StrToSourceKind(ReadJsonString(SrcObj, 'kind', 'magnetron'));
+        Result.Sources[I].MaterialSymbol := ReadJsonString(SrcObj, 'material_symbol', '');
+        Result.Sources[I].Pose.Kind := Result.Sources[I].Kind;
+        PoseObj := SrcObj.GetValue<TJSONObject>('pose', nil);
+        if PoseObj <> nil then
+        begin
+          Result.Sources[I].Pose.CenterXMm := ReadJsonDouble(PoseObj, 'center_x_mm', 0.0);
+          Result.Sources[I].Pose.CenterYMm := ReadJsonDouble(PoseObj, 'center_y_mm', 0.0);
+          Result.Sources[I].Pose.LiftZMm := ReadJsonDouble(PoseObj, 'lift_z_mm', 0.0);
+          Result.Sources[I].Pose.TiltThetaRad := ReadJsonDouble(PoseObj, 'tilt_theta_rad', 0.0);
+          Result.Sources[I].Pose.TiltPhiRad := ReadJsonDouble(PoseObj, 'tilt_phi_rad', 0.0);
+          Result.Sources[I].Pose.TargetRadiusMm := ReadJsonDouble(PoseObj, 'target_radius_mm', 0.0);
+        end;
+        Result.Sources[I].UseImportedBField := ReadJsonBool(SrcObj, 'use_imported_b_field', False);
+        Result.Sources[I].BFieldCsvPath := ReadJsonString(SrcObj, 'b_field_csv_path', '');
+        Result.Sources[I].RacetrackR0Mm := ReadJsonDouble(SrcObj, 'racetrack_r0_mm', 0.0);
+        Result.Sources[I].RacetrackSigmaRMm := ReadJsonDouble(SrcObj, 'racetrack_sigma_r_mm', 0.0);
+        Result.Sources[I].IonCurrentA := ReadJsonDouble(SrcObj, 'ion_current_A', 0.0);
+        Result.Sources[I].DischargePowerW := ReadJsonDouble(SrcObj, 'discharge_power_W', 0.0);
+        Result.Sources[I].NegIonYieldOverride := ReadJsonDouble(SrcObj, 'neg_ion_yield_override', -1.0);
+      end;
+    end;
+
+    GasObj := Root.GetValue<TJSONObject>('gas', nil);
+    if GasObj <> nil then
+    begin
+      Result.Gas.PressureArMTorr := ReadJsonDouble(GasObj, 'pressure_Ar_mTorr', 0.0);
+      Result.Gas.PressureO2MTorr := ReadJsonDouble(GasObj, 'pressure_O2_mTorr', 0.0);
+      Result.Gas.PressureN2MTorr := ReadJsonDouble(GasObj, 'pressure_N2_mTorr', 0.0);
+      Result.Gas.FlowArSccm := ReadJsonDouble(GasObj, 'flow_Ar_sccm', 0.0);
+      Result.Gas.FlowO2Sccm := ReadJsonDouble(GasObj, 'flow_O2_sccm', 0.0);
+      Result.Gas.FlowN2Sccm := ReadJsonDouble(GasObj, 'flow_N2_sccm', 0.0);
+      Result.Gas.PumpSpeedLps := ReadJsonDouble(GasObj, 'pump_speed_Lps', 0.0);
+      Result.Gas.GasTempK := ReadJsonDouble(GasObj, 'gas_temp_K', 300.0);
+      Result.Gas.RarefactionAlpha := ReadJsonDouble(GasObj, 'rarefaction_alpha', 0.0);
+    end;
+
+    ReactiveObj := Root.GetValue<TJSONObject>('reactive', nil);
+    if ReactiveObj <> nil then
+    begin
+      Result.Reactive.Enabled := ReadJsonBool(ReactiveObj, 'enabled', False);
+      Result.Reactive.InitThetaO := ReadJsonDouble(ReactiveObj, 'init_theta_O', 0.0);
+      Result.Reactive.InitThetaN := ReadJsonDouble(ReactiveObj, 'init_theta_N', 0.0);
+      Result.Reactive.OxideOverNitrideDisplacementRate :=
+        ReadJsonDouble(ReactiveObj, 'oxide_over_nitride_displacement_rate', 1.0);
+      Result.Reactive.AlphaTargetO2 := ReadJsonDouble(ReactiveObj, 'alpha_target_O2', 0.0);
+      Result.Reactive.AlphaWallO2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_O2', 0.0);
+      Result.Reactive.AlphaTargetN2 := ReadJsonDouble(ReactiveObj, 'alpha_target_N2', 0.0);
+      Result.Reactive.AlphaWallN2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_N2', 0.0);
+    end;
+
+    PlasmaObj := Root.GetValue<TJSONObject>('plasma', nil);
+    if PlasmaObj <> nil then
+    begin
+      Result.Plasma.Vp0V := ReadJsonDouble(PlasmaObj, 'Vp0_V', 15.0);
+      Result.Plasma.ElectronTempEv := ReadJsonDouble(PlasmaObj, 'electron_temp_eV', 2.5);
+      Result.Plasma.NiScale := ReadJsonDouble(PlasmaObj, 'ni_scale', 1.0e16);
+      Result.Plasma.MetalIonFrac := ReadJsonDouble(PlasmaObj, 'metal_ion_frac', 0.0);
+      Result.Plasma.DissocO2Frac := ReadJsonDouble(PlasmaObj, 'dissoc_O2_frac', 0.0);
+      Result.Plasma.DissocN2Frac := ReadJsonDouble(PlasmaObj, 'dissoc_N2_frac', 0.0);
+    end;
+
+    ProbesArr := Root.GetValue<TJSONArray>('md_probes', nil);
+    if ProbesArr <> nil then
+    begin
+      SetLength(Result.MdProbes, ProbesArr.Count);
+      for I := 0 to ProbesArr.Count - 1 do
+      begin
+        if not (ProbesArr.Items[I] is TJSONObject) then
+          Continue;
+        ProbeObj := ProbesArr.Items[I] as TJSONObject;
+        Result.MdProbes[I].Name := ReadJsonString(ProbeObj, 'name', '');
+        Result.MdProbes[I].XMm := ReadJsonDouble(ProbeObj, 'x_mm', 0.0);
+        Result.MdProbes[I].YMm := ReadJsonDouble(ProbeObj, 'y_mm', 0.0);
+        Result.MdProbes[I].RadiusMm := ReadJsonDouble(ProbeObj, 'radius_mm', 1.0);
+      end;
+    end;
+
+    TrajObj := Root.GetValue<TJSONObject>('blade_trajectory', nil);
+    if TrajObj <> nil then
+    begin
+      Result.BladeTrajectory.TimesSec := ReadJsonDoubleArray(TrajObj, 'times_sec');
+      Result.BladeTrajectory.BladePosXMm := ReadJsonDoubleArray(TrajObj, 'blade_pos_x_mm');
+    end;
+
+    SimObj := Root.GetValue<TJSONObject>('simulation', nil);
+    if SimObj <> nil then
+    begin
+      Result.Simulation.Potential := StrToPotentialModel(ReadJsonString(SimObj, 'potential', 'ZBL'));
+      Result.Simulation.ChiMinDeg := ReadJsonDouble(SimObj, 'chi_min_deg', 0.5);
+      Result.Simulation.GridNx := ReadJsonInt(SimObj, 'grid_nx', 40);
+      Result.Simulation.GridNy := ReadJsonInt(SimObj, 'grid_ny', 40);
+      Result.Simulation.NumParticles := ReadJsonInt64(SimObj, 'num_particles', 100000);
+      Result.Simulation.DepositionTimeSec := ReadJsonDouble(SimObj, 'deposition_time_sec', 60.0);
+      Result.Simulation.RecordBladePackets := ReadJsonBool(SimObj, 'record_blade_packets', False);
+      Result.Simulation.UseTimeSlicedBlade := ReadJsonBool(SimObj, 'use_time_sliced_blade', False);
+      Result.Simulation.SplitMolecularImpacts := ReadJsonBool(SimObj, 'split_molecular_impacts', True);
+      Result.Simulation.Seed := ReadJsonUInt64(SimObj, 'seed', 42);
+      Result.Simulation.NumThreads := ReadJsonInt(SimObj, 'num_threads', 0);
+    end;
+  finally
+    JsonVal.Free;
+  end;
+end;
+
+function ValidateProject(const AProject: TPvdProject; out AErrors: TArray<string>): Boolean;
+var
+  ErrList: TList<string>;
+  I: Integer;
+begin
+  ErrList := TList<string>.Create;
+  try
+    if Length(AProject.Sources) = 0 then
+      ErrList.Add('At least one deposition source is required');
+
+    for I := 0 to High(AProject.Sources) do
+    begin
+      if (AProject.Sources[I].Kind = pskEvaporator) or
+         (AProject.Sources[I].Pose.Kind = pskEvaporator) then
+        ErrList.Add(Format('source_kind_not_implemented: source %d (%s) uses evaporator',
+          [I, AProject.Sources[I].Name]));
+      if AProject.Sources[I].Pose.TargetRadiusMm <= 0.0 then
+        ErrList.Add(Format('Source %d target_radius_mm must be positive', [I]));
+      if Trim(AProject.Sources[I].MaterialSymbol) = '' then
+        ErrList.Add(Format('Source %d material_symbol must not be empty', [I]));
+    end;
+
+    if AProject.Chamber.BladeEnabled and (AProject.Substrate.Motion = smRotate) then
+      ErrList.Add('LVF hardware interlock: linear blade cannot be enabled when substrate motion is rotate');
+
+    if AProject.Chamber.ChamberRadiusMm <= 0.0 then
+      ErrList.Add('chamber_radius_mm must be positive');
+    if AProject.Chamber.ChamberHeightMm <= 0.0 then
+      ErrList.Add('chamber_height_mm must be positive');
+    if AProject.Chamber.WallAreaMm2 <= 0.0 then
+      ErrList.Add('A_wall_mm2 must be positive');
+    if (AProject.Substrate.HolderAreaMm2 <= 0.0) or (AProject.Chamber.HolderAreaMm2 <= 0.0) then
+      ErrList.Add('A_holder_mm2 must be positive');
+    if (AProject.Substrate.WidthXMm <= 0.0) or (AProject.Substrate.WidthYMm <= 0.0) then
+      ErrList.Add('Substrate dimensions must be positive');
+    if AProject.Simulation.GridNx <= 0 then
+      ErrList.Add('grid_nx must be positive');
+    if AProject.Simulation.GridNy <= 0 then
+      ErrList.Add('grid_ny must be positive');
+    if AProject.Simulation.NumParticles <= 0 then
+      ErrList.Add('num_particles must be positive');
+    if (AProject.Substrate.BiasDuty < 0.0) or (AProject.Substrate.BiasDuty > 1.0) then
+      ErrList.Add('bias_duty must be within [0, 1]');
+    if AProject.Gas.GasTempK <= 0.0 then
+      ErrList.Add('gas_temp_K must be positive');
+
+    AErrors := ErrList.ToArray;
+    Result := Length(AErrors) = 0;
+  finally
+    ErrList.Free;
+  end;
+end;
+
+end.

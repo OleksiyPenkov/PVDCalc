@@ -21,12 +21,15 @@ uses
   PVDCalc.Geometry in '..\src\core\PVDCalc.Geometry.pas',
   PVDCalc.TransportMC in '..\src\core\PVDCalc.TransportMC.pas',
   PVDCalc.SheathBipolar in '..\src\core\PVDCalc.SheathBipolar.pas',
+  PVDCalc.ProjectIO in '..\src\core\PVDCalc.ProjectIO.pas',
+  PVDCalc.LammpsExport in '..\src\core\PVDCalc.LammpsExport.pas',
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
   Test.BergReactive in 'Test.BergReactive.pas',
   Test.TargetBCA in 'Test.TargetBCA.pas',
   Test.ScatteringZBL in 'Test.ScatteringZBL.pas',
   Test.TransportGeometry in 'Test.TransportGeometry.pas',
-  Test.SheathBipolar in 'Test.SheathBipolar.pas';
+  Test.SheathBipolar in 'Test.SheathBipolar.pas',
+  Test.ProjectLammpsIO in 'Test.ProjectLammpsIO.pas';
 
 var
   Runner: ITestRunner;
