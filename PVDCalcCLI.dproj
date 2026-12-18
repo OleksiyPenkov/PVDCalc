@@ -93,8 +93,11 @@
         <DCCReference Include="src\core\PVDCalc.ScatteringZBL.pas"/>
         <DCCReference Include="src\core\PVDCalc.Geometry.pas"/>
         <DCCReference Include="src\core\PVDCalc.TransportMC.pas"/>
+        <DCCReference Include="src\core\PVDCalc.GpuTransport.pas"/>
         <DCCReference Include="src\core\PVDCalc.SheathBipolar.pas"/>
         <DCCReference Include="src\core\PVDCalc.ProjectIO.pas"/>
+        <DCCReference Include="src\core\PVDCalc.AdsTelemetry.pas"/>
+        <DCCReference Include="src\core\PVDCalc.LFPSO.pas"/>
         <DCCReference Include="src\core\PVDCalc.LammpsExport.pas"/>
         <DCCReference Include="src\cli\PVDCalc.CliRunner.pas"/>
         <BuildConfiguration Include="Base">

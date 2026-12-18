@@ -112,6 +112,7 @@
         <DCCReference Include="Test.AdsTelemetry.pas"/>
         <DCCReference Include="Test.GpuTransport.pas"/>
         <DCCReference Include="Test.LfpsoBenchmarkV7.pas"/>
+        <DCCReference Include="Test.CliPlan2.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

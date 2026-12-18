@@ -10,15 +10,18 @@ function RunCli(const AArgs: TArray<string>; AOutStream, AErrStream: TStream): I
 implementation
 
 uses
-  System.IOUtils, System.Math, System.JSON, System.Diagnostics,
+  System.IOUtils, System.Math, System.JSON, System.Diagnostics, System.StrUtils,
   PVDCalc.Types,
   PVDCalc.Materials,
   PVDCalc.BergReactive,
   PVDCalc.TargetBCA,
   PVDCalc.Geometry,
   PVDCalc.TransportMC,
+  PVDCalc.GpuTransport,
   PVDCalc.SheathBipolar,
   PVDCalc.ProjectIO,
+  PVDCalc.AdsTelemetry,
+  PVDCalc.LFPSO,
   PVDCalc.LammpsExport;
 
 type
@@ -31,6 +34,9 @@ type
     EffectiveParticles: Int64;
     EffectiveSeed: UInt64;
     TotalElapsedMs: Double;
+    DeviceUsed: string;
+    GpuShaderMode: string;
+    GpuError: string;
   end;
 
 procedure WriteStreamText(AStream: TStream; const AText: string);
@@ -127,7 +133,9 @@ begin
   WriteStreamLine(AOutStream, 'Usage:');
   WriteStreamLine(AOutStream, '  PVDCalcCLI validate <project.pvdx>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI reactive <project.pvdx> --gas <O2|N2> --max-sccm <val> [--steps <N>] --out <csv>');
-  WriteStreamLine(AOutStream, '  PVDCalcCLI calc <project.pvdx> [--particles <N>] --out <dir>');
+  WriteStreamLine(AOutStream, '  PVDCalcCLI calc <project.pvdx> [--particles <N>] [--gpu] --out <dir>');
+  WriteStreamLine(AOutStream, '  PVDCalcCLI fit <project.pvdx> [--pop <N>] [--iters <N>] [--particles <N>] [--seed <S>] [--gpu] --out <dir>');
+  WriteStreamLine(AOutStream, '  PVDCalcCLI optimize <project.pvdx> --mode <blade_ramp|process_setpoints> [options] --out <dir>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI export-lammps <project.pvdx> [--probe <idx>] [--impacts <N>] [--particles <N>] [--seed <S>] --out <dir>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI --help');
 end;
@@ -149,6 +157,7 @@ begin
   Result.AlphaWallO2 := AProject.Reactive.AlphaWallO2;
   Result.AlphaTargetN2 := AProject.Reactive.AlphaTargetN2;
   Result.AlphaWallN2 := AProject.Reactive.AlphaWallN2;
+  Result.YieldVoltageExp := AProject.Reactive.YieldVoltageExp;
 end;
 
 function ResolveProjectRelativePath(const AProjectPath, ARelOrAbsPath: string): string;
@@ -234,7 +243,7 @@ end;
 
 function ExecuteFullPipeline(const AProjectPath: string;
   AParticlesOverride: Int64; AHasSeedOverride: Boolean; ASeedOverride: UInt64;
-  out AOut: TPipelineOutput; AErrStream: TStream): Integer;
+  AForceGpu: Boolean; out AOut: TPipelineOutput; AErrStream: TStream): Integer;
 var
   Stopwatch: TStopwatch;
   Proj: TPvdProject;
@@ -250,6 +259,7 @@ var
   TotalPowerW, MeanMetalFlux, ProbeMetalFlux: Double;
   BFieldPath: string;
   SheathSeed: UInt64;
+  UseGpu: Boolean;
 begin
   AOut := Default(TPipelineOutput);
   Stopwatch := TStopwatch.StartNew;
@@ -384,7 +394,12 @@ begin
   AOut.BergStates := BergStates;
   AOut.EffectiveParticles := TransportCfg.NumParticles;
   AOut.EffectiveSeed := TransportCfg.Seed;
-  AOut.Transport := RunTransportMC(TransportCfg);
+  UseGpu := Proj.Simulation.UseGPU or AForceGpu;
+  AOut.Transport := RunTransportAuto(TransportCfg, UseGpu, AOut.DeviceUsed, AOut.GpuError);
+  if StartsText('GPU:', AOut.DeviceUsed) then
+    AOut.GpuShaderMode := TGpuTransportEvaluator.ShaderMode
+  else
+    AOut.GpuShaderMode := '';
 
   TotalPowerW := 0.0;
   for I := 0 to NumSources - 1 do
@@ -394,6 +409,10 @@ begin
     else
       TotalPowerW := TotalPowerW + Proj.Sources[I].IonCurrentA * BergStates[I].DischargeVoltageV;
   end;
+
+  if Proj.Substrate.IncludeIonBiasResputtering and (NumSources > 0) then
+    ApplySheathIonResputteringToMap(Proj, Mats[0], TotalPowerW,
+      PressureArPa, PressureO2Pa, PressureN2Pa, AOut.Transport);
 
   SheathIn := Default(TSheathInput);
   SheathIn.BiasMode := Proj.Substrate.BiasMode;
@@ -669,6 +688,7 @@ function CmdCalc(const AArgs: TArray<string>;
 var
   ProjPath, OutDir: string;
   ParticlesOverride: Int64;
+  ForceGpu: Boolean;
   I, S, NumCells: Integer;
   Pipe: TPipelineOutput;
   ThickPath, RampPath, SummaryPath: string;
@@ -689,6 +709,7 @@ begin
   ProjPath := AArgs[1];
   OutDir := '';
   ParticlesOverride := 0;
+  ForceGpu := False;
 
   I := 2;
   while I < Length(AArgs) do
@@ -701,6 +722,11 @@ begin
         Exit(1);
       end;
       Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--gpu') then
+    begin
+      ForceGpu := True;
+      Inc(I);
     end
     else if SameText(AArgs[I], '--out') and (I + 1 < Length(AArgs)) then
     begin
@@ -720,7 +746,7 @@ begin
     Exit(1);
   end;
 
-  Result := ExecuteFullPipeline(ProjPath, ParticlesOverride, False, 0, Pipe, AErrStream);
+  Result := ExecuteFullPipeline(ProjPath, ParticlesOverride, False, 0, ForceGpu, Pipe, AErrStream);
   if Result <> 0 then
     Exit;
 
@@ -774,6 +800,9 @@ begin
   Root := TJSONObject.Create;
   try
     Root.AddPair('project_name', Pipe.Project.Name);
+    Root.AddPair('device_used', Pipe.DeviceUsed);
+    Root.AddPair('gpu_shader_mode', Pipe.GpuShaderMode);
+    Root.AddPair('gpu_error', Pipe.GpuError);
     Root.AddPair('elapsed_ms', TJSONNumber.Create(SafeFinite(Pipe.TotalElapsedMs)));
     Root.AddPair('transport_elapsed_ms', TJSONNumber.Create(SafeFinite(Pipe.Transport.ElapsedMs)));
     Root.AddPair('grid_nx', TJSONNumber.Create(Pipe.Transport.GridNx));
@@ -936,7 +965,7 @@ begin
   end;
 
   Result := ExecuteFullPipeline(ProjPath, ParticlesOverride,
-    HasSeedOverride, SeedOverride, Pipe, AErrStream);
+    HasSeedOverride, SeedOverride, False, Pipe, AErrStream);
   if Result <> 0 then
     Exit;
 
@@ -970,6 +999,821 @@ begin
   Result := 0;
 end;
 
+function CalDatasetKindToStr(AKind: TCalDatasetKind): string;
+begin
+  case AKind of
+    cdkProfilmProfile: Result := 'profilm_profile';
+    cdkXrcxRatePoint: Result := 'xrcx_rate_point';
+    cdkReactiveHysteresis: Result := 'reactive_hysteresis';
+    cdkTelemetryRun: Result := 'telemetry_run';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function SetpointControlIdToStr(AControl: TSetpointControlId): string;
+begin
+  case AControl of
+    scPressureArMTorr: Result := 'pressure_Ar_mTorr';
+    scLiftZMm: Result := 'lift_z_mm';
+    scDischargePowerW: Result := 'discharge_power_W';
+    scIonCurrentA: Result := 'ion_current_A';
+    scBiasV: Result := 'bias_V';
+    scFlowO2Sccm: Result := 'flow_O2_sccm';
+    scFlowN2Sccm: Result := 'flow_N2_sccm';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function GetSetpointControlValue(const AProj: TPvdProject;
+  const ABound: TSetpointControlBound): Double;
+var
+  SrcIdx: Integer;
+begin
+  SrcIdx := ABound.SourceIndex;
+  if (Length(AProj.Sources) > 0) and ((SrcIdx < 0) or (SrcIdx > High(AProj.Sources))) then
+    SrcIdx := 0;
+
+  case ABound.Control of
+    scPressureArMTorr: Result := AProj.Gas.PressureArMTorr;
+    scLiftZMm:
+      if Length(AProj.Sources) > 0 then Result := AProj.Sources[SrcIdx].Pose.LiftZMm else Result := 0.0;
+    scDischargePowerW:
+      if Length(AProj.Sources) > 0 then Result := AProj.Sources[SrcIdx].DischargePowerW else Result := 0.0;
+    scIonCurrentA:
+      if Length(AProj.Sources) > 0 then Result := AProj.Sources[SrcIdx].IonCurrentA else Result := 0.0;
+    scBiasV: Result := AProj.Substrate.BiasV;
+    scFlowO2Sccm: Result := AProj.Gas.FlowO2Sccm;
+    scFlowN2Sccm: Result := AProj.Gas.FlowN2Sccm;
+  else
+    Result := 0.0;
+  end;
+end;
+
+function CmdFit(const AArgs: TArray<string>;
+  AOutStream, AErrStream: TStream): Integer;
+var
+  ProjPath, OutDir, ProjectDir: string;
+  CalProjPath, ReportPath, ResidualsPath, GpuShaderMode: string;
+  PopOverride, ItersOverride: Integer;
+  ParticlesOverride: Int64;
+  SeedOverride: UInt64;
+  HasPop, HasIters, HasParticles, HasSeed, ForceGpu: Boolean;
+  I: Integer;
+  Proj: TPvdProject;
+  Errors: TArray<string>;
+  FitRes: TFitChamberResult;
+  SB: TStringBuilder;
+  InvFS: TFormatSettings;
+  Root, ParamObj, ResObj: TJSONObject;
+  ParamsArr, ResArr: TJSONArray;
+begin
+  if Length(AArgs) < 2 then
+  begin
+    WriteStreamLine(AErrStream, 'Missing arguments for fit');
+    WriteUsage(AOutStream);
+    Exit(1);
+  end;
+
+  ProjPath := AArgs[1];
+  OutDir := '';
+  PopOverride := 0;
+  ItersOverride := 0;
+  ParticlesOverride := 0;
+  SeedOverride := 0;
+  HasPop := False;
+  HasIters := False;
+  HasParticles := False;
+  HasSeed := False;
+  ForceGpu := False;
+
+  I := 2;
+  while I < Length(AArgs) do
+  begin
+    if SameText(AArgs[I], '--pop') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToInt(AArgs[I + 1], PopOverride)) or (PopOverride <= 0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --pop value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasPop := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--iters') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToInt(AArgs[I + 1], ItersOverride)) or (ItersOverride <= 0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --iters value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasIters := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--particles') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToInt64(AArgs[I + 1], ParticlesOverride)) or (ParticlesOverride <= 0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --particles value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasParticles := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--seed') and (I + 1 < Length(AArgs)) then
+    begin
+      if not TryStrToUInt64(AArgs[I + 1], SeedOverride) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --seed value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasSeed := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--gpu') then
+    begin
+      ForceGpu := True;
+      Inc(I);
+    end
+    else if SameText(AArgs[I], '--out') and (I + 1 < Length(AArgs)) then
+    begin
+      OutDir := AArgs[I + 1];
+      Inc(I, 2);
+    end
+    else
+    begin
+      WriteStreamLine(AErrStream, 'Unknown or incomplete option for fit: ' + AArgs[I]);
+      Exit(1);
+    end;
+  end;
+
+  if Trim(OutDir) = '' then
+  begin
+    WriteStreamLine(AErrStream, 'Option --out <dir> is required');
+    Exit(1);
+  end;
+
+  Proj := LoadProjectFromFile(ProjPath);
+  if HasPop then
+    Proj.Lfpso.Population := PopOverride;
+  if HasIters then
+    Proj.Lfpso.MaxIterations := ItersOverride;
+  if HasParticles then
+    Proj.Lfpso.FitParticles := ParticlesOverride;
+  if HasSeed then
+    Proj.Simulation.Seed := SeedOverride;
+  if ForceGpu then
+    Proj.Simulation.UseGPU := True;
+
+  if not ValidateProject(Proj, Errors) then
+  begin
+    for I := 0 to High(Errors) do
+      WriteStreamLine(AErrStream, 'Validation error: ' + Errors[I]);
+    Exit(2);
+  end;
+
+  ProjectDir := TPath.GetDirectoryName(TPath.GetFullPath(ProjPath));
+  try
+    FitRes := FitChamberParameters(Proj, ProjectDir);
+  except
+    on E: EInvertedFitRange do
+    begin
+      WriteStreamLine(AErrStream, 'Validation error: ' + E.Message);
+      Exit(2);
+    end;
+  end;
+
+  if not TDirectory.Exists(OutDir) then
+    TDirectory.CreateDirectory(OutDir);
+
+  CalProjPath := TPath.Combine(OutDir, 'calibrated_project.pvdx');
+  ReportPath := TPath.Combine(OutDir, 'fit_report.json');
+  ResidualsPath := TPath.Combine(OutDir, 'residuals.csv');
+
+  SaveProjectToFile(FitRes.CalibratedProject, CalProjPath);
+
+  InvFS := TFormatSettings.Invariant;
+  SB := TStringBuilder.Create((Length(FitRes.DatasetResiduals) + 2) * 96);
+  try
+    SB.AppendLine('dataset_name,kind,num_points,weighted_chi2,rmse,rel_rmse_pct');
+    for I := 0 to High(FitRes.DatasetResiduals) do
+    begin
+      SB.AppendLine(Format('%s,%s,%d,%.8g,%.8g,%.8g',
+        [FitRes.DatasetResiduals[I].DatasetName,
+         CalDatasetKindToStr(FitRes.DatasetResiduals[I].Kind),
+         FitRes.DatasetResiduals[I].NumPoints,
+         SafeFinite(FitRes.DatasetResiduals[I].WeightedChi2),
+         SafeFinite(FitRes.DatasetResiduals[I].Rmse),
+         SafeFinite(FitRes.DatasetResiduals[I].RelRmsePct)], InvFS));
+    end;
+    WriteUtf8NoBom(ResidualsPath, SB.ToString);
+  finally
+    SB.Free;
+  end;
+
+  if StartsText('GPU:', FitRes.DeviceUsed) then
+    GpuShaderMode := TGpuTransportEvaluator.ShaderMode
+  else
+    GpuShaderMode := '';
+
+  Root := TJSONObject.Create;
+  try
+    Root.AddPair('status', 'ok');
+    Root.AddPair('project_name', Proj.Name);
+    Root.AddPair('best_chi2', TJSONNumber.Create(SafeFinite(FitRes.BestChi2)));
+    Root.AddPair('iterations_run', TJSONNumber.Create(FitRes.IterationsRun));
+    Root.AddPair('evaluations_run', TJSONNumber.Create(FitRes.EvaluationsRun));
+    Root.AddPair('device_used', FitRes.DeviceUsed);
+    Root.AddPair('gpu_shader_mode', GpuShaderMode);
+    Root.AddPair('gpu_error', FitRes.GpuError);
+    Root.AddPair('elapsed_ms', TJSONNumber.Create(SafeFinite(FitRes.ElapsedMs)));
+
+    ParamsArr := TJSONArray.Create;
+    for I := 0 to High(FitRes.FittedParams) do
+    begin
+      ParamObj := TJSONObject.Create;
+      ParamObj.AddPair('param', FitParamIdToStr(FitRes.FittedParams[I].Param));
+      ParamObj.AddPair('source_index', TJSONNumber.Create(FitRes.FittedParams[I].SourceIndex));
+      ParamObj.AddPair('value', TJSONNumber.Create(SafeFinite(FitRes.FittedParams[I].Value)));
+      ParamObj.AddPair('min', TJSONNumber.Create(SafeFinite(FitRes.FittedParams[I].MinVal)));
+      ParamObj.AddPair('max', TJSONNumber.Create(SafeFinite(FitRes.FittedParams[I].MaxVal)));
+      ParamsArr.AddElement(ParamObj);
+    end;
+    Root.AddPair('fitted_params', ParamsArr);
+
+    ResArr := TJSONArray.Create;
+    for I := 0 to High(FitRes.DatasetResiduals) do
+    begin
+      ResObj := TJSONObject.Create;
+      ResObj.AddPair('dataset_name', FitRes.DatasetResiduals[I].DatasetName);
+      ResObj.AddPair('kind', CalDatasetKindToStr(FitRes.DatasetResiduals[I].Kind));
+      ResObj.AddPair('num_points', TJSONNumber.Create(FitRes.DatasetResiduals[I].NumPoints));
+      ResObj.AddPair('weighted_chi2', TJSONNumber.Create(SafeFinite(FitRes.DatasetResiduals[I].WeightedChi2)));
+      ResObj.AddPair('rmse', TJSONNumber.Create(SafeFinite(FitRes.DatasetResiduals[I].Rmse)));
+      ResObj.AddPair('rel_rmse_pct', TJSONNumber.Create(SafeFinite(FitRes.DatasetResiduals[I].RelRmsePct)));
+      ResArr.AddElement(ResObj);
+    end;
+    Root.AddPair('dataset_residuals', ResArr);
+
+    Root.AddPair('calibrated_project', CalProjPath);
+    Root.AddPair('fit_report', ReportPath);
+    Root.AddPair('residuals_csv', ResidualsPath);
+
+    WriteUtf8NoBom(ReportPath, Root.Format(2) + sLineBreak);
+    WriteStreamLine(AOutStream, Root.Format(2));
+  finally
+    Root.Free;
+  end;
+
+  Result := 0;
+end;
+
+function BuildDefaultSetpointControls(const AProj: TPvdProject;
+  const ATargets: TProcessSetpointTargets): TArray<TSetpointControlBound>;
+var
+  List: TArray<TSetpointControlBound>;
+  Count: Integer;
+  CurP, CurZ, CurI, CurW, CurB: Double;
+
+  procedure AddBound(ACtrl: TSetpointControlId; ASrcIdx: Integer;
+    AMin, AMax, AInit: Double);
+  begin
+    SetLength(List, Count + 1);
+    List[Count].Control := ACtrl;
+    List[Count].SourceIndex := ASrcIdx;
+    List[Count].MinVal := AMin;
+    List[Count].MaxVal := AMax;
+    List[Count].InitVal := EnsureRange(AInit, AMin, AMax);
+    Inc(Count);
+  end;
+
+begin
+  Count := 0;
+  CurP := Max(0.5, AProj.Gas.PressureArMTorr);
+  AddBound(scPressureArMTorr, 0, Max(0.3, 0.25 * CurP), Max(10.0, 3.0 * CurP), CurP);
+
+  if Length(AProj.Sources) > 0 then
+  begin
+    CurZ := Max(30.0, AProj.Sources[0].Pose.LiftZMm);
+    AddBound(scLiftZMm, 0, Max(30.0, 0.5 * CurZ), Min(250.0, 1.8 * CurZ), CurZ);
+
+    CurI := Max(0.1, AProj.Sources[0].IonCurrentA);
+    AddBound(scIonCurrentA, 0, Max(0.1, 0.3 * CurI), Max(3.0, 2.5 * CurI), CurI);
+
+    if (ATargets.HasTargetIonToNeutral or ATargets.HasTargetDepEnergy or
+        AProj.Substrate.IncludeIonBiasResputtering) and
+       (AProj.Sources[0].DischargePowerW > 0.0) then
+    begin
+      CurW := AProj.Sources[0].DischargePowerW;
+      AddBound(scDischargePowerW, 0, Max(50.0, 0.4 * CurW), Max(1000.0, 2.5 * CurW), CurW);
+    end;
+  end;
+
+  if AProj.Substrate.BiasMode in [bmDC, bmPulsedDC, bmRF] then
+  begin
+    CurB := AProj.Substrate.BiasV;
+    AddBound(scBiasV, 0, Min(-200.0, CurB - 80.0), Max(50.0, CurB + 80.0), CurB);
+  end;
+
+  Result := List;
+end;
+
+function CmdOptimize(const AArgs: TArray<string>;
+  AOutStream, AErrStream: TStream): Integer;
+var
+  ProjPath, OutDir, ModeStr, TargetCsvPath, ResolvedCsvPath: string;
+  OptProjPath, ReportPath, TrajPath, AchievedPath: string;
+  DeviceUsed, Adapter, GpuErr, GpuShaderMode: string;
+  MinThickA, MaxThickA, XMinMm, XMaxMm, MaxSpeed, MaxAccel: Double;
+  TargetRate, MaxNonUnif, TargetEdep, TargetJiJn: Double;
+  Segments, PopOverride, ItersOverride: Integer;
+  ParticlesOverride: Int64;
+  HasMinThick, HasMaxThick, HasXMin, HasXMax: Boolean;
+  HasTargetRate, HasMaxNonUnif, HasTargetEdep, HasTargetJiJn: Boolean;
+  HasPop, HasIters, HasParticles, ForceGpu: Boolean;
+  I, NumTargets: Integer;
+  Proj: TPvdProject;
+  Errors: TArray<string>;
+  InvFS: TFormatSettings;
+  WidthX, MinX, MaxX, Margin: Double;
+  Prof: TProfilmProfile;
+  BladeIn: TBladeRampOptimizeInput;
+  BladeRes: TBladeRampOptimizeResult;
+  Controls: TArray<TSetpointControlBound>;
+  Targets: TProcessSetpointTargets;
+  SetRes: TProcessSetpointsOptimizeResult;
+  SB: TStringBuilder;
+  Root, CtrlObj: TJSONObject;
+  CtrlArr: TJSONArray;
+begin
+  if Length(AArgs) < 2 then
+  begin
+    WriteStreamLine(AErrStream, 'Missing arguments for optimize');
+    WriteUsage(AOutStream);
+    Exit(1);
+  end;
+
+  InvFS := TFormatSettings.Invariant;
+  ProjPath := AArgs[1];
+  OutDir := '';
+  ModeStr := '';
+  TargetCsvPath := '';
+  MinThickA := 1000.0;
+  MaxThickA := 2500.0;
+  XMinMm := 0.0;
+  XMaxMm := 0.0;
+  Segments := 24;
+  MaxSpeed := 2.0;
+  MaxAccel := 5.0;
+  TargetRate := 0.0;
+  MaxNonUnif := 0.0;
+  TargetEdep := 0.0;
+  TargetJiJn := 0.0;
+  PopOverride := 0;
+  ItersOverride := 0;
+  ParticlesOverride := 0;
+  HasMinThick := False;
+  HasMaxThick := False;
+  HasXMin := False;
+  HasXMax := False;
+  HasTargetRate := False;
+  HasMaxNonUnif := False;
+  HasTargetEdep := False;
+  HasTargetJiJn := False;
+  HasPop := False;
+  HasIters := False;
+  HasParticles := False;
+  ForceGpu := False;
+
+  I := 2;
+  while I < Length(AArgs) do
+  begin
+    if SameText(AArgs[I], '--mode') and (I + 1 < Length(AArgs)) then
+    begin
+      ModeStr := LowerCase(Trim(AArgs[I + 1]));
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--target-csv') and (I + 1 < Length(AArgs)) then
+    begin
+      TargetCsvPath := AArgs[I + 1];
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--min-thick-A') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], MinThickA, InvFS)) or IsNan(MinThickA) or IsInfinite(MinThickA) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --min-thick-A value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasMinThick := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--max-thick-A') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], MaxThickA, InvFS)) or IsNan(MaxThickA) or IsInfinite(MaxThickA) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --max-thick-A value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasMaxThick := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--x-min-mm') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], XMinMm, InvFS)) or IsNan(XMinMm) or IsInfinite(XMinMm) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --x-min-mm value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasXMin := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--x-max-mm') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], XMaxMm, InvFS)) or IsNan(XMaxMm) or IsInfinite(XMaxMm) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --x-max-mm value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasXMax := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--segments') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToInt(AArgs[I + 1], Segments)) or (Segments < 1) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --segments value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--max-speed-mms') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], MaxSpeed, InvFS)) or IsNan(MaxSpeed) or
+         IsInfinite(MaxSpeed) or (MaxSpeed <= 0.0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --max-speed-mms value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--max-accel-mms2') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], MaxAccel, InvFS)) or IsNan(MaxAccel) or
+         IsInfinite(MaxAccel) or (MaxAccel < 0.0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --max-accel-mms2 value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--target-rate-As') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], TargetRate, InvFS)) or IsNan(TargetRate) or IsInfinite(TargetRate) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --target-rate-As value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasTargetRate := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--max-nonunif-pct') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], MaxNonUnif, InvFS)) or IsNan(MaxNonUnif) or
+         IsInfinite(MaxNonUnif) or (MaxNonUnif < 0.0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --max-nonunif-pct value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasMaxNonUnif := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--target-edep-eV') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], TargetEdep, InvFS)) or IsNan(TargetEdep) or IsInfinite(TargetEdep) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --target-edep-eV value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasTargetEdep := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--target-ji-jn') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToFloat(AArgs[I + 1], TargetJiJn, InvFS)) or IsNan(TargetJiJn) or IsInfinite(TargetJiJn) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --target-ji-jn value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasTargetJiJn := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--pop') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToInt(AArgs[I + 1], PopOverride)) or (PopOverride <= 0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --pop value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasPop := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--iters') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToInt(AArgs[I + 1], ItersOverride)) or (ItersOverride <= 0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --iters value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasIters := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--particles') and (I + 1 < Length(AArgs)) then
+    begin
+      if (not TryStrToInt64(AArgs[I + 1], ParticlesOverride)) or (ParticlesOverride <= 0) then
+      begin
+        WriteStreamLine(AErrStream, 'Invalid --particles value: ' + AArgs[I + 1]);
+        Exit(1);
+      end;
+      HasParticles := True;
+      Inc(I, 2);
+    end
+    else if SameText(AArgs[I], '--gpu') then
+    begin
+      ForceGpu := True;
+      Inc(I);
+    end
+    else if SameText(AArgs[I], '--out') and (I + 1 < Length(AArgs)) then
+    begin
+      OutDir := AArgs[I + 1];
+      Inc(I, 2);
+    end
+    else
+    begin
+      WriteStreamLine(AErrStream, 'Unknown or incomplete option for optimize: ' + AArgs[I]);
+      Exit(1);
+    end;
+  end;
+
+  if (ModeStr <> 'blade_ramp') and (ModeStr <> 'process_setpoints') then
+  begin
+    WriteStreamLine(AErrStream, 'Option --mode must be blade_ramp or process_setpoints');
+    Exit(1);
+  end;
+  if Trim(OutDir) = '' then
+  begin
+    WriteStreamLine(AErrStream, 'Option --out <dir> is required');
+    Exit(1);
+  end;
+
+  Proj := LoadProjectFromFile(ProjPath);
+  if HasPop then
+    Proj.Lfpso.Population := PopOverride;
+  if HasIters then
+    Proj.Lfpso.MaxIterations := ItersOverride;
+  if HasParticles then
+  begin
+    Proj.Simulation.NumParticles := ParticlesOverride;
+    Proj.Lfpso.FitParticles := ParticlesOverride;
+  end;
+  if ForceGpu then
+    Proj.Simulation.UseGPU := True;
+
+  if not ValidateProject(Proj, Errors) then
+  begin
+    for I := 0 to High(Errors) do
+      WriteStreamLine(AErrStream, 'Validation error: ' + Errors[I]);
+    Exit(2);
+  end;
+
+  if not TDirectory.Exists(OutDir) then
+    TDirectory.CreateDirectory(OutDir);
+  OptProjPath := TPath.Combine(OutDir, 'optimized_project.pvdx');
+  ReportPath := TPath.Combine(OutDir, 'optimize_report.json');
+
+  if ModeStr = 'blade_ramp' then
+  begin
+    BladeIn := Default(TBladeRampOptimizeInput);
+    BladeIn.NumSegments := Segments;
+    BladeIn.MaxSpeedMmPerS := MaxSpeed;
+    BladeIn.MinSpeedMmPerS := 0.0;
+    BladeIn.MaxAccelMmPerS2 := MaxAccel;
+    BladeIn.StepPitchMm := 0.0025;
+    BladeIn.SmoothnessLambda := 0.05;
+
+    WidthX := Proj.Substrate.WidthXMm;
+    if WidthX <= 0.0 then
+      WidthX := Proj.Chamber.SubstrateWidthXMm;
+
+    if Trim(TargetCsvPath) <> '' then
+    begin
+      if TFile.Exists(TargetCsvPath) then
+        ResolvedCsvPath := TargetCsvPath
+      else
+        ResolvedCsvPath := ResolveProjectRelativePath(ProjPath, TargetCsvPath);
+      Prof := LoadProfilmAsciiProfile(ResolvedCsvPath);
+      NumTargets := Length(Prof.Points);
+      if NumTargets < 2 then
+      begin
+        WriteStreamLine(AErrStream, 'Target CSV must contain at least 2 points');
+        Exit(1);
+      end;
+      SetLength(BladeIn.TargetXMm, NumTargets);
+      SetLength(BladeIn.TargetThicknessAngstrom, NumTargets);
+      MinX := Prof.Points[0].XMm;
+      MaxX := Prof.Points[0].XMm;
+      for I := 0 to NumTargets - 1 do
+      begin
+        BladeIn.TargetXMm[I] := Prof.Points[I].XMm;
+        BladeIn.TargetThicknessAngstrom[I] := Prof.Points[I].ThicknessAngstrom;
+        if Prof.Points[I].XMm < MinX then MinX := Prof.Points[I].XMm;
+        if Prof.Points[I].XMm > MaxX then MaxX := Prof.Points[I].XMm;
+      end;
+    end
+    else
+    begin
+      if not HasMinThick then MinThickA := 1000.0;
+      if not HasMaxThick then MaxThickA := 2500.0;
+      if not HasXMin then XMinMm := -0.3 * WidthX;
+      if not HasXMax then XMaxMm := 0.3 * WidthX;
+      if XMaxMm <= XMinMm then
+      begin
+        WriteStreamLine(AErrStream, '--x-max-mm must exceed --x-min-mm');
+        Exit(1);
+      end;
+      NumTargets := Max(25, Segments + 1);
+      SetLength(BladeIn.TargetXMm, NumTargets);
+      SetLength(BladeIn.TargetThicknessAngstrom, NumTargets);
+      for I := 0 to NumTargets - 1 do
+      begin
+        BladeIn.TargetXMm[I] := XMinMm + (XMaxMm - XMinMm) * (I / (NumTargets - 1));
+        BladeIn.TargetThicknessAngstrom[I] := MinThickA + (MaxThickA - MinThickA) * (I / (NumTargets - 1));
+      end;
+      MinX := XMinMm;
+      MaxX := XMaxMm;
+    end;
+
+    Margin := Max(1.5, 0.1 * (MaxX - MinX));
+    BladeIn.BladeStartXMm := MinX - Margin;
+    BladeIn.BladeEndXMm := MaxX + Margin;
+
+    try
+      BladeRes := OptimizeBladeRampNNLS(Proj, BladeIn);
+    except
+      on E: EInvertedFitRange do
+      begin
+        WriteStreamLine(AErrStream, 'Validation error: ' + E.Message);
+        Exit(2);
+      end;
+    end;
+
+    SaveProjectToFile(BladeRes.UpdatedProject, OptProjPath);
+    TrajPath := TPath.Combine(OutDir, 'blade_trajectory.csv');
+    AchievedPath := TPath.Combine(OutDir, 'achieved_ramp_A.csv');
+
+    SB := TStringBuilder.Create((Length(BladeRes.Trajectory.TimesSec) + 2) * 48);
+    try
+      SB.AppendLine('time_sec,blade_pos_x_mm');
+      for I := 0 to High(BladeRes.Trajectory.TimesSec) do
+        SB.AppendLine(Format('%.8g,%.8g',
+          [SafeFinite(BladeRes.Trajectory.TimesSec[I]),
+           SafeFinite(BladeRes.Trajectory.BladePosXMm[I])], InvFS));
+      WriteUtf8NoBom(TrajPath, SB.ToString);
+    finally
+      SB.Free;
+    end;
+
+    SB := TStringBuilder.Create((Length(BladeIn.TargetXMm) + 2) * 64);
+    try
+      SB.AppendLine('x_mm,target_thickness_A,achieved_thickness_A,error_A');
+      for I := 0 to High(BladeIn.TargetXMm) do
+        SB.AppendLine(Format('%.8g,%.8g,%.8g,%.8g',
+          [SafeFinite(BladeIn.TargetXMm[I]),
+           SafeFinite(BladeIn.TargetThicknessAngstrom[I]),
+           SafeFinite(BladeRes.PredictedAtTargetsAngstrom[I]),
+           SafeFinite(BladeRes.PredictedAtTargetsAngstrom[I] - BladeIn.TargetThicknessAngstrom[I])], InvFS));
+      WriteUtf8NoBom(AchievedPath, SB.ToString);
+    finally
+      SB.Free;
+    end;
+
+    GpuErr := '';
+    GpuShaderMode := '';
+    if Proj.Simulation.UseGPU and TGpuTransportEvaluator.Available(Adapter, GpuErr) then
+    begin
+      DeviceUsed := 'GPU: ' + Adapter;
+      GpuShaderMode := TGpuTransportEvaluator.ShaderMode;
+    end
+    else
+      DeviceUsed := 'CPU';
+
+    Root := TJSONObject.Create;
+    try
+      Root.AddPair('status', 'ok');
+      Root.AddPair('mode', 'blade_ramp');
+      Root.AddPair('project_name', Proj.Name);
+      Root.AddPair('device_used', DeviceUsed);
+      Root.AddPair('gpu_shader_mode', GpuShaderMode);
+      Root.AddPair('gpu_error', GpuErr);
+      Root.AddPair('rmse_A', TJSONNumber.Create(SafeFinite(BladeRes.RmseAngstrom)));
+      Root.AddPair('rel_rmse_pct', TJSONNumber.Create(SafeFinite(BladeRes.RelRmsePct)));
+      Root.AddPair('total_duration_sec', TJSONNumber.Create(SafeFinite(BladeRes.TotalDurationSec)));
+      Root.AddPair('max_speed_used_mms', TJSONNumber.Create(SafeFinite(BladeRes.MaxSpeedUsedMmPerS)));
+      Root.AddPair('max_accel_used_mms2', TJSONNumber.Create(SafeFinite(BladeRes.MaxAccelUsedMmPerS2)));
+      Root.AddPair('num_segments', TJSONNumber.Create(Length(BladeRes.SegmentDwellSec)));
+      Root.AddPair('elapsed_ms', TJSONNumber.Create(SafeFinite(BladeRes.ElapsedMs)));
+      Root.AddPair('optimized_project', OptProjPath);
+      Root.AddPair('blade_trajectory_csv', TrajPath);
+      Root.AddPair('achieved_ramp_csv', AchievedPath);
+      Root.AddPair('optimize_report', ReportPath);
+      WriteUtf8NoBom(ReportPath, Root.Format(2) + sLineBreak);
+      WriteStreamLine(AOutStream, Root.Format(2));
+    finally
+      Root.Free;
+    end;
+  end
+  else
+  begin
+    if (not HasTargetRate) and (not HasMaxNonUnif) and
+       (not HasTargetEdep) and (not HasTargetJiJn) then
+    begin
+      WriteStreamLine(AErrStream,
+        'process_setpoints requires at least one target (--target-rate-As, --max-nonunif-pct, --target-edep-eV, --target-ji-jn)');
+      Exit(1);
+    end;
+
+    Targets := Default(TProcessSetpointTargets);
+    Targets.HasTargetRate := HasTargetRate;
+    Targets.TargetRateAngstromPerS := TargetRate;
+    Targets.RateWeight := 1.0;
+    Targets.HasMaxNonUniformity := HasMaxNonUnif;
+    Targets.MaxNonUniformityPct := MaxNonUnif;
+    Targets.UniformityWeight := 1.0;
+    Targets.HasTargetDepEnergy := HasTargetEdep;
+    Targets.TargetDepEnergyEv := TargetEdep;
+    Targets.DepEnergyWeight := 1.0;
+    Targets.HasTargetIonToNeutral := HasTargetJiJn;
+    Targets.TargetIonToNeutralRatio := TargetJiJn;
+    Targets.IonToNeutralWeight := 1.0;
+
+    Controls := BuildDefaultSetpointControls(Proj, Targets);
+    try
+      SetRes := OptimizeProcessSetpoints(Proj, Controls, Targets);
+    except
+      on E: EInvertedFitRange do
+      begin
+        WriteStreamLine(AErrStream, 'Validation error: ' + E.Message);
+        Exit(2);
+      end;
+    end;
+
+    SaveProjectToFile(SetRes.OptimizedProject, OptProjPath);
+    if StartsText('GPU:', SetRes.DeviceUsed) then
+      GpuShaderMode := TGpuTransportEvaluator.ShaderMode
+    else
+      GpuShaderMode := '';
+
+    Root := TJSONObject.Create;
+    try
+      Root.AddPair('status', 'ok');
+      Root.AddPair('mode', 'process_setpoints');
+      Root.AddPair('project_name', Proj.Name);
+      Root.AddPair('best_cost', TJSONNumber.Create(SafeFinite(SetRes.BestCost)));
+      Root.AddPair('iterations_run', TJSONNumber.Create(SetRes.IterationsRun));
+      Root.AddPair('device_used', SetRes.DeviceUsed);
+      Root.AddPair('gpu_shader_mode', GpuShaderMode);
+      Root.AddPair('achieved_rate_As', TJSONNumber.Create(SafeFinite(SetRes.AchievedRateAngstromPerS)));
+      Root.AddPair('achieved_nonunif_pct', TJSONNumber.Create(SafeFinite(SetRes.AchievedNonUniformityPct)));
+      Root.AddPair('achieved_edep_eV', TJSONNumber.Create(SafeFinite(SetRes.AchievedDepEnergyEv)));
+      Root.AddPair('achieved_ji_jn', TJSONNumber.Create(SafeFinite(SetRes.AchievedIonToNeutralRatio)));
+      Root.AddPair('elapsed_ms', TJSONNumber.Create(SafeFinite(SetRes.ElapsedMs)));
+
+      CtrlArr := TJSONArray.Create;
+      for I := 0 to High(Controls) do
+      begin
+        CtrlObj := TJSONObject.Create;
+        CtrlObj.AddPair('control', SetpointControlIdToStr(Controls[I].Control));
+        CtrlObj.AddPair('source_index', TJSONNumber.Create(Controls[I].SourceIndex));
+        CtrlObj.AddPair('min', TJSONNumber.Create(SafeFinite(Controls[I].MinVal)));
+        CtrlObj.AddPair('max', TJSONNumber.Create(SafeFinite(Controls[I].MaxVal)));
+        CtrlObj.AddPair('value', TJSONNumber.Create(SafeFinite(GetSetpointControlValue(SetRes.OptimizedProject, Controls[I]))));
+        CtrlArr.AddElement(CtrlObj);
+      end;
+      Root.AddPair('controls', CtrlArr);
+
+      Root.AddPair('optimized_project', OptProjPath);
+      Root.AddPair('optimize_report', ReportPath);
+      WriteUtf8NoBom(ReportPath, Root.Format(2) + sLineBreak);
+      WriteStreamLine(AOutStream, Root.Format(2));
+    finally
+      Root.Free;
+    end;
+  end;
+
+  Result := 0;
+end;
+
 function RunCli(const AArgs: TArray<string>; AOutStream, AErrStream: TStream): Integer;
 var
   Cmd: string;
@@ -994,6 +1838,10 @@ begin
       Result := CmdReactive(AArgs, AOutStream, AErrStream)
     else if Cmd = 'calc' then
       Result := CmdCalc(AArgs, AOutStream, AErrStream)
+    else if Cmd = 'fit' then
+      Result := CmdFit(AArgs, AOutStream, AErrStream)
+    else if Cmd = 'optimize' then
+      Result := CmdOptimize(AArgs, AOutStream, AErrStream)
     else if Cmd = 'export-lammps' then
       Result := CmdExportLammps(AArgs, AOutStream, AErrStream)
     else

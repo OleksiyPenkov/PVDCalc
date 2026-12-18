@@ -38,7 +38,8 @@ uses
   Test.ProjectLfpsoSchema in 'Test.ProjectLfpsoSchema.pas',
   Test.AdsTelemetry in 'Test.AdsTelemetry.pas',
   Test.GpuTransport in 'Test.GpuTransport.pas',
-  Test.LfpsoBenchmarkV7 in 'Test.LfpsoBenchmarkV7.pas';
+  Test.LfpsoBenchmarkV7 in 'Test.LfpsoBenchmarkV7.pas',
+  Test.CliPlan2 in 'Test.CliPlan2.pas';
 
 var
   Runner: ITestRunner;

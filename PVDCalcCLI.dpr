@@ -12,8 +12,11 @@ uses
   PVDCalc.ScatteringZBL in 'src\core\PVDCalc.ScatteringZBL.pas',
   PVDCalc.Geometry in 'src\core\PVDCalc.Geometry.pas',
   PVDCalc.TransportMC in 'src\core\PVDCalc.TransportMC.pas',
+  PVDCalc.GpuTransport in 'src\core\PVDCalc.GpuTransport.pas',
   PVDCalc.SheathBipolar in 'src\core\PVDCalc.SheathBipolar.pas',
   PVDCalc.ProjectIO in 'src\core\PVDCalc.ProjectIO.pas',
+  PVDCalc.AdsTelemetry in 'src\core\PVDCalc.AdsTelemetry.pas',
+  PVDCalc.LFPSO in 'src\core\PVDCalc.LFPSO.pas',
   PVDCalc.LammpsExport in 'src\core\PVDCalc.LammpsExport.pas',
   PVDCalc.CliRunner in 'src\cli\PVDCalc.CliRunner.pas';
 
