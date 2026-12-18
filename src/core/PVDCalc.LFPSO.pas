@@ -138,9 +138,12 @@ type
     ElapsedMs: Double;
   end;
 
+function ComputeMeanSubstrateMetalFlux(const ATransport: TTransportResult): Double;
+
 procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
   const AMat: TMaterialEntry; ATotalPowerW, APressureArPa, APressureO2Pa,
-  APressureN2Pa: Double; var ATransport: TTransportResult);
+  APressureN2Pa: Double; var ATransport: TTransportResult;
+  ASourceIdx: Integer = 0);
 
 function ApplyFitVectorToProject(const ABase: TPvdProject;
   const ABounds: TArray<TFitParamBound>; const AX: TArray<Double>): TPvdProject;
@@ -308,6 +311,7 @@ function ComputeMeanSubstrateMetalFlux(const ATransport: TTransportResult): Doub
 var
   S, I, NumCells: Integer;
   SumFlux: Double;
+  SpName: string;
 begin
   NumCells := ATransport.GridNx * ATransport.GridNy;
   if NumCells <= 0 then
@@ -315,7 +319,11 @@ begin
   SumFlux := 0.0;
   for S := 0 to High(ATransport.SpeciesKinds) do
   begin
-    if ATransport.SpeciesKinds[S] <> skTargetNeutral then
+    if S <= High(ATransport.SpeciesNames) then
+      SpName := ATransport.SpeciesNames[S]
+    else
+      SpName := '';
+    if not IsDepositingMetalSpecies(ATransport.SpeciesKinds[S], SpName) then
       Continue;
     if S > High(ATransport.FluxBySpecies) then
       Continue;
@@ -442,7 +450,7 @@ end;
 
 function BuildSheathInputFromProject(const AProject: TPvdProject;
   const AMat: TMaterialEntry; ATotalPowerW, APressureArPa, APressureO2Pa,
-  APressureN2Pa: Double): TSheathInput;
+  APressureN2Pa: Double; ASourceIdx: Integer = 0): TSheathInput;
 begin
   Result := Default(TSheathInput);
   Result.BiasMode := AProject.Substrate.BiasMode;
@@ -469,15 +477,16 @@ begin
   Result.GasTempK := AProject.Gas.GasTempK;
   Result.DischargePowerW := ATotalPowerW;
   if Length(AProject.Sources) > 0 then
-    Result.LiftDMm := AProject.Sources[0].Pose.LiftZMm;
+    Result.LiftDMm := AProject.Sources[EnsureRange(ASourceIdx, 0, High(AProject.Sources))].Pose.LiftZMm;
   Result.TargetMassAmu := AMat.MassAmu;
 end;
 
 procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
   const AMat: TMaterialEntry; ATotalPowerW, APressureArPa, APressureO2Pa,
-  APressureN2Pa: Double; var ATransport: TTransportResult);
+  APressureN2Pa: Double; var ATransport: TTransportResult;
+  ASourceIdx: Integer);
 var
-  GridNx, GridNy, NumCells, Ix, Iy, I, RIdx, K: Integer;
+  GridNx, GridNy, NumCells, Ix, Iy, I, RIdx, K, SrcIdx: Integer;
   WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp: Double;
   DepTimeSec, MeanMetalFlux, VmM, VmO, VmN, UsM, UsO, UsN: Double;
   ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux: Double;
@@ -505,14 +514,23 @@ begin
   if (WidthX <= 0.0) or (WidthY <= 0.0) then
     Exit;
 
-  SrcX := AProject.Sources[0].Pose.CenterXMm;
-  SrcY := AProject.Sources[0].Pose.CenterYMm;
+  SrcIdx := EnsureRange(ASourceIdx, 0, High(AProject.Sources));
+  if AProject.Substrate.Motion = smRotate then
+  begin
+    SrcX := 0.0;
+    SrcY := 0.0;
+  end
+  else
+  begin
+    SrcX := AProject.Sources[SrcIdx].Pose.CenterXMm;
+    SrcY := AProject.Sources[SrcIdx].Pose.CenterYMm;
+  end;
   RMax := Hypot(0.5 * WidthX + Abs(SrcX), 0.5 * WidthY + Abs(SrcY));
   if RMax <= 1.0e-6 then
     RMax := 1.0;
 
   SheathIn := BuildSheathInputFromProject(AProject, AMat, ATotalPowerW,
-    APressureArPa, APressureO2Pa, APressureN2Pa);
+    APressureArPa, APressureO2Pa, APressureN2Pa, SrcIdx);
 
   MeanMetalFlux := ComputeMeanSubstrateMetalFlux(ATransport);
   SeedBase := AProject.Simulation.Seed;
@@ -1645,7 +1663,12 @@ var
   I: Integer;
 begin
   AProj := CloneProjectArrays(AProj);
-  SrcIdx := AData.ResolvedSourceIdx;
+  if Length(AProj.Sources) = 0 then
+  begin
+    SetLength(AEffectiveMats, 0);
+    Exit;
+  end;
+  SrcIdx := EnsureRange(AData.ResolvedSourceIdx, 0, High(AProj.Sources));
 
   if AData.HasRecipe then
   begin
@@ -1676,9 +1699,17 @@ begin
         AProj.Sources[SrcIdx].DischargePowerW := Psu.MeanVoltageV * Psu.MeanCurrentA;
     end;
     if AData.Telemetry.IsO2 and (AData.Telemetry.FlowO2MeanSccm > 0.0) then
+    begin
       AProj.Gas.FlowO2Sccm := AData.Telemetry.FlowO2MeanSccm;
+      if not AData.Telemetry.IsN2 then
+        AProj.Gas.FlowN2Sccm := 0.0;
+    end;
     if AData.Telemetry.IsN2 and (AData.Telemetry.FlowN2MeanSccm > 0.0) then
+    begin
       AProj.Gas.FlowN2Sccm := AData.Telemetry.FlowN2MeanSccm;
+      if not AData.Telemetry.IsO2 then
+        AProj.Gas.FlowO2Sccm := 0.0;
+    end;
   end;
 
   if AData.Spec.LiftZMmOverride > 0.0 then
@@ -1698,7 +1729,7 @@ begin
      (Trim(AData.Spec.TargetLayerMaterial) <> '') then
   begin
     SetLength(AEffectiveMats, 1);
-    AEffectiveMats[0] := CloneMaterialEntry(AMats[SrcIdx]);
+    AEffectiveMats[0] := CloneMaterialEntry(AMats[EnsureRange(SrcIdx, 0, High(AMats))]);
     AProj.Sources := [AProj.Sources[SrcIdx]];
   end
   else
@@ -1839,7 +1870,7 @@ function EvaluateHysteresisDataset(const AData: TLoadedCalDataset;
   const AProj: TPvdProject; const AMat: TMaterialEntry; ARelSigma: Double;
   out AChi2, ARmse, ARelRmsePct: Double): Integer;
 var
-  N, I: Integer;
+  N, I, SrcIdx: Integer;
   BergIn: TBergInput;
   MinI, MaxI, MaxFlow: Double;
   VaryCurrent: Boolean;
@@ -1884,15 +1915,20 @@ var
 begin
   N := Length(AData.HystPoints);
   Result := N;
-  if N = 0 then
+  if (N = 0) or (Length(AProj.Sources) = 0) then
   begin
     AChi2 := 0.0;
     ARmse := 0.0;
     ARelRmsePct := 0.0;
-    Exit;
+    Exit(0);
   end;
 
-  BergIn := MakeBergInputForDataset(AProj, AProj.Sources[0], AMat);
+  SrcIdx := EnsureRange(AData.ResolvedSourceIdx, 0, High(AProj.Sources));
+  BergIn := MakeBergInputForDataset(AProj, AProj.Sources[SrcIdx], AMat);
+  if AData.GasIsN2 then
+    BergIn.FlowO2Sccm := 0.0
+  else
+    BergIn.FlowN2Sccm := 0.0;
   MinI := 1.0e30;
   MaxI := 0.0;
   MaxFlow := 1.0;
@@ -1981,7 +2017,7 @@ var
   PArPa, PO2Pa, PN2Pa, TotalPowerW: Double;
   Obs, Pred: TArray<Double>;
   Chi2, Rmse, RelRmse: Double;
-  I, NumPts: Integer;
+  I, NumPts, SrcIdx, MatIdx: Integer;
 begin
   AGpuFaultMsg := '';
   ASummary := Default(TDatasetResidualSummary);
@@ -1990,11 +2026,19 @@ begin
 
   DsProj := ACandidateProj;
   ApplyDatasetOverrides(AData, DsProj, AMats, DsMats);
+  if Length(DsProj.Sources) > 0 then
+    SrcIdx := EnsureRange(AData.ResolvedSourceIdx, 0, High(DsProj.Sources))
+  else
+    SrcIdx := 0;
+  if Length(DsMats) > 0 then
+    MatIdx := EnsureRange(AData.ResolvedSourceIdx, 0, High(DsMats))
+  else
+    MatIdx := 0;
 
   case AData.Spec.Kind of
     cdkReactiveHysteresis:
       begin
-        NumPts := EvaluateHysteresisDataset(AData, DsProj, DsMats[0],
+        NumPts := EvaluateHysteresisDataset(AData, DsProj, DsMats[MatIdx],
           ARelSigma, Chi2, Rmse, RelRmse);
         ASummary.NumPoints := NumPts;
         ASummary.Rmse := Rmse;
@@ -2005,7 +2049,7 @@ begin
     cdkTelemetryRun:
       begin
         Psu := SelectTelemetryPsuChannel(AData.Telemetry, AData.Spec.PsuChannel);
-        BergIn := MakeBergInputForDataset(DsProj, DsProj.Sources[0], DsMats[0]);
+        BergIn := MakeBergInputForDataset(DsProj, DsProj.Sources[SrcIdx], DsMats[MatIdx]);
         BergSt := SolveBergSteadyState(BergIn, DsProj.Reactive.InitThetaO,
           DsProj.Reactive.InitThetaN);
         Obs := [Psu.MeanVoltageV];
@@ -2037,9 +2081,10 @@ begin
         else
           TrRes := RunTransportMC(Cfg);
 
-        if DsProj.Substrate.IncludeIonBiasResputtering then
-          ApplySheathIonResputteringToMap(DsProj, DsMats[0], TotalPowerW,
-            PArPa, PO2Pa, PN2Pa, TrRes);
+        if DsProj.Substrate.IncludeIonBiasResputtering and
+           (Length(DsProj.Sources) > 0) and (Length(DsMats) > 0) then
+          ApplySheathIonResputteringToMap(DsProj, DsMats[MatIdx], TotalPowerW,
+            PArPa, PO2Pa, PN2Pa, TrRes, SrcIdx);
 
         if AData.Spec.Kind = cdkProfilmProfile then
         begin
@@ -2073,6 +2118,29 @@ begin
   else
     Result := 0.0;
   end;
+end;
+
+function ResolveDatasetGasIsN2(const ASpec: TCalibrationDatasetSpec;
+  const AProject: TPvdProject; AHasTelemetry: Boolean;
+  const ATelemetry: TAdsTelemetryLog): Boolean;
+var
+  HasExplicitO2, HasExplicitN2: Boolean;
+begin
+  HasExplicitO2 := (ASpec.GasMfc1 = gcrO2) or (ASpec.GasMfc4 = gcrO2);
+  HasExplicitN2 := (ASpec.GasMfc1 = gcrN2) or (ASpec.GasMfc4 = gcrN2);
+
+  if HasExplicitN2 and (not HasExplicitO2) then
+    Exit(True);
+  if HasExplicitO2 and (not HasExplicitN2) then
+    Exit(False);
+
+  if AHasTelemetry and (ATelemetry.IsN2 <> ATelemetry.IsO2) then
+    Exit(ATelemetry.IsN2);
+
+  if HasExplicitN2 then
+    Exit(True);
+
+  Result := (AProject.Gas.FlowN2Sccm > 0.0) and (AProject.Gas.FlowO2Sccm <= 0.0);
 end;
 
 function LoadCalibrationDatasets(const AProject: TPvdProject;
@@ -2130,9 +2198,7 @@ begin
         Item.HasTelemetry := True;
       end;
 
-      Item.GasIsN2 := (Spec.GasMfc1 = gcrN2) or (Spec.GasMfc4 = gcrN2) or
-        ((AProject.Gas.FlowN2Sccm > 0.0) and (AProject.Gas.FlowO2Sccm <= 0.0)) or
-        (Item.HasTelemetry and Item.Telemetry.IsN2 and not Item.Telemetry.IsO2);
+      Item.GasIsN2 := ResolveDatasetGasIsN2(Spec, AProject, Item.HasTelemetry, Item.Telemetry);
 
       FilePath := ResolveProjectPath(AProjectDir, Spec.FilePath);
       case Spec.Kind of
@@ -2159,6 +2225,7 @@ begin
             Item.Telemetry := LoadAdsTelemetryFile(FilePath, Spec.GasMfc1, Spec.GasMfc4,
               Item.Recipe.WarmUpTimeSec, Spec.PsuChannel);
             Item.HasTelemetry := True;
+            Item.GasIsN2 := ResolveDatasetGasIsN2(Spec, AProject, True, Item.Telemetry);
           end;
       end;
 

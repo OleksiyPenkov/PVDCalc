@@ -331,6 +331,7 @@ var
   Res: TTransportResult;
   AdapterName, Err, DeviceUsed, GpuErr: string;
   CenterIdx: Integer;
+  GpuEval: TGpuTransportEvaluator;
 begin
   SiMat := LoadMaterial('Si');
   Cfg := Default(TTransportConfig);
@@ -411,6 +412,21 @@ begin
   Assert.IsTrue(Pos('FailAfter', GpuErr) > 0,
     'Expected FailAfter in GpuError, got: ' + GpuErr);
   Assert.IsTrue(Res.ThicknessAngstrom[CenterIdx] > 0.0);
+
+  Cfg.NumParticles := Int64(High(UINT)) + 1;
+  Err := '';
+  GpuEval := TGpuTransportEvaluator.Create;
+  try
+    try
+      GpuEval.RunTransport(Cfg);
+    except
+      on E: EGpuTransportError do
+        Err := E.Message;
+    end;
+  finally
+    GpuEval.Free;
+  end;
+  Assert.IsTrue(Err <> '', 'NumParticles > High(UINT) must raise EGpuTransportError');
 end;
 
 procedure TGpuTransportTests.TestGpuMatchesVacuumBallisticAndBladePackets;

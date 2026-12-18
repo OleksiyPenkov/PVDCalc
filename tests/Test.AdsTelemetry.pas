@@ -393,6 +393,18 @@ begin
     Assert.AreEqual<Integer>(3, Length(LogHystPts));
     Assert.IsTrue(LogHystPts[0].IsN2);
     Assert.AreEqual(8.0, LogHystPts[0].FlowSccm, 1.0e-6);
+
+    TsvPath := TPath.Combine(TempDir, 'generic_mfc4_sweep.tsv');
+    TFile.WriteAllText(TsvPath,
+      'Time'#9'Elapsed'#9'S_pm'#9'S_KCM91'#9'S_G500#1'#9'MFC_N21'#9'MFC_Ar1'#9'MFC_Ar2'#9'MFC_N22'#9'PSU_DC4001A_V'#9'PSU_DC4001A_I'#9'PSU_G3F_B_V'#9'PSU_G3F_B_I'#9'PSU_G3F_C_V'#9'PSU_G3F_C_I' + sLineBreak +
+      'HH:mm:ss'#9's'#9'Torr'#9'C'#9'Torr'#9'sccm'#9'sccm'#9'sccm'#9'sccm'#9'V'#9'A'#9'V'#9'A'#9'V'#9'A' + sLineBreak +
+      '10:00:00'#9'0.0'#9'1.0E-6'#9'25.0'#9'0.0020'#9'0.0'#9'30.0'#9'0.0'#9'6.5'#9'510.0'#9'1000.0'#9'0'#9'0'#9'0'#9'0' + sLineBreak +
+      '10:00:01'#9'1.0'#9'1.0E-6'#9'25.0'#9'0.0020'#9'0.0'#9'30.0'#9'0.0'#9'6.5'#9'505.0'#9'1000.0'#9'0'#9'0'#9'0'#9'0' + sLineBreak,
+      Utf8NoBom);
+    LogHystPts := ExtractReactiveHysteresisPoints(TsvPath, False);
+    Assert.AreEqual<Integer>(2, Length(LogHystPts));
+    Assert.IsFalse(LogHystPts[0].IsN2, 'Single-gas O2 sweep on MFC 4 must not misclassify as N2');
+    Assert.AreEqual(6.5, LogHystPts[0].FlowSccm, 1.0e-6);
   finally
     Utf8NoBom.Free;
     if TDirectory.Exists(TempDir) then
@@ -511,6 +523,20 @@ begin
     Assert.AreEqual(67.5, Sum2.PeriodP1Angstrom, 1.0e-6);
     Assert.AreEqual(15.5, SelectXrcxLayerThicknessAngstrom(Sum2, 'Ru', True), 1.0e-6);
     Assert.AreEqual(52.0, SelectXrcxLayerThicknessAngstrom(Sum2, 'C', True), 1.0e-6);
+
+    ProjDscXrcxPath := TPath.Combine(TempDir, 'projectdsc_utf8_spaced_v3.xrcx');
+    Zip := TZipFile.Create;
+    try
+      Zip.Open(ProjDscXrcxPath, zmWrite);
+      Zip.Add(Utf8NoBom.GetBytes('PREFIX_BIN ' + StringReplace(ProjDscJson, '{"Stacks":[', '{"Stacks": [', []) + ' TRAILING'), 'project.dsc');
+      Zip.Add(Utf8NoBom.GetBytes('[INFO]' + sLineBreak + 'Version=8' + sLineBreak), 'params.dsc');
+    finally
+      Zip.Free;
+    end;
+    Sum2 := LoadXrcxThicknessSummary(ProjDscXrcxPath);
+    Assert.AreEqual('v3_json', Sum2.ParseFormat);
+    Assert.AreEqual(15, Sum2.BilayersN);
+    Assert.AreEqual(15.5, SelectXrcxLayerThicknessAngstrom(Sum2, 'Ru', True), 1.0e-6);
 
     JsonXrcxPath := TPath.Combine(TempDir, 'standalone_v3.xrcx');
     TFile.WriteAllText(JsonXrcxPath, LongRecordJson, Utf8NoBom);

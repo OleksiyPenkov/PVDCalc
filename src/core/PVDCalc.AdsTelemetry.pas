@@ -1487,7 +1487,7 @@ begin
       Mfc1Role := gcrN2
     else
       Mfc1Role := gcrO2;
-    TelLog := LoadAdsTelemetryFile(AFilePath, Mfc1Role, gcrAuto, 0.0, 'auto');
+    TelLog := LoadAdsTelemetryFile(AFilePath, Mfc1Role, Mfc1Role, 0.0, 'auto');
     Pts := TList<THysteresisDataPoint>.Create;
     try
       HasPrevFlow := False;
@@ -2446,6 +2446,11 @@ begin
       begin
         Needle8 := TEncoding.UTF8.GetBytes('{"Stacks":[');
         NeedleIdx := FindByteSequence(EntryBytes, Needle8);
+        if NeedleIdx < 0 then
+        begin
+          Needle8 := TEncoding.UTF8.GetBytes('{"Stacks":');
+          NeedleIdx := FindByteSequence(EntryBytes, Needle8);
+        end;
         if NeedleIdx >= 0 then
         begin
           Text := TEncoding.UTF8.GetString(EntryBytes, NeedleIdx, Length(EntryBytes) - NeedleIdx);

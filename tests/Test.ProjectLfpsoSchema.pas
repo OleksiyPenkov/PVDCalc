@@ -263,6 +263,24 @@ begin
   Assert.IsFalse(ValidateProject(Proj, Errors), 'Out-of-range SourceIndex must fail ValidateProject');
 
   Proj := CreateDefaultAdsC310Project;
+  SetLength(Proj.FitBounds, 1);
+  Proj.FitBounds[0].Param := fpRacetrackR0;
+  Proj.FitBounds[0].SourceIndex := 0;
+  Proj.FitBounds[0].Enabled := False;
+  Proj.FitBounds[0].MinVal := 20.0;
+  Proj.FitBounds[0].MaxVal := 40.0;
+  Proj.FitBounds[0].InitVal := 30.0;
+  Proj.Lfpso.Population := 0;
+  Proj.Lfpso.MaxIterations := 0;
+  Proj.Lfpso.FitParticles := 0;
+  Assert.IsTrue(ValidateProject(Proj, Errors), 'Disabled FitBounds must allow zero Lfpso counts');
+  Proj.FitBounds[0].Enabled := True;
+  Assert.IsFalse(ValidateProject(Proj, Errors), 'Enabled FitBounds must reject zero Lfpso counts');
+  Proj.FitBounds[0].Enabled := False;
+  Proj.Lfpso.Population := -1;
+  Assert.IsFalse(ValidateProject(Proj, Errors), 'Negative Lfpso.Population must always fail');
+
+  Proj := CreateDefaultAdsC310Project;
   SetLength(Proj.CalibrationDatasets, 1);
   Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
   Proj.CalibrationDatasets[0].Name := 'neg_bias_ds';

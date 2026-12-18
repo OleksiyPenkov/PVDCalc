@@ -50,6 +50,10 @@ type
     procedure TestBladeRampRejectsRotatingSubstrateAndEnforcesKinematics;
     [Test]
     procedure TestOptimizeProcessSetpointsAndIonBiasResputtering;
+    [Test]
+    procedure TestRotateSheathAxisymmetricAndReactiveFluxExclusion;
+    [Test]
+    procedure TestCalibrationGasPrecedenceAndCosputterSourceIndex;
   end;
 
 implementation
@@ -1020,6 +1024,314 @@ begin
     MeanThickPos40 := MeanThickPos40 + ResPos40.ThicknessAngstrom[I];
   end;
   Assert.AreEqual(SumBeforePos, MeanThickPos40, 1.0e-12);
+end;
+
+procedure TLfpsoBenchmarkV7Tests.TestRotateSheathAxisymmetricAndReactiveFluxExclusion;
+const
+  GRID_N = 16;
+  WIDTH_MM = 80.0;
+var
+  WMat: TMaterialEntry;
+  Proj: TPvdProject;
+  BaseTr, TrRot, TrZeroON, TrStatic: TTransportResult;
+  Ix, Iy, Idx, S: Integer;
+  Dx, Xc, Yc, R2, V00: Double;
+  SheathIn: TSheathInput;
+  ShWithON, ShNoON: TSheathResult;
+begin
+  Assert.IsTrue(FLib.FindBySymbol('W', WMat));
+
+  Proj := MakeBaseWProject(GRID_N, GRID_N, WIDTH_MM);
+  Proj.Sources[0].Pose.CenterXMm := 45.0;
+  Proj.Sources[0].Pose.CenterYMm := -25.0;
+  Proj.Substrate.IncludeIonBiasResputtering := True;
+  Proj.Substrate.IsInsulating := False;
+  Proj.Substrate.BiasMode := bmDC;
+  Proj.Substrate.BiasV := -150.0;
+  Proj.Substrate.HolderAreaMm2 := 100.0;
+  Proj.Chamber.WallAreaMm2 := 100000.0;
+  Proj.Plasma.NiScale := 1.0e16;
+  Proj.Plasma.Vp0V := 15.0;
+  Proj.Plasma.ElectronTempEv := 2.5;
+  Proj.Plasma.MetalIonFrac := 0.25;
+
+  BaseTr := Default(TTransportResult);
+  BaseTr.GridNx := GRID_N;
+  BaseTr.GridNy := GRID_N;
+  BaseTr.SpeciesNames := ['Ti', 'O', 'N', 'O-'];
+  BaseTr.SpeciesKinds := [skTargetNeutral, skTargetNeutral, skTargetNeutral, skNegativeIon];
+  SetLength(BaseTr.FluxBySpecies, 4);
+  for S := 0 to 3 do
+    SetLength(BaseTr.FluxBySpecies[S], GRID_N * GRID_N);
+  SetLength(BaseTr.ThicknessAngstrom, GRID_N * GRID_N);
+  SetLength(BaseTr.SubstrateThetaO, GRID_N * GRID_N);
+  SetLength(BaseTr.SubstrateThetaN, GRID_N * GRID_N);
+
+  Dx := WIDTH_MM / GRID_N;
+  for Iy := 0 to GRID_N - 1 do
+  begin
+    Yc := -0.5 * WIDTH_MM + (Iy + 0.5) * Dx;
+    for Ix := 0 to GRID_N - 1 do
+    begin
+      Xc := -0.5 * WIDTH_MM + (Ix + 0.5) * Dx;
+      Idx := Iy * GRID_N + Ix;
+      R2 := Xc * Xc + Yc * Yc;
+      BaseTr.ThicknessAngstrom[Idx] := 800.0 - 0.05 * R2;
+      BaseTr.FluxBySpecies[0][Idx] := 1.0e13;
+      BaseTr.FluxBySpecies[1][Idx] := 5.0e14;
+      BaseTr.FluxBySpecies[2][Idx] := 3.0e14;
+      BaseTr.FluxBySpecies[3][Idx] := 2.0e14;
+    end;
+  end;
+
+  Assert.AreEqual(1.0e13, ComputeMeanSubstrateMetalFlux(BaseTr), 1.0,
+    'ComputeMeanSubstrateMetalFlux must exclude reactive O, N, and O-');
+
+  TrRot := CopyTransportResult(BaseTr);
+  Proj.Substrate.Motion := smRotate;
+  ApplySheathIonResputteringToMap(Proj, WMat, 690.0, MTorrToPa(2.0), 0.0, 0.0, TrRot);
+
+  Assert.IsTrue(TrRot.ThicknessAngstrom[0] < BaseTr.ThicknessAngstrom[0],
+    'Expected ion-bias resputtering to reduce thickness');
+  for Iy := 0 to GRID_N - 1 do
+    for Ix := 0 to GRID_N - 1 do
+    begin
+      V00 := TrRot.ThicknessAngstrom[Iy * GRID_N + Ix];
+      Assert.AreEqual(V00, TrRot.ThicknessAngstrom[Iy * GRID_N + (GRID_N - 1 - Ix)], 1.0e-12);
+      Assert.AreEqual(V00, TrRot.ThicknessAngstrom[(GRID_N - 1 - Iy) * GRID_N + Ix], 1.0e-12);
+      Assert.AreEqual(V00, TrRot.ThicknessAngstrom[Ix * GRID_N + Iy], 1.0e-12);
+    end;
+
+  TrZeroON := CopyTransportResult(BaseTr);
+  for Idx := 0 to GRID_N * GRID_N - 1 do
+  begin
+    TrZeroON.FluxBySpecies[1][Idx] := 0.0;
+    TrZeroON.FluxBySpecies[2][Idx] := 0.0;
+    TrZeroON.FluxBySpecies[3][Idx] := 0.0;
+  end;
+  Assert.AreEqual(ComputeMeanSubstrateMetalFlux(TrZeroON), ComputeMeanSubstrateMetalFlux(BaseTr), 1.0);
+
+  SheathIn := Default(TSheathInput);
+  SheathIn.BiasMode := bmDC;
+  SheathIn.BiasV := -150.0;
+  SheathIn.HolderAreaMm2 := 100.0;
+  SheathIn.WallAreaMm2 := 100000.0;
+  SheathIn.PlasmaVp0V := 15.0;
+  SheathIn.ElectronTempEv := 2.5;
+  SheathIn.NiScale := 1.0e16;
+  SheathIn.MetalIonFrac := 0.25;
+  SheathIn.PressureArPa := MTorrToPa(2.0);
+  SheathIn.GasTempK := 300.0;
+  SheathIn.DischargePowerW := 690.0;
+  SheathIn.LiftDMm := 110.0;
+  SheathIn.TargetMassAmu := WMat.MassAmu;
+
+  ShWithON := SolveBipolarSheath(SheathIn, ComputeMeanSubstrateMetalFlux(BaseTr), 42);
+  ShNoON := SolveBipolarSheath(SheathIn, ComputeMeanSubstrateMetalFlux(TrZeroON), 42);
+  Assert.AreEqual(ShNoON.IonToNeutralRatio, ShWithON.IonToNeutralRatio, 1.0e-12,
+    'Sheath IonToNeutralRatio must not be diluted by reactive O/N fluxes');
+
+  ApplySheathIonResputteringToMap(Proj, WMat, 690.0, MTorrToPa(2.0), 0.0, 0.0, TrZeroON);
+  Assert.AreEqual(TrZeroON.ThicknessAngstrom[0], TrRot.ThicknessAngstrom[0], 1.0e-12);
+
+  TrStatic := CopyTransportResult(BaseTr);
+  Proj.Substrate.Motion := smStatic;
+  ApplySheathIonResputteringToMap(Proj, WMat, 690.0, MTorrToPa(2.0), 0.0, 0.0, TrStatic);
+  Assert.IsTrue(Abs(TrStatic.ThicknessAngstrom[0] - TrStatic.ThicknessAngstrom[GRID_N * GRID_N - 1]) > 1.0e-3,
+    'Off-axis smStatic resputtering should remain asymmetric');
+end;
+
+procedure TLfpsoBenchmarkV7Tests.TestCalibrationGasPrecedenceAndCosputterSourceIndex;
+var
+  TempDir, HystCsvPath, O2LogPath, ProfPath: string;
+  SiMat, WMat: TMaterialEntry;
+  BergIn: TBergInput;
+  BergSt: TBergState;
+  UpTrue, DownTrue: TArray<TBergSweepPoint>;
+  SB: TStringBuilder;
+  InvFS: TFormatSettings;
+  Utf8NoBom: TUTF8Encoding;
+  Proj, CoProj: TPvdProject;
+  FitRes: TFitChamberResult;
+  I: Integer;
+begin
+  Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
+  Assert.IsTrue(FLib.FindBySymbol('W', WMat));
+
+  TempDir := TPath.Combine(TPath.GetTempPath, Format('pvdcalc_gas_cosput_%d', [Random(1000000)]));
+  TDirectory.CreateDirectory(TempDir);
+  InvFS := TFormatSettings.Invariant;
+  Utf8NoBom := TUTF8Encoding.Create(False);
+  try
+    BergIn := Default(TBergInput);
+    BergIn.Target := SiMat;
+    BergIn.TargetAreaMm2 := Pi * Sqr(50.8);
+    BergIn.WallAreaMm2 := 1.0e6;
+    BergIn.PumpSpeedLps := 100.0;
+    BergIn.IonCurrentA := 1.80;
+    BergIn.GasTempK := 300.0;
+    BergIn.AlphaTargetO2 := 0.60;
+    BergIn.AlphaWallO2 := 0.60;
+    BergIn.AlphaTargetN2 := 0.05;
+    BergIn.AlphaWallN2 := 0.05;
+    BergIn.YieldVoltageExp := 0.45;
+
+    RunBergHysteresisSweep(BergIn, False, 20.0, 25, UpTrue, DownTrue);
+    HystCsvPath := TPath.Combine(TempDir, 'si_hyst_nogascol.csv');
+    SB := TStringBuilder.Create;
+    try
+      SB.AppendLine('direction,flow_sccm,V_discharge_V,I_A');
+      for I := 0 to High(UpTrue) do
+        SB.AppendLine(Format('up,%.6f,%.4f,%.4f',
+          [UpTrue[I].FlowSccm, UpTrue[I].State.DischargeVoltageV, 1.80], InvFS));
+      for I := 0 to High(DownTrue) do
+        SB.AppendLine(Format('down,%.6f,%.4f,%.4f',
+          [DownTrue[I].FlowSccm, DownTrue[I].State.DischargeVoltageV, 1.80], InvFS));
+      TFile.WriteAllText(HystCsvPath, SB.ToString, Utf8NoBom);
+    finally
+      SB.Free;
+    end;
+
+    Proj := CreateDefaultAdsC310Project;
+    Proj.Chamber.WallAreaMm2 := 1.0e6;
+    Proj.Sources[0].MaterialSymbol := 'Si';
+    Proj.Sources[0].Pose.TargetRadiusMm := 50.8;
+    Proj.Sources[0].IonCurrentA := 1.80;
+    Proj.Gas.PumpSpeedLps := 100.0;
+    Proj.Gas.GasTempK := 300.0;
+    Proj.Gas.FlowO2Sccm := 0.0;
+    Proj.Gas.FlowN2Sccm := 15.0;
+    Proj.Reactive.Enabled := True;
+    Proj.Reactive.InitThetaO := 0.0;
+    Proj.Reactive.InitThetaN := 0.0;
+    Proj.Reactive.AlphaTargetO2 := 0.60;
+    Proj.Reactive.AlphaWallO2 := 0.60;
+    Proj.Reactive.AlphaTargetN2 := 0.05;
+    Proj.Reactive.AlphaWallN2 := 0.05;
+    Proj.Reactive.YieldVoltageExp := 0.45;
+
+    SetLength(Proj.CalibrationDatasets, 1);
+    Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
+    Proj.CalibrationDatasets[0].Name := 'explicit_o2_over_n2_base';
+    Proj.CalibrationDatasets[0].Kind := cdkReactiveHysteresis;
+    Proj.CalibrationDatasets[0].Enabled := True;
+    Proj.CalibrationDatasets[0].Weight := 1.0;
+    Proj.CalibrationDatasets[0].FilePath := HystCsvPath;
+    Proj.CalibrationDatasets[0].GasMfc1 := gcrO2;
+    Proj.CalibrationDatasets[0].GasMfc4 := gcrNone;
+
+    SetLength(Proj.FitBounds, 1);
+    Proj.FitBounds[0].Param := fpBergAlphaTargetO2;
+    Proj.FitBounds[0].SourceIndex := 0;
+    Proj.FitBounds[0].Enabled := True;
+    Proj.FitBounds[0].MinVal := 0.60;
+    Proj.FitBounds[0].MaxVal := 0.60;
+    Proj.FitBounds[0].InitVal := 0.60;
+
+    Proj.Lfpso.Population := 1;
+    Proj.Lfpso.MaxIterations := 1;
+    Proj.Lfpso.RelSigma := 0.03;
+
+    FitRes := FitChamberParameters(Proj, TempDir);
+    Assert.IsTrue(FitRes.BestChi2 < 0.05,
+      Format('Explicit GasMfc1=gcrO2 must override base FlowN2Sccm>0 (got BestChi2=%.4f)', [FitRes.BestChi2]));
+
+    BergIn.FlowO2Sccm := 10.0;
+    BergIn.FlowN2Sccm := 0.0;
+    BergSt := SolveBergSteadyState(BergIn, 0.0, 0.0);
+
+    O2LogPath := TPath.Combine(TempDir, 'si_o2_run.tsv');
+    SB := TStringBuilder.Create;
+    try
+      SB.AppendLine('Time'#9'Elapsed'#9'S_pm'#9'S_KCM91'#9'S_G500#1'#9'MFC_N21'#9'MFC_Ar1'#9'MFC_Ar2'#9'MFC_N22'#9'PSU_DC4001A_V'#9'PSU_DC4001A_I'#9'PSU_G3F_B_V'#9'PSU_G3F_B_I'#9'PSU_G3F_C_V'#9'PSU_G3F_C_I');
+      SB.AppendLine('HH:mm:ss'#9's'#9'Torr'#9'C'#9'mTorr'#9'sccm'#9'sccm'#9'sccm'#9'sccm'#9'V'#9'A'#9'V'#9'A'#9'V'#9'A');
+      SB.AppendLine(Format('10:00:00'#9'0.0'#9'1.0E-6'#9'25.0'#9'3.0'#9'10.0'#9'40.0'#9'0.0'#9'0.0'#9'%.4f'#9'1800.0'#9'0'#9'0'#9'0'#9'0', [BergSt.DischargeVoltageV], InvFS));
+      SB.AppendLine(Format('10:00:05'#9'5.0'#9'1.0E-6'#9'25.0'#9'3.0'#9'10.0'#9'40.0'#9'0.0'#9'0.0'#9'%.4f'#9'1800.0'#9'0'#9'0'#9'0'#9'0', [BergSt.DischargeVoltageV], InvFS));
+      SB.AppendLine(Format('10:00:10'#9'10.0'#9'1.0E-6'#9'25.0'#9'3.0'#9'10.0'#9'40.0'#9'0.0'#9'0.0'#9'%.4f'#9'1800.0'#9'0'#9'0'#9'0'#9'0', [BergSt.DischargeVoltageV], InvFS));
+      TFile.WriteAllText(O2LogPath, SB.ToString, Utf8NoBom);
+    finally
+      SB.Free;
+    end;
+
+    Proj.CalibrationDatasets[0].GasMfc1 := gcrAuto;
+    Proj.CalibrationDatasets[0].GasMfc4 := gcrAuto;
+    Proj.CalibrationDatasets[0].TelemetryLogPath := O2LogPath;
+    FitRes := FitChamberParameters(Proj, TempDir);
+    Assert.IsTrue(FitRes.BestChi2 < 0.05,
+      Format('Parsed O2 telemetry must override base FlowN2Sccm>0 (got BestChi2=%.4f)', [FitRes.BestChi2]));
+
+    WriteProfilm1DProfile(TPath.Combine(TempDir, 'dummy_prof.csv'), [-10.0, 0.0, 10.0], [100.0, 100.0, 100.0]);
+    ProfPath := TPath.Combine(TempDir, 'dummy_prof.csv');
+
+    CoProj := Proj;
+    CoProj.SourceMode := srmCosputter;
+    SetLength(CoProj.Sources, 2);
+    CoProj.Sources[0] := Proj.Sources[0];
+    CoProj.Sources[0].Name := 'DC_B_W';
+    CoProj.Sources[0].MaterialSymbol := 'W';
+    CoProj.Sources[0].Pose.CenterXMm := -30.0;
+    CoProj.Sources[0].Pose.LiftZMm := 60.0;
+    CoProj.Sources[0].Pose.TargetRadiusMm := 25.4;
+    CoProj.Sources[0].IonCurrentA := 0.30;
+    CoProj.Sources[0].DischargePowerW := 140.0;
+
+    CoProj.Sources[1] := Proj.Sources[0];
+    CoProj.Sources[1].Name := 'DC_B_Si';
+    CoProj.Sources[1].MaterialSymbol := 'Si';
+    CoProj.Sources[1].Pose.CenterXMm := 30.0;
+    CoProj.Sources[1].Pose.LiftZMm := 110.0;
+    CoProj.Sources[1].Pose.TargetRadiusMm := 50.8;
+    CoProj.Sources[1].IonCurrentA := 1.80;
+    CoProj.Sources[1].DischargePowerW := 900.0;
+
+    CoProj.Gas.FlowO2Sccm := 0.0;
+    CoProj.Gas.FlowN2Sccm := 0.0;
+    CoProj.Substrate.IncludeIonBiasResputtering := True;
+    CoProj.Substrate.IsInsulating := False;
+    CoProj.Substrate.BiasMode := bmDC;
+    CoProj.Substrate.BiasV := -120.0;
+    CoProj.Lfpso.FitParticles := 5000;
+
+    SetLength(CoProj.CalibrationDatasets, 3);
+    CoProj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
+    CoProj.CalibrationDatasets[0].Name := 'cosputter_si_hyst';
+    CoProj.CalibrationDatasets[0].Kind := cdkReactiveHysteresis;
+    CoProj.CalibrationDatasets[0].Enabled := True;
+    CoProj.CalibrationDatasets[0].Weight := 1.0;
+    CoProj.CalibrationDatasets[0].FilePath := HystCsvPath;
+    CoProj.CalibrationDatasets[0].TargetLayerMaterial := 'Si';
+    CoProj.CalibrationDatasets[0].GasMfc1 := gcrO2;
+
+    CoProj.CalibrationDatasets[1] := Default(TCalibrationDatasetSpec);
+    CoProj.CalibrationDatasets[1].Name := 'cosputter_si_telemetry';
+    CoProj.CalibrationDatasets[1].Kind := cdkTelemetryRun;
+    CoProj.CalibrationDatasets[1].Enabled := True;
+    CoProj.CalibrationDatasets[1].Weight := 1.0;
+    CoProj.CalibrationDatasets[1].FilePath := O2LogPath;
+    CoProj.CalibrationDatasets[1].TargetLayerMaterial := 'Si';
+    CoProj.CalibrationDatasets[1].GasMfc1 := gcrO2;
+
+    CoProj.CalibrationDatasets[2] := Default(TCalibrationDatasetSpec);
+    CoProj.CalibrationDatasets[2].Name := 'cosputter_si_profilm';
+    CoProj.CalibrationDatasets[2].Kind := cdkProfilmProfile;
+    CoProj.CalibrationDatasets[2].Enabled := True;
+    CoProj.CalibrationDatasets[2].Weight := 0.01;
+    CoProj.CalibrationDatasets[2].FilePath := ProfPath;
+    CoProj.CalibrationDatasets[2].TargetLayerMaterial := 'Si';
+
+    FitRes := FitChamberParameters(CoProj, TempDir);
+    Assert.AreEqual<Integer>(3, Length(FitRes.DatasetResiduals));
+    Assert.IsTrue(FitRes.DatasetResiduals[0].RelRmsePct < 1.0,
+      Format('Cosputter hysteresis must resolve Source 1 (Si), got RelRmsePct=%.3f%%',
+        [FitRes.DatasetResiduals[0].RelRmsePct]));
+    Assert.IsTrue(FitRes.DatasetResiduals[1].RelRmsePct < 1.0,
+      Format('Cosputter telemetry run must resolve Source 1 (Si), got RelRmsePct=%.3f%%',
+        [FitRes.DatasetResiduals[1].RelRmsePct]));
+  finally
+    Utf8NoBom.Free;
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
 end;
 
 initialization

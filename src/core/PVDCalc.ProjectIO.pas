@@ -1088,6 +1088,7 @@ var
   ErrList: TList<string>;
   I: Integer;
   ParamKey: string;
+  HasEnabledFitBounds: Boolean;
 begin
   ErrList := TList<string>.Create;
   try
@@ -1252,14 +1253,21 @@ begin
 
     CheckFinite(ErrList, AProject.Lfpso.Tolerance, 'lfpso.tolerance');
     CheckFinite(ErrList, AProject.Lfpso.RelSigma, 'lfpso.rel_sigma');
+    HasEnabledFitBounds := False;
+    for I := 0 to High(AProject.FitBounds) do
+      if AProject.FitBounds[I].Enabled then
+      begin
+        HasEnabledFitBounds := True;
+        Break;
+      end;
     if (AProject.Lfpso.Population < 0) or
-       ((Length(AProject.FitBounds) > 0) and (AProject.Lfpso.Population <= 0)) then
+       (HasEnabledFitBounds and (AProject.Lfpso.Population <= 0)) then
       ErrList.Add('lfpso.population must be positive');
     if (AProject.Lfpso.MaxIterations < 0) or
-       ((Length(AProject.FitBounds) > 0) and (AProject.Lfpso.MaxIterations <= 0)) then
+       (HasEnabledFitBounds and (AProject.Lfpso.MaxIterations <= 0)) then
       ErrList.Add('lfpso.max_iterations must be positive');
     if (AProject.Lfpso.FitParticles < 0) or
-       ((Length(AProject.FitBounds) > 0) and (AProject.Lfpso.FitParticles <= 0)) then
+       (HasEnabledFitBounds and (AProject.Lfpso.FitParticles <= 0)) then
       ErrList.Add('lfpso.fit_particles must be positive');
     if AProject.Lfpso.Tolerance < 0.0 then
       ErrList.Add('lfpso.tolerance must be non-negative');

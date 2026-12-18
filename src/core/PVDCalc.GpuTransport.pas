@@ -443,7 +443,7 @@ const
 
     void AtomicAddScaledFloat(uint slotIndex, float value, float uRand)
     {
-        if (value <= 0.0f) return;
+        if (!(value > 0.0f)) return;
         float scaled = value * 1048576.0f + uRand;
         float fHi = floor(scaled * 2.3283064365386963e-10f);
         uint addHi = (uint)fHi;
@@ -458,10 +458,6 @@ const
         AtomicAddU64(slotIndex * 2u, addLo, addHi);
     }
 
-    uint GetGasActive(uint g)
-    {
-        return g == 0u ? GasActive0 : (g == 1u ? GasActive1 : GasActive2);
-    }
     float GetGasMass(uint g)
     {
         return g == 0u ? GasMassAmu0 : (g == 1u ? GasMassAmu1 : GasMassAmu2);
@@ -1524,7 +1520,7 @@ procedure ComputeReflectedChannelParams(const AMat: TMaterialEntry; Vd: Double;
 var
   I: Integer;
   FracSum, ZSum, MSum, ZTarget, MassTarget, ProjZ, ProjMass, ProjE: Double;
-  ScreeningA, Eps, Mu, RnUniv, MassFactor, K180: Double;
+  ScreeningA, Eps, Mu, K180: Double;
 begin
   if AMat.IsCompoundTarget and (Length(AMat.Components) > 0) then
   begin
@@ -1587,10 +1583,6 @@ begin
   ScreeningA := 0.8853 * BOHR_ANGSTROM / (Power(ProjZ, 0.23) + Power(ZTarget, 0.23));
   Eps := Max(1.0e-9, ProjE * (MassTarget / (ProjMass + MassTarget)) *
     (ScreeningA / (ProjZ * ZTarget * COULOMB_EV_ANGSTROM)));
-  RnUniv := 0.70 / (1.0 + 2.5 * Power(Eps, 0.35) + 1.4 * Power(Eps, 1.5));
-  MassFactor := 1.0 / (1.0 + Power(3.6 / Mu, 2.5));
-  if RnUniv * MassFactor < 0.0 then
-    AMeanFrac := 0.5;
 
   if Mu > 1.0 then
   begin
@@ -1865,22 +1857,25 @@ begin
     if (not FProbed) or ((not FProbeOK) and (GetTickCount64 - FProbeTick > 60000)) then
     begin
       FProbed := True;
-      FProbeTick := GetTickCount64;
       FProbeError := '';
       try
-        G := TGpuTransportEvaluator.Create;
         try
-          FProbeName := G.AdapterName;
-          FProbeOK := True;
-        finally
-          G.Free;
+          G := TGpuTransportEvaluator.Create;
+          try
+            FProbeName := G.AdapterName;
+            FProbeOK := True;
+          finally
+            G.Free;
+          end;
+        except
+          on E: Exception do
+          begin
+            FProbeOK := False;
+            FProbeError := E.Message;
+          end;
         end;
-      except
-        on E: Exception do
-        begin
-          FProbeOK := False;
-          FProbeError := E.Message;
-        end;
+      finally
+        FProbeTick := GetTickCount64;
       end;
     end;
     AAdapterName := FProbeName;
@@ -1991,14 +1986,15 @@ begin
         FStrict := True;
         FShaderCode := nil;
         FShader := nil;
-        CompileShader;
-        Check(FDev.CreateComputeShader(@FShaderCode[0], Length(FShaderCode), nil, FShader),
-          'CreateComputeShader(TransportKernel, IEEE strict)');
         try
+          CompileShader;
+          Check(FDev.CreateComputeShader(@FShaderCode[0], Length(FShaderCode), nil, FShader),
+            'CreateComputeShader(TransportKernel, IEEE strict)');
           SelfCheck(Err, EnergyErr);
         except
           FStrict := False;
           FShaderCode := nil;
+          FShader := nil;
           raise;
         end;
         Bad := not ((not IsNan(Err)) and (not IsInfinite(Err)) and (Err >= 0.0) and (Err <= FSelfCheckBound) and
@@ -2023,6 +2019,8 @@ begin
       else
       begin
         FSelfChecked := True;
+        FSelfCheckFailMsg := '';
+        FSelfCheckFailTick := 0;
         if FStrict then
           FShaderMode := 'ieee_strict'
         else
@@ -2240,6 +2238,8 @@ var
   SourcesSRV, ChannelsSRV, RacetrackSRV: ID3D11ShaderResourceView;
 
   GridStride, EnergyLossSlotBase, GridAccumWordCount, CollisionSlot, PacketCounterSlot: Integer;
+  NumCells64, GridStride64, CollisionSlot64, PacketCounterSlot64: Int64;
+  EnergyLossSlotBase64, GridAccumWordCount64, GridAccumBytes64: Int64;
   Pass1Particles, ChunkSize: Int64;
   EnergyLossScale: Double;
   EnergyLossSlices: array[0..NUM_Z_SLICES - 1] of Double;
@@ -2320,6 +2320,9 @@ begin
     raise EArgumentOutOfRangeException.Create('DepositionTimeSec must be non-negative');
   if (Length(AConfig.MdProbes) > 0) or AConfig.UseTimeSlicedBlade then
     raise EGpuTransportError.Create('GPU transport does not support MdProbes or UseTimeSlicedBlade');
+  if AConfig.NumParticles > Int64(High(UINT)) then
+    raise EGpuTransportError.CreateFmt('GPU transport particle count %d exceeds 32-bit UINT dispatch limit',
+      [AConfig.NumParticles]);
 
   if (FFailAfter > 0) and (not FInSelfCheck) then
   begin
@@ -2334,7 +2337,10 @@ begin
   GridNy := AConfig.GridNy;
   if GridNy <= 0 then
     GridNy := 64;
-  NumCells := GridNx * GridNy;
+  NumCells64 := Int64(GridNx) * Int64(GridNy);
+  if (NumCells64 <= 0) or (NumCells64 > High(Integer)) then
+    raise EGpuTransportError.Create('GPU grid cell count exceeds integer range');
+  NumCells := Integer(NumCells64);
 
   CellAreaMm2 := (AConfig.Geometry.SubstrateWidthXMm / GridNx) *
     (AConfig.Geometry.SubstrateWidthYMm / GridNy);
@@ -2736,18 +2742,26 @@ begin
     Check(FDev.CreateShaderResourceView(ChannelsBuf, nil, ChannelsSRV), 'SRV(channels)');
     Check(FDev.CreateShaderResourceView(RacetrackBuf, nil, RacetrackSRV), 'SRV(racetrack)');
 
-    GridStride := NumSpecies + NumBatchSrc + 5;
-    CollisionSlot := NumCells * GridStride * 2;
-    PacketCounterSlot := CollisionSlot + 2;
-    EnergyLossSlotBase := NumCells * GridStride + 2;
-    GridAccumWordCount := (EnergyLossSlotBase + NUM_Z_SLICES) * 2;
-    if Int64(GridAccumWordCount) * 4 > MAX_BUFFER_BYTES then
+    GridStride64 := Int64(NumSpecies) + Int64(NumBatchSrc) + 5;
+    CollisionSlot64 := Int64(NumCells) * GridStride64 * 2;
+    PacketCounterSlot64 := CollisionSlot64 + 2;
+    EnergyLossSlotBase64 := Int64(NumCells) * GridStride64 + 2;
+    GridAccumWordCount64 := (EnergyLossSlotBase64 + Int64(NUM_Z_SLICES)) * 2;
+    GridAccumBytes64 := GridAccumWordCount64 * SizeOf(UInt32);
+    if (GridAccumWordCount64 <= 0) or (GridAccumWordCount64 > High(Integer)) or
+       (GridAccumBytes64 > MAX_BUFFER_BYTES) then
       raise EGpuTransportError.Create('GPU accumulation buffer exceeds maximum allocation size');
 
+    GridStride := Integer(GridStride64);
+    CollisionSlot := Integer(CollisionSlot64);
+    PacketCounterSlot := Integer(PacketCounterSlot64);
+    EnergyLossSlotBase := Integer(EnergyLossSlotBase64);
+    GridAccumWordCount := Integer(GridAccumWordCount64);
+
     SetLength(ZeroAccum, GridAccumWordCount);
-    GridAccumBuf := CreateStructuredBuffer(SizeOf(UInt32), GridAccumWordCount,
+    GridAccumBuf := CreateStructuredBuffer(SizeOf(UInt32), UINT(GridAccumWordCount),
       D3D11_BIND_UNORDERED_ACCESS, @ZeroAccum[0]);
-    GridAccumStage := CreateStagingBuffer(UINT(GridAccumWordCount * 4));
+    GridAccumStage := CreateStagingBuffer(UINT(GridAccumBytes64));
     Check(FDev.CreateUnorderedAccessView(GridAccumBuf, nil, GridAccumUAV), 'UAV(gridaccum)');
 
     if AConfig.RecordBladePackets then
@@ -3101,10 +3115,10 @@ begin
 
     if AConfig.RecordBladePackets then
     begin
+      if UInt64(AccumHost[PacketCounterSlot]) > UInt64(MaxBladePackets) then
+        raise EGpuTransportError.CreateFmt('Blade packet buffer overflow (%u > %d)',
+          [AccumHost[PacketCounterSlot], MaxBladePackets]);
       RawPktCount := Integer(AccumHost[PacketCounterSlot]);
-      if Int64(RawPktCount) > MaxBladePackets then
-        raise EGpuTransportError.CreateFmt('Blade packet buffer overflow (%d > %d)',
-          [RawPktCount, MaxBladePackets]);
       if RawPktCount > 0 then
       begin
         FillChar(Box, SizeOf(Box), 0);

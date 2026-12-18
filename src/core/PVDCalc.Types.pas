@@ -73,6 +73,7 @@ type
     procedure Jump;
   end;
 
+function IsDepositingMetalSpecies(AKind: TSpeciesKind; const AName: string): Boolean; inline;
 function NmToAngstrom(ANm: Double): Double; inline;
 function AngstromToNm(AAngstrom: Double): Double; inline;
 function MTorrToPa(AMTorr: Double): Double; inline;
@@ -235,6 +236,14 @@ begin
 end;
 {$IFDEF PVDCALC_HAD_Q}{$Q+}{$UNDEF PVDCALC_HAD_Q}{$ENDIF}
 {$IFDEF PVDCALC_HAD_R}{$R+}{$UNDEF PVDCALC_HAD_R}{$ENDIF}
+
+function IsDepositingMetalSpecies(AKind: TSpeciesKind; const AName: string): Boolean;
+begin
+  Result := (AKind = skTargetNeutral) and
+    (not SameText(AName, 'O')) and
+    (not SameText(AName, 'O-')) and
+    (not SameText(AName, 'N'));
+end;
 
 function NmToAngstrom(ANm: Double): Double;
 begin

@@ -163,6 +163,19 @@ begin
     Assert.IsTrue(Pos('inverted', LowerCase(StdOut + StdErr)) > 0,
       'validate error must mention inverted range');
 
+    BadProj := LoadProjectFromFile(DefaultPvdxPath);
+    SetLength(BadProj.FitBounds, 1);
+    BadProj.FitBounds[0].Param := fpRacetrackR0;
+    BadProj.FitBounds[0].SourceIndex := 0;
+    BadProj.FitBounds[0].Enabled := True;
+    BadProj.FitBounds[0].MinVal := 20.0;
+    BadProj.FitBounds[0].MaxVal := 40.0;
+    BadProj.FitBounds[0].InitVal := 30.0;
+    BadProjPath := TPath.Combine(TempRoot, 'no_datasets_fit.pvdx');
+    SaveProjectToFile(BadProj, BadProjPath);
+    Code := RunCliCapture(['fit', BadProjPath, '--out', TPath.Combine(TempRoot, 'fit_err_out')], StdOut, StdErr);
+    Assert.AreEqual(2, Code, 'fit raising EPvdOptimizeError must return exit code 2');
+
     MatLib := TMaterialLibrary.Create;
     try
       MatLib.LoadFromFile(ResolveDataFilePath('materials.json'));

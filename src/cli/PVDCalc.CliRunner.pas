@@ -178,27 +178,6 @@ begin
   Result := ResolveDataFilePath(ARelOrAbsPath);
 end;
 
-function ComputeMeanSubstrateMetalFlux(const ATransport: TTransportResult): Double;
-var
-  S, I, NumCells: Integer;
-  SumFlux: Double;
-begin
-  NumCells := ATransport.GridNx * ATransport.GridNy;
-  if NumCells <= 0 then
-    Exit(0.0);
-  SumFlux := 0.0;
-  for S := 0 to High(ATransport.SpeciesKinds) do
-  begin
-    if ATransport.SpeciesKinds[S] <> skTargetNeutral then
-      Continue;
-    if S > High(ATransport.FluxBySpecies) then
-      Continue;
-    for I := 0 to Min(NumCells - 1, High(ATransport.FluxBySpecies[S])) do
-      SumFlux := SumFlux + ATransport.FluxBySpecies[S][I];
-  end;
-  Result := SumFlux / NumCells;
-end;
-
 function ComputeProbeMetalFlux(const AProbe: TProbeEad3D;
   AFallbackMeanFlux: Double): Double;
 var
@@ -206,7 +185,7 @@ var
 begin
   Result := 0.0;
   for S := 0 to High(AProbe.Species) do
-    if AProbe.Species[S].Kind = skTargetNeutral then
+    if IsDepositingMetalSpecies(AProbe.Species[S].Kind, AProbe.Species[S].SpeciesName) then
       Result := Result + AProbe.Species[S].FluxMm2S;
   if Result <= 0.0 then
     Result := AFallbackMeanFlux;
@@ -1191,6 +1170,11 @@ begin
       WriteStreamLine(AErrStream, 'Validation error: ' + E.Message);
       Exit(2);
     end;
+    on E: EPvdOptimizeError do
+    begin
+      WriteStreamLine(AErrStream, 'Fit error: ' + E.Message);
+      Exit(2);
+    end;
   end;
 
   if not TDirectory.Exists(OutDir) then
@@ -1712,7 +1696,7 @@ begin
       SB.Free;
     end;
 
-    if not SameText(BladeRes.DeviceUsed, 'CPU') then
+    if StartsText('GPU:', BladeRes.DeviceUsed) then
       GpuShaderMode := TGpuTransportEvaluator.ShaderMode
     else
       GpuShaderMode := '';
@@ -1783,7 +1767,7 @@ begin
     end;
 
     SaveProjectToFile(SetRes.OptimizedProject, OptProjPath);
-    if not SameText(SetRes.DeviceUsed, 'CPU') then
+    if StartsText('GPU:', SetRes.DeviceUsed) then
       GpuShaderMode := TGpuTransportEvaluator.ShaderMode
     else
       GpuShaderMode := '';
