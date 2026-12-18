@@ -1355,7 +1355,7 @@ begin
   GpuActive := False;
   GpuEval := nil;
   try
-    if AUseGPU then
+    if AUseGPU and (not IsTerminated) then
     begin
       if TGpuTransportEvaluator.Available(AdapterName, ProbeErr) then
       begin
@@ -1381,73 +1381,83 @@ begin
     GBestX := Copy(X[0]);
     ABestX := Copy(X[0]);
     InitVelocities;
-    EvaluatePopulation;
-    ScoreAndUpdateBests(Improved);
-    Diversity := CalcDiversity;
-    ReportProgress(0);
-
-    for T := 1 to MaxIters do
+    if not IsTerminated then
     begin
-      if IsTerminated then
-        Break;
-      if (AOptions.Tolerance > 0.0) and (ABestCost <= AOptions.Tolerance) then
-        Break;
-
-      IterationsRun := T;
-      LevyScale := 0.01 + 0.09 * (1.0 - T / MaxIters);
-      if AOptions.UseConstriction then
-      begin
-        Omega := ConstrictionChi;
-        C1 := ConstrictionChi * 2.05;
-        C2 := ConstrictionChi * 2.05;
-      end
-      else
-      begin
-        Omega := 0.4 + 0.5 * (1.0 - T / MaxIters);
-        C1 := 1.4;
-        C2 := 1.4;
-      end;
-
-      LevyProb := Min(0.9, 0.3 + 0.4 * (1.0 - T / MaxIters) + 0.05 * JammingCount);
-      if MasterRng.NextDouble > LevyProb then
-        UpdatePsoStep
-      else
-        UpdateLfpsoStep;
-
       EvaluatePopulation;
-      ScoreAndUpdateBests(Improved);
-      Diversity := CalcDiversity;
-      WasShaken := False;
-
-      if AOptions.Shake and (JammingCount > JAMMING_MAX) and
-         ((Diversity < 0.01) or (JammingCount > JAMMING_MAX + 3)) then
+      if not IsTerminated then
       begin
-        WasShaken := True;
-        if ReInitCount > REINIT_MAX then
-        begin
-          ReInitCount := 0;
-          GBestX := Copy(ABestX);
-          GBestCost := ABestCost;
-          VMaxScale := VMAX_INIT_FRAC;
-          Ksxr := KSXR_INIT;
-        end
-        else
-        begin
-          if GBestCost < MaxDouble / (2.0 * K_CHISQR) then
-            GBestCost := GBestCost * K_CHISQR;
-          VMaxScale := VMaxScale * K_VMAX;
-          Ksxr := Ksxr * K_VMAX;
-          Inc(ReInitCount);
-        end;
-        LocalSeedAroundBest;
-        InitVelocities;
-        EvaluatePopulation;
         ScoreAndUpdateBests(Improved);
         Diversity := CalcDiversity;
-        JammingCount := 0;
-      end;
+        ReportProgress(0);
 
-      ReportProgress(T);
+        for T := 1 to MaxIters do
+        begin
+          if IsTerminated then
+            Break;
+          if (AOptions.Tolerance > 0.0) and (ABestCost <= AOptions.Tolerance) then
+            Break;
+
+          IterationsRun := T;
+          LevyScale := 0.01 + 0.09 * (1.0 - T / MaxIters);
+          if AOptions.UseConstriction then
+          begin
+            Omega := ConstrictionChi;
+            C1 := ConstrictionChi * 2.05;
+            C2 := ConstrictionChi * 2.05;
+          end
+          else
+          begin
+            Omega := 0.4 + 0.5 * (1.0 - T / MaxIters);
+            C1 := 1.4;
+            C2 := 1.4;
+          end;
+
+          LevyProb := Min(0.9, 0.3 + 0.4 * (1.0 - T / MaxIters) + 0.05 * JammingCount);
+          if MasterRng.NextDouble > LevyProb then
+            UpdatePsoStep
+          else
+            UpdateLfpsoStep;
+
+          EvaluatePopulation;
+          if IsTerminated then
+            Break;
+          ScoreAndUpdateBests(Improved);
+          Diversity := CalcDiversity;
+          WasShaken := False;
+
+          if AOptions.Shake and (JammingCount > JAMMING_MAX) and
+             ((Diversity < 0.01) or (JammingCount > JAMMING_MAX + 3)) then
+          begin
+            WasShaken := True;
+            if ReInitCount > REINIT_MAX then
+            begin
+              ReInitCount := 0;
+              GBestX := Copy(ABestX);
+              GBestCost := ABestCost;
+              VMaxScale := VMAX_INIT_FRAC;
+              Ksxr := KSXR_INIT;
+            end
+            else
+            begin
+              if GBestCost < MaxDouble / (2.0 * K_CHISQR) then
+                GBestCost := GBestCost * K_CHISQR;
+              VMaxScale := VMaxScale * K_VMAX;
+              Ksxr := Ksxr * K_VMAX;
+              Inc(ReInitCount);
+            end;
+            LocalSeedAroundBest;
+            InitVelocities;
+            EvaluatePopulation;
+            if IsTerminated then
+              Break;
+            ScoreAndUpdateBests(Improved);
+            Diversity := CalcDiversity;
+            JammingCount := 0;
+          end;
+
+          ReportProgress(T);
+        end;
+      end;
     end;
   finally
     FreeAndNil(GpuEval);
@@ -2356,15 +2366,23 @@ begin
     OptProj := CloneProjectArrays(AProject);
   end;
 
-  SetLength(Summaries, Length(Datasets));
-  Result.BestChi2 := 0.0;
-  for I := 0 to High(Datasets) do
+  if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
   begin
-    SwarmRes.BestCost := EvaluateSingleDataset(Datasets[I], OptProj, BaseMats,
-      AProjectDir, FitParticles, RelSigma, AProject.Simulation.NumThreads,
-      nil, DummyFault, Summaries[I]);
-    Summaries[I].WeightedChi2 := (Datasets[I].Spec.Weight / SumWeights) * SwarmRes.BestCost;
-    Result.BestChi2 := Result.BestChi2 + Summaries[I].WeightedChi2;
+    Result.BestChi2 := SwarmRes.BestCost;
+    Summaries := nil;
+  end
+  else
+  begin
+    SetLength(Summaries, Length(Datasets));
+    Result.BestChi2 := 0.0;
+    for I := 0 to High(Datasets) do
+    begin
+      SwarmRes.BestCost := EvaluateSingleDataset(Datasets[I], OptProj, BaseMats,
+        AProjectDir, FitParticles, RelSigma, AProject.Simulation.NumThreads,
+        nil, DummyFault, Summaries[I]);
+      Summaries[I].WeightedChi2 := (Datasets[I].Spec.Weight / SumWeights) * SwarmRes.BestCost;
+      Result.BestChi2 := Result.BestChi2 + Summaries[I].WeightedChi2;
+    end;
   end;
 
   SetLength(Result.FittedParams, Length(EnabledBounds));
@@ -3367,10 +3385,13 @@ begin
     OptProj := CloneProjectArrays(AProject);
   end;
 
-  Result.BestCost := EvaluateSetpointCandidate(OptProj, Mats, ATargets,
-    Particles, BaseSeed, nil, DummyFault,
-    Result.AchievedRateAngstromPerS, Result.AchievedNonUniformityPct,
-    Result.AchievedDepEnergyEv, Result.AchievedIonToNeutralRatio);
+  if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
+    Result.BestCost := SwarmRes.BestCost
+  else
+    Result.BestCost := EvaluateSetpointCandidate(OptProj, Mats, ATargets,
+      Particles, BaseSeed, nil, DummyFault,
+      Result.AchievedRateAngstromPerS, Result.AchievedNonUniformityPct,
+      Result.AchievedDepEnergyEv, Result.AchievedIonToNeutralRatio);
   Result.IterationsRun := SwarmRes.IterationsRun;
   Result.DeviceUsed := SwarmRes.DeviceUsed;
   Result.GpuError := SwarmRes.GpuError;

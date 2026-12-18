@@ -47,6 +47,8 @@ type
     procedure LoadFromFile(const APath: string);
     function FindBySymbol(const ASymbol: string; out AEntry: TMaterialEntry): Boolean;
     function ListSymbols: TArray<string>;
+    function Count: Integer;
+    function GetEntries: TArray<TMaterialEntry>;
   end;
 
 implementation
@@ -246,6 +248,16 @@ begin
   SetLength(Result, FEntries.Count);
   for I := 0 to FEntries.Count - 1 do
     Result[I] := FEntries[I].Symbol;
+end;
+
+function TMaterialLibrary.Count: Integer;
+begin
+  Result := FEntries.Count;
+end;
+
+function TMaterialLibrary.GetEntries: TArray<TMaterialEntry>;
+begin
+  Result := FEntries.ToArray;
 end;
 
 end.

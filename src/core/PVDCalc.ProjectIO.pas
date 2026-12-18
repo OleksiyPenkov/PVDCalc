@@ -170,6 +170,8 @@ type
 function FitParamIdToStr(AParam: TFitParamId): string;
 function TryStrToFitParamId(const AStr: string; out AParam: TFitParamId): Boolean;
 function CreateDefaultAdsC310Project: TPvdProject;
+function ProjectToJsonObject(const AProject: TPvdProject): TJSONObject;
+function LoadProjectFromJsonObject(const ARoot: TJSONObject): TPvdProject;
 function LoadProjectFromFile(const AFilePath: string): TPvdProject;
 procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
 function ValidateProject(const AProject: TPvdProject; out AErrors: TArray<string>): Boolean;
@@ -591,23 +593,21 @@ begin
   Result.Lfpso := DefaultLfpsoOptions;
 end;
 
-procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
+function ProjectToJsonObject(const AProject: TPvdProject): TJSONObject;
 var
-  Root, ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj, LfpsoObj: TJSONObject;
+  ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj, LfpsoObj: TJSONObject;
   SrcObj, PoseObj, ProbeObj, CalObj, BoundObj: TJSONObject;
   SourcesArr, ProbesArr, CalArr, BoundsArr: TJSONArray;
   I: Integer;
-  ParentDir, JsonText: string;
-  Utf8NoBom: TUTF8Encoding;
 begin
-  Root := TJSONObject.Create;
+  Result := TJSONObject.Create;
   try
     if AProject.SchemaVersion > 0 then
-      Root.AddPair('schema_version', TJSONNumber.Create(AProject.SchemaVersion))
+      Result.AddPair('schema_version', TJSONNumber.Create(AProject.SchemaVersion))
     else
-      Root.AddPair('schema_version', TJSONNumber.Create(PVDX_SCHEMA_VERSION));
-    Root.AddPair('units', PVDX_UNITS_TAG);
-    Root.AddPair('name', AProject.Name);
+      Result.AddPair('schema_version', TJSONNumber.Create(PVDX_SCHEMA_VERSION));
+    Result.AddPair('units', PVDX_UNITS_TAG);
+    Result.AddPair('name', AProject.Name);
 
     ChamberObj := TJSONObject.Create;
     ChamberObj.AddPair('chamber_radius_mm', TJSONNumber.Create(AProject.Chamber.ChamberRadiusMm));
@@ -624,9 +624,9 @@ begin
     ChamberObj.AddPair('blade_enabled', TJSONBool.Create(AProject.Chamber.BladeEnabled));
     ChamberObj.AddPair('blade_gap_z_mm', TJSONNumber.Create(AProject.Chamber.BladeGapZMm));
     ChamberObj.AddPair('blade_edge_x_mm', TJSONNumber.Create(AProject.Chamber.BladeEdgeXMm));
-    Root.AddPair('chamber', ChamberObj);
+    Result.AddPair('chamber', ChamberObj);
 
-    Root.AddPair('source_mode', SourceModeToStr(AProject.SourceMode));
+    Result.AddPair('source_mode', SourceModeToStr(AProject.SourceMode));
 
     SourcesArr := TJSONArray.Create;
     for I := 0 to High(AProject.Sources) do
@@ -654,7 +654,7 @@ begin
       SrcObj.AddPair('neg_ion_yield_override', TJSONNumber.Create(AProject.Sources[I].NegIonYieldOverride));
       SourcesArr.AddElement(SrcObj);
     end;
-    Root.AddPair('sources', SourcesArr);
+    Result.AddPair('sources', SourcesArr);
 
     GasObj := TJSONObject.Create;
     GasObj.AddPair('pressure_Ar_mTorr', TJSONNumber.Create(AProject.Gas.PressureArMTorr));
@@ -666,7 +666,7 @@ begin
     GasObj.AddPair('pump_speed_Lps', TJSONNumber.Create(AProject.Gas.PumpSpeedLps));
     GasObj.AddPair('gas_temp_K', TJSONNumber.Create(AProject.Gas.GasTempK));
     GasObj.AddPair('rarefaction_alpha', TJSONNumber.Create(AProject.Gas.RarefactionAlpha));
-    Root.AddPair('gas', GasObj);
+    Result.AddPair('gas', GasObj);
 
     ReactiveObj := TJSONObject.Create;
     ReactiveObj.AddPair('enabled', TJSONBool.Create(AProject.Reactive.Enabled));
@@ -679,7 +679,7 @@ begin
     ReactiveObj.AddPair('alpha_target_N2', TJSONNumber.Create(AProject.Reactive.AlphaTargetN2));
     ReactiveObj.AddPair('alpha_wall_N2', TJSONNumber.Create(AProject.Reactive.AlphaWallN2));
     ReactiveObj.AddPair('yield_voltage_exp', TJSONNumber.Create(AProject.Reactive.YieldVoltageExp));
-    Root.AddPair('reactive', ReactiveObj);
+    Result.AddPair('reactive', ReactiveObj);
 
     SubObj := TJSONObject.Create;
     SubObj.AddPair('width_x_mm', TJSONNumber.Create(AProject.Substrate.WidthXMm));
@@ -696,7 +696,7 @@ begin
     SubObj.AddPair('bias_duty', TJSONNumber.Create(AProject.Substrate.BiasDuty));
     SubObj.AddPair('include_resputtering', TJSONBool.Create(AProject.Substrate.IncludeResputtering));
     SubObj.AddPair('include_ion_bias_resputtering', TJSONBool.Create(AProject.Substrate.IncludeIonBiasResputtering));
-    Root.AddPair('substrate', SubObj);
+    Result.AddPair('substrate', SubObj);
 
     PlasmaObj := TJSONObject.Create;
     PlasmaObj.AddPair('Vp0_V', TJSONNumber.Create(AProject.Plasma.Vp0V));
@@ -705,7 +705,7 @@ begin
     PlasmaObj.AddPair('metal_ion_frac', TJSONNumber.Create(AProject.Plasma.MetalIonFrac));
     PlasmaObj.AddPair('dissoc_O2_frac', TJSONNumber.Create(AProject.Plasma.DissocO2Frac));
     PlasmaObj.AddPair('dissoc_N2_frac', TJSONNumber.Create(AProject.Plasma.DissocN2Frac));
-    Root.AddPair('plasma', PlasmaObj);
+    Result.AddPair('plasma', PlasmaObj);
 
     ProbesArr := TJSONArray.Create;
     for I := 0 to High(AProject.MdProbes) do
@@ -717,12 +717,12 @@ begin
       ProbeObj.AddPair('radius_mm', TJSONNumber.Create(AProject.MdProbes[I].RadiusMm));
       ProbesArr.AddElement(ProbeObj);
     end;
-    Root.AddPair('md_probes', ProbesArr);
+    Result.AddPair('md_probes', ProbesArr);
 
     TrajObj := TJSONObject.Create;
     TrajObj.AddPair('times_sec', WriteDoubleArray(AProject.BladeTrajectory.TimesSec));
     TrajObj.AddPair('blade_pos_x_mm', WriteDoubleArray(AProject.BladeTrajectory.BladePosXMm));
-    Root.AddPair('blade_trajectory', TrajObj);
+    Result.AddPair('blade_trajectory', TrajObj);
 
     SimObj := TJSONObject.Create;
     SimObj.AddPair('potential', PotentialModelToStr(AProject.Simulation.Potential));
@@ -737,7 +737,7 @@ begin
     SimObj.AddPair('seed', TJSONNumber.Create(AProject.Simulation.Seed));
     SimObj.AddPair('num_threads', TJSONNumber.Create(AProject.Simulation.NumThreads));
     SimObj.AddPair('use_gpu', TJSONBool.Create(AProject.Simulation.UseGPU));
-    Root.AddPair('simulation', SimObj);
+    Result.AddPair('simulation', SimObj);
 
     CalArr := TJSONArray.Create;
     for I := 0 to High(AProject.CalibrationDatasets) do
@@ -763,7 +763,7 @@ begin
       CalObj.AddPair('bias_V_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].BiasVOverride));
       CalArr.AddElement(CalObj);
     end;
-    Root.AddPair('calibration_datasets', CalArr);
+    Result.AddPair('calibration_datasets', CalArr);
 
     BoundsArr := TJSONArray.Create;
     for I := 0 to High(AProject.FitBounds) do
@@ -778,7 +778,7 @@ begin
       BoundObj.AddPair('log_scale', TJSONBool.Create(AProject.FitBounds[I].LogScale));
       BoundsArr.AddElement(BoundObj);
     end;
-    Root.AddPair('fit_bounds', BoundsArr);
+    Result.AddPair('fit_bounds', BoundsArr);
 
     LfpsoObj := TJSONObject.Create;
     LfpsoObj.AddPair('population', TJSONNumber.Create(AProject.Lfpso.Population));
@@ -788,8 +788,21 @@ begin
     LfpsoObj.AddPair('rel_sigma', TJSONNumber.Create(AProject.Lfpso.RelSigma));
     LfpsoObj.AddPair('use_constriction', TJSONBool.Create(AProject.Lfpso.UseConstriction));
     LfpsoObj.AddPair('shake', TJSONBool.Create(AProject.Lfpso.Shake));
-    Root.AddPair('lfpso', LfpsoObj);
+    Result.AddPair('lfpso', LfpsoObj);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
 
+procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
+var
+  Root: TJSONObject;
+  ParentDir, JsonText: string;
+  Utf8NoBom: TUTF8Encoding;
+begin
+  Root := ProjectToJsonObject(AProject);
+  try
     JsonText := Root.Format(2) + sLineBreak;
     ParentDir := TPath.GetDirectoryName(AFilePath);
     if (ParentDir <> '') and (not TDirectory.Exists(ParentDir)) then
@@ -806,14 +819,262 @@ begin
   end;
 end;
 
-function LoadProjectFromFile(const AFilePath: string): TPvdProject;
+function LoadProjectFromJsonObject(const ARoot: TJSONObject): TPvdProject;
 var
-  Content, EnumStr: string;
-  JsonVal: TJSONValue;
-  Root, ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj, LfpsoObj: TJSONObject;
+  EnumStr: string;
+  ChamberObj, GasObj, ReactiveObj, SubObj, PlasmaObj, TrajObj, SimObj, LfpsoObj: TJSONObject;
   SrcObj, PoseObj, ProbeObj, CalObj, BoundObj: TJSONObject;
   SourcesArr, ProbesArr, CalArr, BoundsArr: TJSONArray;
   I: Integer;
+begin
+  if ARoot = nil then
+    raise EArgumentException.Create('Project JSON root must not be nil');
+
+  Result := Default(TPvdProject);
+  Result.Lfpso := DefaultLfpsoOptions;
+  Result.SchemaVersion := ReadJsonInt(ARoot, 'schema_version', PVDX_SCHEMA_VERSION);
+  Result.Name := ReadJsonString(ARoot, 'name', '');
+  Result.SourceMode := StrToSourceMode(ReadJsonString(ARoot, 'source_mode', 'sequential'));
+
+  SubObj := ARoot.GetValue<TJSONObject>('substrate', nil);
+  if SubObj <> nil then
+  begin
+    Result.Substrate.WidthXMm := ReadJsonDouble(SubObj, 'width_x_mm', 0.0);
+    Result.Substrate.WidthYMm := ReadJsonDouble(SubObj, 'width_y_mm', 0.0);
+    Result.Substrate.HolderAreaMm2 := ReadJsonDouble(SubObj, 'A_holder_mm2', 0.0);
+    Result.Substrate.Motion := StrToSubstrateMotion(ReadJsonString(SubObj, 'motion', 'static'));
+    Result.Substrate.IsInsulating := ReadJsonBool(SubObj, 'is_insulating', False);
+    Result.Substrate.ThicknessMm := ReadJsonDouble(SubObj, 'thickness_mm', 0.0);
+    Result.Substrate.EpsilonR := ReadJsonDouble(SubObj, 'epsilon_r', 1.0);
+    Result.Substrate.BiasMode := StrToBiasMode(ReadJsonString(SubObj, 'bias_mode', 'floating'));
+    Result.Substrate.BiasV := ReadJsonDouble(SubObj, 'bias_V', 0.0);
+    Result.Substrate.BiasOffV := ReadJsonDouble(SubObj, 'bias_V_off', 0.0);
+    Result.Substrate.BiasFreqKHz := ReadJsonDouble(SubObj, 'bias_freq_kHz', 0.0);
+    Result.Substrate.BiasDuty := ReadJsonDouble(SubObj, 'bias_duty', 0.5);
+    Result.Substrate.IncludeResputtering := ReadJsonBool(SubObj, 'include_resputtering', True);
+    Result.Substrate.IncludeIonBiasResputtering := ReadJsonBool(SubObj, 'include_ion_bias_resputtering', False);
+  end;
+
+  ChamberObj := ARoot.GetValue<TJSONObject>('chamber', nil);
+  if ChamberObj <> nil then
+  begin
+    Result.Chamber.ChamberRadiusMm := ReadJsonDouble(ChamberObj, 'chamber_radius_mm', 0.0);
+    Result.Chamber.ChamberHeightMm := ReadJsonDouble(ChamberObj, 'chamber_height_mm', 0.0);
+    Result.Chamber.WallAreaMm2 := ReadJsonDouble(ChamberObj, 'A_wall_mm2', 0.0);
+    Result.Chamber.ChimneyEnabled := ReadJsonBool(ChamberObj, 'chimney_enabled', False);
+    Result.Chamber.ChimneyRadiusMm := ReadJsonDouble(ChamberObj, 'chimney_radius_mm', 0.0);
+    Result.Chamber.ChimneyHeightMm := ReadJsonDouble(ChamberObj, 'chimney_height_mm', 0.0);
+    Result.Chamber.ShutterOpen := ReadJsonBool(ChamberObj, 'shutter_open', True);
+    Result.Chamber.ShutterZMm := ReadJsonDouble(ChamberObj, 'shutter_z_mm', 0.0);
+    Result.Chamber.SubstrateWidthXMm := ReadJsonDouble(ChamberObj, 'substrate_width_x_mm',
+      Result.Substrate.WidthXMm);
+    Result.Chamber.SubstrateWidthYMm := ReadJsonDouble(ChamberObj, 'substrate_width_y_mm',
+      Result.Substrate.WidthYMm);
+    Result.Chamber.HolderAreaMm2 := ReadJsonDouble(ChamberObj, 'A_holder_mm2',
+      Result.Substrate.HolderAreaMm2);
+    Result.Chamber.BladeEnabled := ReadJsonBool(ChamberObj, 'blade_enabled', False);
+    Result.Chamber.BladeGapZMm := ReadJsonDouble(ChamberObj, 'blade_gap_z_mm', 0.0);
+    Result.Chamber.BladeEdgeXMm := ReadJsonDouble(ChamberObj, 'blade_edge_x_mm', 0.0);
+  end;
+
+  if Result.Substrate.WidthXMm <= 0.0 then
+    Result.Substrate.WidthXMm := Result.Chamber.SubstrateWidthXMm;
+  if Result.Substrate.WidthYMm <= 0.0 then
+    Result.Substrate.WidthYMm := Result.Chamber.SubstrateWidthYMm;
+  if Result.Substrate.HolderAreaMm2 <= 0.0 then
+    Result.Substrate.HolderAreaMm2 := Result.Chamber.HolderAreaMm2;
+
+  SourcesArr := ARoot.GetValue<TJSONArray>('sources', nil);
+  if SourcesArr <> nil then
+  begin
+    SetLength(Result.Sources, SourcesArr.Count);
+    for I := 0 to SourcesArr.Count - 1 do
+    begin
+      if not (SourcesArr.Items[I] is TJSONObject) then
+        Continue;
+      SrcObj := SourcesArr.Items[I] as TJSONObject;
+      Result.Sources[I].Name := ReadJsonString(SrcObj, 'name', '');
+      Result.Sources[I].Kind := StrToSourceKind(ReadJsonString(SrcObj, 'kind', 'magnetron'));
+      Result.Sources[I].MaterialSymbol := ReadJsonString(SrcObj, 'material_symbol', '');
+      Result.Sources[I].Pose.Kind := Result.Sources[I].Kind;
+      PoseObj := SrcObj.GetValue<TJSONObject>('pose', nil);
+      if PoseObj <> nil then
+      begin
+        Result.Sources[I].Pose.CenterXMm := ReadJsonDouble(PoseObj, 'center_x_mm', 0.0);
+        Result.Sources[I].Pose.CenterYMm := ReadJsonDouble(PoseObj, 'center_y_mm', 0.0);
+        Result.Sources[I].Pose.LiftZMm := ReadJsonDouble(PoseObj, 'lift_z_mm', 0.0);
+        Result.Sources[I].Pose.TiltThetaRad := ReadJsonDouble(PoseObj, 'tilt_theta_rad', 0.0);
+        Result.Sources[I].Pose.TiltPhiRad := ReadJsonDouble(PoseObj, 'tilt_phi_rad', 0.0);
+        Result.Sources[I].Pose.TargetRadiusMm := ReadJsonDouble(PoseObj, 'target_radius_mm', 0.0);
+      end;
+      Result.Sources[I].UseImportedBField := ReadJsonBool(SrcObj, 'use_imported_b_field', False);
+      Result.Sources[I].BFieldCsvPath := ReadJsonString(SrcObj, 'b_field_csv_path', '');
+      Result.Sources[I].RacetrackR0Mm := ReadJsonDouble(SrcObj, 'racetrack_r0_mm', 0.0);
+      Result.Sources[I].RacetrackSigmaRMm := ReadJsonDouble(SrcObj, 'racetrack_sigma_r_mm', 0.0);
+      Result.Sources[I].IonCurrentA := ReadJsonDouble(SrcObj, 'ion_current_A', 0.0);
+      Result.Sources[I].DischargePowerW := ReadJsonDouble(SrcObj, 'discharge_power_W', 0.0);
+      Result.Sources[I].NegIonYieldOverride := ReadJsonDouble(SrcObj, 'neg_ion_yield_override', -1.0);
+    end;
+  end;
+
+  GasObj := ARoot.GetValue<TJSONObject>('gas', nil);
+  if GasObj <> nil then
+  begin
+    Result.Gas.PressureArMTorr := ReadJsonDouble(GasObj, 'pressure_Ar_mTorr', 0.0);
+    Result.Gas.PressureO2MTorr := ReadJsonDouble(GasObj, 'pressure_O2_mTorr', 0.0);
+    Result.Gas.PressureN2MTorr := ReadJsonDouble(GasObj, 'pressure_N2_mTorr', 0.0);
+    Result.Gas.FlowArSccm := ReadJsonDouble(GasObj, 'flow_Ar_sccm', 0.0);
+    Result.Gas.FlowO2Sccm := ReadJsonDouble(GasObj, 'flow_O2_sccm', 0.0);
+    Result.Gas.FlowN2Sccm := ReadJsonDouble(GasObj, 'flow_N2_sccm', 0.0);
+    Result.Gas.PumpSpeedLps := ReadJsonDouble(GasObj, 'pump_speed_Lps', 0.0);
+    Result.Gas.GasTempK := ReadJsonDouble(GasObj, 'gas_temp_K', 300.0);
+    Result.Gas.RarefactionAlpha := ReadJsonDouble(GasObj, 'rarefaction_alpha', 0.0);
+  end;
+
+  ReactiveObj := ARoot.GetValue<TJSONObject>('reactive', nil);
+  if ReactiveObj <> nil then
+  begin
+    Result.Reactive.Enabled := ReadJsonBool(ReactiveObj, 'enabled', False);
+    Result.Reactive.InitThetaO := ReadJsonDouble(ReactiveObj, 'init_theta_O', 0.0);
+    Result.Reactive.InitThetaN := ReadJsonDouble(ReactiveObj, 'init_theta_N', 0.0);
+    Result.Reactive.OxideOverNitrideDisplacementRate :=
+      ReadJsonDouble(ReactiveObj, 'oxide_over_nitride_displacement_rate', 1.0);
+    Result.Reactive.AlphaTargetO2 := ReadJsonDouble(ReactiveObj, 'alpha_target_O2', 0.0);
+    Result.Reactive.AlphaWallO2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_O2', 0.0);
+    Result.Reactive.AlphaTargetN2 := ReadJsonDouble(ReactiveObj, 'alpha_target_N2', 0.0);
+    Result.Reactive.AlphaWallN2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_N2', 0.0);
+    Result.Reactive.YieldVoltageExp := ReadJsonDouble(ReactiveObj, 'yield_voltage_exp', 0.0);
+  end;
+
+  PlasmaObj := ARoot.GetValue<TJSONObject>('plasma', nil);
+  if PlasmaObj <> nil then
+  begin
+    Result.Plasma.Vp0V := ReadJsonDouble(PlasmaObj, 'Vp0_V', 15.0);
+    Result.Plasma.ElectronTempEv := ReadJsonDouble(PlasmaObj, 'electron_temp_eV', 2.5);
+    Result.Plasma.NiScale := ReadJsonDouble(PlasmaObj, 'ni_scale', 1.0e16);
+    Result.Plasma.MetalIonFrac := ReadJsonDouble(PlasmaObj, 'metal_ion_frac', 0.0);
+    Result.Plasma.DissocO2Frac := ReadJsonDouble(PlasmaObj, 'dissoc_O2_frac', 0.0);
+    Result.Plasma.DissocN2Frac := ReadJsonDouble(PlasmaObj, 'dissoc_N2_frac', 0.0);
+  end;
+
+  ProbesArr := ARoot.GetValue<TJSONArray>('md_probes', nil);
+  if ProbesArr <> nil then
+  begin
+    SetLength(Result.MdProbes, ProbesArr.Count);
+    for I := 0 to ProbesArr.Count - 1 do
+    begin
+      if not (ProbesArr.Items[I] is TJSONObject) then
+        Continue;
+      ProbeObj := ProbesArr.Items[I] as TJSONObject;
+      Result.MdProbes[I].Name := ReadJsonString(ProbeObj, 'name', '');
+      Result.MdProbes[I].XMm := ReadJsonDouble(ProbeObj, 'x_mm', 0.0);
+      Result.MdProbes[I].YMm := ReadJsonDouble(ProbeObj, 'y_mm', 0.0);
+      Result.MdProbes[I].RadiusMm := ReadJsonDouble(ProbeObj, 'radius_mm', 1.0);
+    end;
+  end;
+
+  TrajObj := ARoot.GetValue<TJSONObject>('blade_trajectory', nil);
+  if TrajObj <> nil then
+  begin
+    Result.BladeTrajectory.TimesSec := ReadJsonDoubleArray(TrajObj, 'times_sec');
+    Result.BladeTrajectory.BladePosXMm := ReadJsonDoubleArray(TrajObj, 'blade_pos_x_mm');
+  end;
+
+  SimObj := ARoot.GetValue<TJSONObject>('simulation', nil);
+  if SimObj <> nil then
+  begin
+    Result.Simulation.Potential := StrToPotentialModel(ReadJsonString(SimObj, 'potential', 'ZBL'));
+    Result.Simulation.ChiMinDeg := ReadJsonDouble(SimObj, 'chi_min_deg', 0.5);
+    Result.Simulation.GridNx := ReadJsonInt(SimObj, 'grid_nx', 40);
+    Result.Simulation.GridNy := ReadJsonInt(SimObj, 'grid_ny', 40);
+    Result.Simulation.NumParticles := ReadJsonInt64(SimObj, 'num_particles', 100000);
+    Result.Simulation.DepositionTimeSec := ReadJsonDouble(SimObj, 'deposition_time_sec', 60.0);
+    Result.Simulation.RecordBladePackets := ReadJsonBool(SimObj, 'record_blade_packets', False);
+    Result.Simulation.UseTimeSlicedBlade := ReadJsonBool(SimObj, 'use_time_sliced_blade', False);
+    Result.Simulation.SplitMolecularImpacts := ReadJsonBool(SimObj, 'split_molecular_impacts', True);
+    Result.Simulation.Seed := ReadJsonUInt64(SimObj, 'seed', 42);
+    Result.Simulation.NumThreads := ReadJsonInt(SimObj, 'num_threads', 0);
+    Result.Simulation.UseGPU := ReadJsonBool(SimObj, 'use_gpu', False);
+  end;
+
+  CalArr := ARoot.GetValue<TJSONArray>('calibration_datasets', nil);
+  if CalArr <> nil then
+  begin
+    SetLength(Result.CalibrationDatasets, CalArr.Count);
+    for I := 0 to CalArr.Count - 1 do
+    begin
+      if not (CalArr.Items[I] is TJSONObject) then
+        Continue;
+      CalObj := CalArr.Items[I] as TJSONObject;
+      Result.CalibrationDatasets[I].Name := ReadJsonString(CalObj, 'name', '');
+      EnumStr := ReadJsonString(CalObj, 'kind', 'profilm_profile');
+      if not TryStrToCalDatasetKind(EnumStr, Result.CalibrationDatasets[I].Kind) then
+        raise EArgumentException.CreateFmt(
+          'Unknown calibration dataset kind "%s" at calibration_datasets[%d]', [EnumStr, I]);
+      Result.CalibrationDatasets[I].Enabled := ReadJsonBool(CalObj, 'enabled', True);
+      Result.CalibrationDatasets[I].Weight := ReadJsonDouble(CalObj, 'weight', 1.0);
+      Result.CalibrationDatasets[I].FilePath := ReadJsonString(CalObj, 'file_path', '');
+      Result.CalibrationDatasets[I].TelemetryLogPath := ReadJsonString(CalObj, 'telemetry_log_path', '');
+      Result.CalibrationDatasets[I].RecipePath := ReadJsonString(CalObj, 'recipe_path', '');
+      Result.CalibrationDatasets[I].PsuChannel := ReadJsonString(CalObj, 'psu_channel', '');
+      Result.CalibrationDatasets[I].TargetLayerMaterial := ReadJsonString(CalObj, 'target_layer_material', '');
+      EnumStr := ReadJsonString(CalObj, 'gas_mfc1', 'auto');
+      if not TryStrToAdsGasRole(EnumStr, Result.CalibrationDatasets[I].GasMfc1) then
+        raise EArgumentException.CreateFmt(
+          'Unknown gas role "%s" at calibration_datasets[%d].gas_mfc1', [EnumStr, I]);
+      EnumStr := ReadJsonString(CalObj, 'gas_mfc4', 'auto');
+      if not TryStrToAdsGasRole(EnumStr, Result.CalibrationDatasets[I].GasMfc4) then
+        raise EArgumentException.CreateFmt(
+          'Unknown gas role "%s" at calibration_datasets[%d].gas_mfc4', [EnumStr, I]);
+      Result.CalibrationDatasets[I].LiftZMmOverride := ReadJsonDouble(CalObj, 'lift_z_mm_override', 0.0);
+      Result.CalibrationDatasets[I].PressureArMTorrOverride := ReadJsonDouble(CalObj, 'pressure_Ar_mTorr_override', 0.0);
+      Result.CalibrationDatasets[I].DischargePowerWOverride := ReadJsonDouble(CalObj, 'discharge_power_W_override', 0.0);
+      Result.CalibrationDatasets[I].IonCurrentAOverride := ReadJsonDouble(CalObj, 'ion_current_A_override', 0.0);
+      Result.CalibrationDatasets[I].DepositionTimeSecOverride := ReadJsonDouble(CalObj, 'deposition_time_sec_override', 0.0);
+      Result.CalibrationDatasets[I].HasBiasVOverride := ReadJsonBool(CalObj, 'has_bias_V_override', False);
+      Result.CalibrationDatasets[I].BiasVOverride := ReadJsonDouble(CalObj, 'bias_V_override', 0.0);
+    end;
+  end;
+
+  BoundsArr := ARoot.GetValue<TJSONArray>('fit_bounds', nil);
+  if BoundsArr <> nil then
+  begin
+    SetLength(Result.FitBounds, BoundsArr.Count);
+    for I := 0 to BoundsArr.Count - 1 do
+    begin
+      if not (BoundsArr.Items[I] is TJSONObject) then
+        Continue;
+      BoundObj := BoundsArr.Items[I] as TJSONObject;
+      EnumStr := ReadJsonString(BoundObj, 'param', '');
+      if not TryStrToFitParamId(EnumStr, Result.FitBounds[I].Param) then
+        raise EArgumentException.CreateFmt(
+          'Unknown fit parameter "%s" at fit_bounds[%d]', [EnumStr, I]);
+      Result.FitBounds[I].SourceIndex := ReadJsonInt(BoundObj, 'source_index', 0);
+      Result.FitBounds[I].Enabled := ReadJsonBool(BoundObj, 'enabled', True);
+      Result.FitBounds[I].MinVal := ReadJsonDoubleAny(BoundObj, ['min', 'min_val'], 0.0);
+      Result.FitBounds[I].MaxVal := ReadJsonDoubleAny(BoundObj, ['max', 'max_val'], 0.0);
+      Result.FitBounds[I].InitVal := ReadJsonDoubleAny(BoundObj, ['init', 'init_val'], 0.0);
+      Result.FitBounds[I].LogScale := ReadJsonBool(BoundObj, 'log_scale', False);
+    end;
+  end;
+
+  LfpsoObj := ARoot.GetValue<TJSONObject>('lfpso', nil);
+  if LfpsoObj <> nil then
+  begin
+    Result.Lfpso.Population := ReadJsonInt(LfpsoObj, 'population', Result.Lfpso.Population);
+    Result.Lfpso.MaxIterations := ReadJsonInt(LfpsoObj, 'max_iterations', Result.Lfpso.MaxIterations);
+    Result.Lfpso.Tolerance := ReadJsonDouble(LfpsoObj, 'tolerance', Result.Lfpso.Tolerance);
+    Result.Lfpso.FitParticles := ReadJsonInt64(LfpsoObj, 'fit_particles', Result.Lfpso.FitParticles);
+    Result.Lfpso.RelSigma := ReadJsonDouble(LfpsoObj, 'rel_sigma', Result.Lfpso.RelSigma);
+    Result.Lfpso.UseConstriction := ReadJsonBool(LfpsoObj, 'use_constriction', Result.Lfpso.UseConstriction);
+    Result.Lfpso.Shake := ReadJsonBool(LfpsoObj, 'shake', Result.Lfpso.Shake);
+  end;
+end;
+
+function LoadProjectFromFile(const AFilePath: string): TPvdProject;
+var
+  Content: string;
+  JsonVal: TJSONValue;
 begin
   if not TFile.Exists(AFilePath) then
     raise EFileNotFoundException.CreateFmt('Project file not found: %s', [AFilePath]);
@@ -827,246 +1088,7 @@ begin
   end;
 
   try
-    Root := JsonVal as TJSONObject;
-    Result := Default(TPvdProject);
-    Result.Lfpso := DefaultLfpsoOptions;
-    Result.SchemaVersion := ReadJsonInt(Root, 'schema_version', PVDX_SCHEMA_VERSION);
-    Result.Name := ReadJsonString(Root, 'name', '');
-    Result.SourceMode := StrToSourceMode(ReadJsonString(Root, 'source_mode', 'sequential'));
-
-    SubObj := Root.GetValue<TJSONObject>('substrate', nil);
-    if SubObj <> nil then
-    begin
-      Result.Substrate.WidthXMm := ReadJsonDouble(SubObj, 'width_x_mm', 0.0);
-      Result.Substrate.WidthYMm := ReadJsonDouble(SubObj, 'width_y_mm', 0.0);
-      Result.Substrate.HolderAreaMm2 := ReadJsonDouble(SubObj, 'A_holder_mm2', 0.0);
-      Result.Substrate.Motion := StrToSubstrateMotion(ReadJsonString(SubObj, 'motion', 'static'));
-      Result.Substrate.IsInsulating := ReadJsonBool(SubObj, 'is_insulating', False);
-      Result.Substrate.ThicknessMm := ReadJsonDouble(SubObj, 'thickness_mm', 0.0);
-      Result.Substrate.EpsilonR := ReadJsonDouble(SubObj, 'epsilon_r', 1.0);
-      Result.Substrate.BiasMode := StrToBiasMode(ReadJsonString(SubObj, 'bias_mode', 'floating'));
-      Result.Substrate.BiasV := ReadJsonDouble(SubObj, 'bias_V', 0.0);
-      Result.Substrate.BiasOffV := ReadJsonDouble(SubObj, 'bias_V_off', 0.0);
-      Result.Substrate.BiasFreqKHz := ReadJsonDouble(SubObj, 'bias_freq_kHz', 0.0);
-      Result.Substrate.BiasDuty := ReadJsonDouble(SubObj, 'bias_duty', 0.5);
-      Result.Substrate.IncludeResputtering := ReadJsonBool(SubObj, 'include_resputtering', True);
-      Result.Substrate.IncludeIonBiasResputtering := ReadJsonBool(SubObj, 'include_ion_bias_resputtering', False);
-    end;
-
-    ChamberObj := Root.GetValue<TJSONObject>('chamber', nil);
-    if ChamberObj <> nil then
-    begin
-      Result.Chamber.ChamberRadiusMm := ReadJsonDouble(ChamberObj, 'chamber_radius_mm', 0.0);
-      Result.Chamber.ChamberHeightMm := ReadJsonDouble(ChamberObj, 'chamber_height_mm', 0.0);
-      Result.Chamber.WallAreaMm2 := ReadJsonDouble(ChamberObj, 'A_wall_mm2', 0.0);
-      Result.Chamber.ChimneyEnabled := ReadJsonBool(ChamberObj, 'chimney_enabled', False);
-      Result.Chamber.ChimneyRadiusMm := ReadJsonDouble(ChamberObj, 'chimney_radius_mm', 0.0);
-      Result.Chamber.ChimneyHeightMm := ReadJsonDouble(ChamberObj, 'chimney_height_mm', 0.0);
-      Result.Chamber.ShutterOpen := ReadJsonBool(ChamberObj, 'shutter_open', True);
-      Result.Chamber.ShutterZMm := ReadJsonDouble(ChamberObj, 'shutter_z_mm', 0.0);
-      Result.Chamber.SubstrateWidthXMm := ReadJsonDouble(ChamberObj, 'substrate_width_x_mm',
-        Result.Substrate.WidthXMm);
-      Result.Chamber.SubstrateWidthYMm := ReadJsonDouble(ChamberObj, 'substrate_width_y_mm',
-        Result.Substrate.WidthYMm);
-      Result.Chamber.HolderAreaMm2 := ReadJsonDouble(ChamberObj, 'A_holder_mm2',
-        Result.Substrate.HolderAreaMm2);
-      Result.Chamber.BladeEnabled := ReadJsonBool(ChamberObj, 'blade_enabled', False);
-      Result.Chamber.BladeGapZMm := ReadJsonDouble(ChamberObj, 'blade_gap_z_mm', 0.0);
-      Result.Chamber.BladeEdgeXMm := ReadJsonDouble(ChamberObj, 'blade_edge_x_mm', 0.0);
-    end;
-
-    if Result.Substrate.WidthXMm <= 0.0 then
-      Result.Substrate.WidthXMm := Result.Chamber.SubstrateWidthXMm;
-    if Result.Substrate.WidthYMm <= 0.0 then
-      Result.Substrate.WidthYMm := Result.Chamber.SubstrateWidthYMm;
-    if Result.Substrate.HolderAreaMm2 <= 0.0 then
-      Result.Substrate.HolderAreaMm2 := Result.Chamber.HolderAreaMm2;
-
-    SourcesArr := Root.GetValue<TJSONArray>('sources', nil);
-    if SourcesArr <> nil then
-    begin
-      SetLength(Result.Sources, SourcesArr.Count);
-      for I := 0 to SourcesArr.Count - 1 do
-      begin
-        if not (SourcesArr.Items[I] is TJSONObject) then
-          Continue;
-        SrcObj := SourcesArr.Items[I] as TJSONObject;
-        Result.Sources[I].Name := ReadJsonString(SrcObj, 'name', '');
-        Result.Sources[I].Kind := StrToSourceKind(ReadJsonString(SrcObj, 'kind', 'magnetron'));
-        Result.Sources[I].MaterialSymbol := ReadJsonString(SrcObj, 'material_symbol', '');
-        Result.Sources[I].Pose.Kind := Result.Sources[I].Kind;
-        PoseObj := SrcObj.GetValue<TJSONObject>('pose', nil);
-        if PoseObj <> nil then
-        begin
-          Result.Sources[I].Pose.CenterXMm := ReadJsonDouble(PoseObj, 'center_x_mm', 0.0);
-          Result.Sources[I].Pose.CenterYMm := ReadJsonDouble(PoseObj, 'center_y_mm', 0.0);
-          Result.Sources[I].Pose.LiftZMm := ReadJsonDouble(PoseObj, 'lift_z_mm', 0.0);
-          Result.Sources[I].Pose.TiltThetaRad := ReadJsonDouble(PoseObj, 'tilt_theta_rad', 0.0);
-          Result.Sources[I].Pose.TiltPhiRad := ReadJsonDouble(PoseObj, 'tilt_phi_rad', 0.0);
-          Result.Sources[I].Pose.TargetRadiusMm := ReadJsonDouble(PoseObj, 'target_radius_mm', 0.0);
-        end;
-        Result.Sources[I].UseImportedBField := ReadJsonBool(SrcObj, 'use_imported_b_field', False);
-        Result.Sources[I].BFieldCsvPath := ReadJsonString(SrcObj, 'b_field_csv_path', '');
-        Result.Sources[I].RacetrackR0Mm := ReadJsonDouble(SrcObj, 'racetrack_r0_mm', 0.0);
-        Result.Sources[I].RacetrackSigmaRMm := ReadJsonDouble(SrcObj, 'racetrack_sigma_r_mm', 0.0);
-        Result.Sources[I].IonCurrentA := ReadJsonDouble(SrcObj, 'ion_current_A', 0.0);
-        Result.Sources[I].DischargePowerW := ReadJsonDouble(SrcObj, 'discharge_power_W', 0.0);
-        Result.Sources[I].NegIonYieldOverride := ReadJsonDouble(SrcObj, 'neg_ion_yield_override', -1.0);
-      end;
-    end;
-
-    GasObj := Root.GetValue<TJSONObject>('gas', nil);
-    if GasObj <> nil then
-    begin
-      Result.Gas.PressureArMTorr := ReadJsonDouble(GasObj, 'pressure_Ar_mTorr', 0.0);
-      Result.Gas.PressureO2MTorr := ReadJsonDouble(GasObj, 'pressure_O2_mTorr', 0.0);
-      Result.Gas.PressureN2MTorr := ReadJsonDouble(GasObj, 'pressure_N2_mTorr', 0.0);
-      Result.Gas.FlowArSccm := ReadJsonDouble(GasObj, 'flow_Ar_sccm', 0.0);
-      Result.Gas.FlowO2Sccm := ReadJsonDouble(GasObj, 'flow_O2_sccm', 0.0);
-      Result.Gas.FlowN2Sccm := ReadJsonDouble(GasObj, 'flow_N2_sccm', 0.0);
-      Result.Gas.PumpSpeedLps := ReadJsonDouble(GasObj, 'pump_speed_Lps', 0.0);
-      Result.Gas.GasTempK := ReadJsonDouble(GasObj, 'gas_temp_K', 300.0);
-      Result.Gas.RarefactionAlpha := ReadJsonDouble(GasObj, 'rarefaction_alpha', 0.0);
-    end;
-
-    ReactiveObj := Root.GetValue<TJSONObject>('reactive', nil);
-    if ReactiveObj <> nil then
-    begin
-      Result.Reactive.Enabled := ReadJsonBool(ReactiveObj, 'enabled', False);
-      Result.Reactive.InitThetaO := ReadJsonDouble(ReactiveObj, 'init_theta_O', 0.0);
-      Result.Reactive.InitThetaN := ReadJsonDouble(ReactiveObj, 'init_theta_N', 0.0);
-      Result.Reactive.OxideOverNitrideDisplacementRate :=
-        ReadJsonDouble(ReactiveObj, 'oxide_over_nitride_displacement_rate', 1.0);
-      Result.Reactive.AlphaTargetO2 := ReadJsonDouble(ReactiveObj, 'alpha_target_O2', 0.0);
-      Result.Reactive.AlphaWallO2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_O2', 0.0);
-      Result.Reactive.AlphaTargetN2 := ReadJsonDouble(ReactiveObj, 'alpha_target_N2', 0.0);
-      Result.Reactive.AlphaWallN2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_N2', 0.0);
-      Result.Reactive.YieldVoltageExp := ReadJsonDouble(ReactiveObj, 'yield_voltage_exp', 0.0);
-    end;
-
-    PlasmaObj := Root.GetValue<TJSONObject>('plasma', nil);
-    if PlasmaObj <> nil then
-    begin
-      Result.Plasma.Vp0V := ReadJsonDouble(PlasmaObj, 'Vp0_V', 15.0);
-      Result.Plasma.ElectronTempEv := ReadJsonDouble(PlasmaObj, 'electron_temp_eV', 2.5);
-      Result.Plasma.NiScale := ReadJsonDouble(PlasmaObj, 'ni_scale', 1.0e16);
-      Result.Plasma.MetalIonFrac := ReadJsonDouble(PlasmaObj, 'metal_ion_frac', 0.0);
-      Result.Plasma.DissocO2Frac := ReadJsonDouble(PlasmaObj, 'dissoc_O2_frac', 0.0);
-      Result.Plasma.DissocN2Frac := ReadJsonDouble(PlasmaObj, 'dissoc_N2_frac', 0.0);
-    end;
-
-    ProbesArr := Root.GetValue<TJSONArray>('md_probes', nil);
-    if ProbesArr <> nil then
-    begin
-      SetLength(Result.MdProbes, ProbesArr.Count);
-      for I := 0 to ProbesArr.Count - 1 do
-      begin
-        if not (ProbesArr.Items[I] is TJSONObject) then
-          Continue;
-        ProbeObj := ProbesArr.Items[I] as TJSONObject;
-        Result.MdProbes[I].Name := ReadJsonString(ProbeObj, 'name', '');
-        Result.MdProbes[I].XMm := ReadJsonDouble(ProbeObj, 'x_mm', 0.0);
-        Result.MdProbes[I].YMm := ReadJsonDouble(ProbeObj, 'y_mm', 0.0);
-        Result.MdProbes[I].RadiusMm := ReadJsonDouble(ProbeObj, 'radius_mm', 1.0);
-      end;
-    end;
-
-    TrajObj := Root.GetValue<TJSONObject>('blade_trajectory', nil);
-    if TrajObj <> nil then
-    begin
-      Result.BladeTrajectory.TimesSec := ReadJsonDoubleArray(TrajObj, 'times_sec');
-      Result.BladeTrajectory.BladePosXMm := ReadJsonDoubleArray(TrajObj, 'blade_pos_x_mm');
-    end;
-
-    SimObj := Root.GetValue<TJSONObject>('simulation', nil);
-    if SimObj <> nil then
-    begin
-      Result.Simulation.Potential := StrToPotentialModel(ReadJsonString(SimObj, 'potential', 'ZBL'));
-      Result.Simulation.ChiMinDeg := ReadJsonDouble(SimObj, 'chi_min_deg', 0.5);
-      Result.Simulation.GridNx := ReadJsonInt(SimObj, 'grid_nx', 40);
-      Result.Simulation.GridNy := ReadJsonInt(SimObj, 'grid_ny', 40);
-      Result.Simulation.NumParticles := ReadJsonInt64(SimObj, 'num_particles', 100000);
-      Result.Simulation.DepositionTimeSec := ReadJsonDouble(SimObj, 'deposition_time_sec', 60.0);
-      Result.Simulation.RecordBladePackets := ReadJsonBool(SimObj, 'record_blade_packets', False);
-      Result.Simulation.UseTimeSlicedBlade := ReadJsonBool(SimObj, 'use_time_sliced_blade', False);
-      Result.Simulation.SplitMolecularImpacts := ReadJsonBool(SimObj, 'split_molecular_impacts', True);
-      Result.Simulation.Seed := ReadJsonUInt64(SimObj, 'seed', 42);
-      Result.Simulation.NumThreads := ReadJsonInt(SimObj, 'num_threads', 0);
-      Result.Simulation.UseGPU := ReadJsonBool(SimObj, 'use_gpu', False);
-    end;
-
-    CalArr := Root.GetValue<TJSONArray>('calibration_datasets', nil);
-    if CalArr <> nil then
-    begin
-      SetLength(Result.CalibrationDatasets, CalArr.Count);
-      for I := 0 to CalArr.Count - 1 do
-      begin
-        if not (CalArr.Items[I] is TJSONObject) then
-          Continue;
-        CalObj := CalArr.Items[I] as TJSONObject;
-        Result.CalibrationDatasets[I].Name := ReadJsonString(CalObj, 'name', '');
-        EnumStr := ReadJsonString(CalObj, 'kind', 'profilm_profile');
-        if not TryStrToCalDatasetKind(EnumStr, Result.CalibrationDatasets[I].Kind) then
-          raise EArgumentException.CreateFmt(
-            'Unknown calibration dataset kind "%s" at calibration_datasets[%d]', [EnumStr, I]);
-        Result.CalibrationDatasets[I].Enabled := ReadJsonBool(CalObj, 'enabled', True);
-        Result.CalibrationDatasets[I].Weight := ReadJsonDouble(CalObj, 'weight', 1.0);
-        Result.CalibrationDatasets[I].FilePath := ReadJsonString(CalObj, 'file_path', '');
-        Result.CalibrationDatasets[I].TelemetryLogPath := ReadJsonString(CalObj, 'telemetry_log_path', '');
-        Result.CalibrationDatasets[I].RecipePath := ReadJsonString(CalObj, 'recipe_path', '');
-        Result.CalibrationDatasets[I].PsuChannel := ReadJsonString(CalObj, 'psu_channel', '');
-        Result.CalibrationDatasets[I].TargetLayerMaterial := ReadJsonString(CalObj, 'target_layer_material', '');
-        EnumStr := ReadJsonString(CalObj, 'gas_mfc1', 'auto');
-        if not TryStrToAdsGasRole(EnumStr, Result.CalibrationDatasets[I].GasMfc1) then
-          raise EArgumentException.CreateFmt(
-            'Unknown gas role "%s" at calibration_datasets[%d].gas_mfc1', [EnumStr, I]);
-        EnumStr := ReadJsonString(CalObj, 'gas_mfc4', 'auto');
-        if not TryStrToAdsGasRole(EnumStr, Result.CalibrationDatasets[I].GasMfc4) then
-          raise EArgumentException.CreateFmt(
-            'Unknown gas role "%s" at calibration_datasets[%d].gas_mfc4', [EnumStr, I]);
-        Result.CalibrationDatasets[I].LiftZMmOverride := ReadJsonDouble(CalObj, 'lift_z_mm_override', 0.0);
-        Result.CalibrationDatasets[I].PressureArMTorrOverride := ReadJsonDouble(CalObj, 'pressure_Ar_mTorr_override', 0.0);
-        Result.CalibrationDatasets[I].DischargePowerWOverride := ReadJsonDouble(CalObj, 'discharge_power_W_override', 0.0);
-        Result.CalibrationDatasets[I].IonCurrentAOverride := ReadJsonDouble(CalObj, 'ion_current_A_override', 0.0);
-        Result.CalibrationDatasets[I].DepositionTimeSecOverride := ReadJsonDouble(CalObj, 'deposition_time_sec_override', 0.0);
-        Result.CalibrationDatasets[I].HasBiasVOverride := ReadJsonBool(CalObj, 'has_bias_V_override', False);
-        Result.CalibrationDatasets[I].BiasVOverride := ReadJsonDouble(CalObj, 'bias_V_override', 0.0);
-      end;
-    end;
-
-    BoundsArr := Root.GetValue<TJSONArray>('fit_bounds', nil);
-    if BoundsArr <> nil then
-    begin
-      SetLength(Result.FitBounds, BoundsArr.Count);
-      for I := 0 to BoundsArr.Count - 1 do
-      begin
-        if not (BoundsArr.Items[I] is TJSONObject) then
-          Continue;
-        BoundObj := BoundsArr.Items[I] as TJSONObject;
-        EnumStr := ReadJsonString(BoundObj, 'param', '');
-        if not TryStrToFitParamId(EnumStr, Result.FitBounds[I].Param) then
-          raise EArgumentException.CreateFmt(
-            'Unknown fit parameter "%s" at fit_bounds[%d]', [EnumStr, I]);
-        Result.FitBounds[I].SourceIndex := ReadJsonInt(BoundObj, 'source_index', 0);
-        Result.FitBounds[I].Enabled := ReadJsonBool(BoundObj, 'enabled', True);
-        Result.FitBounds[I].MinVal := ReadJsonDoubleAny(BoundObj, ['min', 'min_val'], 0.0);
-        Result.FitBounds[I].MaxVal := ReadJsonDoubleAny(BoundObj, ['max', 'max_val'], 0.0);
-        Result.FitBounds[I].InitVal := ReadJsonDoubleAny(BoundObj, ['init', 'init_val'], 0.0);
-        Result.FitBounds[I].LogScale := ReadJsonBool(BoundObj, 'log_scale', False);
-      end;
-    end;
-
-    LfpsoObj := Root.GetValue<TJSONObject>('lfpso', nil);
-    if LfpsoObj <> nil then
-    begin
-      Result.Lfpso.Population := ReadJsonInt(LfpsoObj, 'population', Result.Lfpso.Population);
-      Result.Lfpso.MaxIterations := ReadJsonInt(LfpsoObj, 'max_iterations', Result.Lfpso.MaxIterations);
-      Result.Lfpso.Tolerance := ReadJsonDouble(LfpsoObj, 'tolerance', Result.Lfpso.Tolerance);
-      Result.Lfpso.FitParticles := ReadJsonInt64(LfpsoObj, 'fit_particles', Result.Lfpso.FitParticles);
-      Result.Lfpso.RelSigma := ReadJsonDouble(LfpsoObj, 'rel_sigma', Result.Lfpso.RelSigma);
-      Result.Lfpso.UseConstriction := ReadJsonBool(LfpsoObj, 'use_constriction', Result.Lfpso.UseConstriction);
-      Result.Lfpso.Shake := ReadJsonBool(LfpsoObj, 'shake', Result.Lfpso.Shake);
-    end;
+    Result := LoadProjectFromJsonObject(JsonVal as TJSONObject);
   finally
     JsonVal.Free;
   end;

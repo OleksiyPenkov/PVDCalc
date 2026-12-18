@@ -113,6 +113,7 @@
         <DCCReference Include="Test.GpuTransport.pas"/>
         <DCCReference Include="Test.LfpsoBenchmarkV7.pas"/>
         <DCCReference Include="Test.CliPlan2.pas"/>
+        <DCCReference Include="Test.McpCoreHelpers.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
