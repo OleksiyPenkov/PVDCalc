@@ -86,6 +86,42 @@ begin
         W.Free;
       end);
 
+    AssertMcpErrorCode('invalid_argument',
+      procedure
+      var
+        W: TWorkDir;
+      begin
+        W := TWorkDir.CreateFromArgs(['--workdir', 'C:subdir']);
+        W.Free;
+      end);
+
+    AssertMcpErrorCode('invalid_argument',
+      procedure
+      var
+        W: TWorkDir;
+      begin
+        W := TWorkDir.Create('C:subdir');
+        W.Free;
+      end);
+
+    AssertMcpErrorCode('invalid_argument',
+      procedure
+      var
+        W: TWorkDir;
+      begin
+        W := TWorkDir.Create(WorkRoot, ['C:subdir']);
+        W.Free;
+      end);
+
+    AssertMcpErrorCode('invalid_argument',
+      procedure
+      var
+        W: TWorkDir;
+      begin
+        W := TWorkDir.Create(TPath.Combine(TempRoot, 'bad*dir'));
+        W.Free;
+      end);
+
     WorkDir := TWorkDir.CreateFromArgs(['--workdir', WorkRoot, '--allow-read=' + ExtDir]);
     try
       WorkDir.EnsureLayout;
@@ -114,6 +150,18 @@ begin
         procedure begin WorkDir.ResolvePath('\\server\share\a.pvdx', True); end);
       AssertMcpErrorCode('path_outside_workdir',
         procedure begin WorkDir.ResolvePath(TPath.Combine(WorkEvilDir, 'a.pvdx'), False); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('C:subdir', False); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('C:subdir', True); end);
+      AssertMcpErrorCode('invalid_argument',
+        procedure begin WorkDir.ResolvePath('a*b.pvdx', False); end);
+      AssertMcpErrorCode('invalid_argument',
+        procedure begin WorkDir.ResolvePath('a*b.pvdx', True); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolveProjectReadPath(WorkDir.ProjectsDir, 'C:subdir'); end);
+      AssertMcpErrorCode('invalid_argument',
+        procedure begin WorkDir.ResolveProjectReadPath(WorkDir.ProjectsDir, 'a*b.pvdx'); end);
 
       InboxFile := TPath.Combine(WorkDir.InboxDir, 's1.pvdx');
       TFile.WriteAllText(InboxFile, '{}', Utf8NoBom);
@@ -181,7 +229,10 @@ var
   ToolsArr, ContentArr, LinesArr: TJSONArray;
   RawBytes: TBytes;
   JournalLines: TArray<string>;
-  Line1, Line2, ValObj, AtomicObj: TJSONObject;
+  Line1, Line2, Line3, Line4, ValObj, AtomicObj, HostArgsObj, BadCharArgsObj, CompactedObj: TJSONObject;
+  HostArr, BadCharArr: TJSONArray;
+  HostOutsideFile: string;
+  Idx: Integer;
   NumVal: TJSONNumber;
   FinVal: TJSONValue;
   StampDir, StampId, AtomicPath: string;
@@ -384,6 +435,66 @@ begin
           Assert.AreEqual('tool_not_found', ErrObj.GetValue<string>('code'));
         finally
           Line2.Free;
+        end;
+
+        HostOutsideFile := TPath.Combine(TPath.GetTempPath, 'PVDCalcMcpHost_' + TGuid.NewGuid.ToString + '.txt');
+        TFile.WriteAllText(HostOutsideFile, 'secret-host-content', Utf8NoBom);
+        try
+          HostArgsObj := TJSONObject.Create;
+          BadCharArgsObj := TJSONObject.Create;
+          try
+            HostArgsObj.AddPair('file', HostOutsideFile);
+            HostArr := TJSONArray.Create;
+            for Idx := 0 to 79 do
+              HostArr.Add(Idx);
+            HostArgsObj.AddPair('values', HostArr);
+            Session.Journal.LogCall('untrusted_host_probe', HostArgsObj, nil, nil, 1);
+
+            CompactedObj := CompactForJournal(HostArgsObj, WorkDir.Root) as TJSONObject;
+            try
+              ValObj := CompactedObj.GetValue<TJSONObject>('values');
+              Assert.AreEqual(80, ValObj.GetValue<Integer>('_len'));
+              Assert.IsNull(ValObj.Values['_sha256']);
+            finally
+              CompactedObj.Free;
+            end;
+
+            BadCharArgsObj.AddPair('file', 'bad*name.dat');
+            BadCharArr := TJSONArray.Create;
+            for Idx := 0 to 79 do
+              BadCharArr.Add(Idx);
+            BadCharArgsObj.AddPair('values', BadCharArr);
+            Session.Journal.LogCall('untrusted_bad_chars', BadCharArgsObj, nil, nil, 2);
+          finally
+            BadCharArgsObj.Free;
+            HostArgsObj.Free;
+          end;
+        finally
+          if TFile.Exists(HostOutsideFile) then
+            TFile.Delete(HostOutsideFile);
+        end;
+
+        JournalLines := TFile.ReadAllLines(Session.Journal.Path, Utf8NoBom);
+        Assert.AreEqual<Integer>(4, Length(JournalLines));
+
+        Line3 := TJSONObject.ParseJSONValue(JournalLines[2]) as TJSONObject;
+        try
+          Assert.AreEqual('untrusted_host_probe', Line3.GetValue<string>('tool'));
+          ValObj := Line3.GetValue<TJSONObject>('args').GetValue<TJSONObject>('values');
+          Assert.AreEqual(80, ValObj.GetValue<Integer>('_len'));
+          Assert.IsNull(ValObj.Values['_sha256']);
+        finally
+          Line3.Free;
+        end;
+
+        Line4 := TJSONObject.ParseJSONValue(JournalLines[3]) as TJSONObject;
+        try
+          Assert.AreEqual('untrusted_bad_chars', Line4.GetValue<string>('tool'));
+          ValObj := Line4.GetValue<TJSONObject>('args').GetValue<TJSONObject>('values');
+          Assert.AreEqual(80, ValObj.GetValue<Integer>('_len'));
+          Assert.IsNull(ValObj.Values['_sha256']);
+        finally
+          Line4.Free;
         end;
       finally
         Session.Free;

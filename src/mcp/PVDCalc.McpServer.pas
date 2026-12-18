@@ -174,6 +174,22 @@ begin
     Result := SameText(AFullPath, ARoot) or StartsText(ARoot + '\', AFullPath);
 end;
 
+function IsStrictAbsolutePath(const ASlashNormalized: string): Boolean;
+begin
+  if ASlashNormalized.StartsWith('\\') then
+    Result := (Length(ASlashNormalized) >= 5) and (ASlashNormalized[3] <> '\')
+  else
+    Result := (Length(ASlashNormalized) >= 3) and
+      CharInSet(ASlashNormalized[1], ['A'..'Z', 'a'..'z']) and
+      (ASlashNormalized[2] = ':') and
+      (ASlashNormalized[3] = '\');
+end;
+
+function HasDriveOrRootPrefix(const ASlashNormalized: string): Boolean;
+begin
+  Result := ASlashNormalized.StartsWith('\') or (Pos(':', ASlashNormalized) > 0);
+end;
+
 function NormalizeAbsoluteDir(const ADir, AParamName: string): string;
 var
   S: string;
@@ -181,7 +197,9 @@ begin
   S := StringReplace(Trim(ADir), '/', '\', [rfReplaceAll]);
   if S = '' then
     raise EMCPError.Create('invalid_argument', AParamName + ' must not be empty');
-  if (not TPath.IsPathRooted(S)) or (S.StartsWith('\') and (not S.StartsWith('\\'))) then
+  if not TPath.HasValidPathChars(S, False) then
+    raise EMCPError.Create('invalid_argument', AParamName + ' contains invalid path characters', ADir);
+  if not IsStrictAbsolutePath(S) then
     raise EMCPError.Create('invalid_argument', AParamName + ' must be an absolute path', ADir);
   Result := ExcludeTrailingPathDelimiter(ExpandFileName(S));
 end;
@@ -468,22 +486,23 @@ end;
 function TWorkDir.ResolvePath(const APath: string; AForWrite: Boolean): string;
 var
   S, Full, Seg: string;
-  IsRootedOrDrive: Boolean;
+  HasRootOrDrive: Boolean;
 begin
   S := StringReplace(Trim(APath), '/', '\', [rfReplaceAll]);
   if S = '' then
     raise EMCPError.Create('invalid_argument', 'Path argument is empty');
+  if not TPath.HasValidPathChars(S, False) then
+    raise EMCPError.Create('invalid_argument', 'Path contains invalid characters', APath);
 
   for Seg in S.Split(['\']) do
     if Seg = '..' then
       raise EMCPError.Create('path_outside_workdir', '".." is not allowed in paths', APath);
 
-  IsRootedOrDrive := S.StartsWith('\\') or S.StartsWith('\') or (Pos(':', S) > 0) or
-    TPath.IsPathRooted(S);
+  HasRootOrDrive := HasDriveOrRootPrefix(S);
 
   if AForWrite then
   begin
-    if IsRootedOrDrive then
+    if HasRootOrDrive then
       raise EMCPError.Create('path_outside_workdir',
         'Only paths relative to the working directory are accepted for writing', APath);
     Full := ExpandFileName(TPath.Combine(FRoot, S));
@@ -496,10 +515,9 @@ begin
   end
   else
   begin
-    if IsRootedOrDrive then
+    if HasRootOrDrive then
     begin
-      if (S.StartsWith('\') and (not S.StartsWith('\\'))) or
-         ((Pos(':', S) > 0) and (not TPath.IsPathRooted(S))) then
+      if not IsStrictAbsolutePath(S) then
         raise EMCPError.Create('path_outside_workdir',
           'Path resolves outside allowed read roots', APath);
       Full := ExpandFileName(S);
@@ -521,28 +539,31 @@ end;
 
 function TWorkDir.ResolveProjectReadPath(const AProjectBaseDir, ASubPath: string): string;
 var
-  S, Base, Full: string;
-  IsRootedOrDrive: Boolean;
+  S, BaseStr, Base, Full: string;
 begin
   S := StringReplace(Trim(ASubPath), '/', '\', [rfReplaceAll]);
   if S = '' then
     raise EMCPError.Create('invalid_argument', 'Path argument is empty');
+  if not TPath.HasValidPathChars(S, False) then
+    raise EMCPError.Create('invalid_argument', 'Project path contains invalid characters', ASubPath);
 
-  IsRootedOrDrive := S.StartsWith('\\') or S.StartsWith('\') or (Pos(':', S) > 0) or
-    TPath.IsPathRooted(S);
-
-  if IsRootedOrDrive then
+  if HasDriveOrRootPrefix(S) then
   begin
-    if (S.StartsWith('\') and (not S.StartsWith('\\'))) or
-       ((Pos(':', S) > 0) and (not TPath.IsPathRooted(S))) then
+    if not IsStrictAbsolutePath(S) then
       raise EMCPError.Create('path_outside_workdir',
         'Project path resolves outside allowed read roots', ASubPath);
     Full := ExpandFileName(S);
   end
   else
   begin
-    if Trim(AProjectBaseDir) <> '' then
-      Base := ExpandFileName(StringReplace(Trim(AProjectBaseDir), '/', '\', [rfReplaceAll]))
+    BaseStr := StringReplace(Trim(AProjectBaseDir), '/', '\', [rfReplaceAll]);
+    if BaseStr <> '' then
+    begin
+      if not TPath.HasValidPathChars(BaseStr, False) then
+        raise EMCPError.Create('invalid_argument',
+          'Project base directory contains invalid characters', AProjectBaseDir);
+      Base := ExpandFileName(BaseStr);
+    end
     else
       Base := FRoot;
     Full := ExpandFileName(TPath.Combine(Base, S));
@@ -706,33 +727,45 @@ begin
 end;
 
 function SiblingFilePath(const AParent: TJSONObject; const AWorkDirRoot: string): string;
+var
+  RootNorm: string;
 
   function Candidate(const AKey: string): string;
   var
     V: TJSONValue;
-    S: string;
+    S, Seg, Full: string;
   begin
     Result := '';
     V := AParent.Values[AKey];
     if not (V is TJSONString) then
       Exit;
-    S := Trim(TJSONString(V).Value);
-    if S = '' then
+    S := StringReplace(Trim(TJSONString(V).Value), '/', '\', [rfReplaceAll]);
+    if (S = '') or (not TPath.HasValidPathChars(S, False)) then
       Exit;
-    if not TPath.IsPathRooted(S) then
-    begin
-      if AWorkDirRoot = '' then
+    for Seg in S.Split(['\']) do
+      if Seg = '..' then
         Exit;
-      S := TPath.Combine(AWorkDirRoot, StringReplace(S, '/', '\', [rfReplaceAll]));
-    end;
-    if TFile.Exists(S) then
-      Result := S;
+    if HasDriveOrRootPrefix(S) then
+    begin
+      if not IsStrictAbsolutePath(S) then
+        Exit;
+      Full := ExpandFileName(S);
+    end
+    else
+      Full := ExpandFileName(TPath.Combine(RootNorm, S));
+    if not IsPathInsideRoot(Full, RootNorm) then
+      Exit;
+    if TFile.Exists(Full) then
+      Result := Full;
   end;
 
 begin
   Result := '';
-  if AParent = nil then
+  if (AParent = nil) or (Trim(AWorkDirRoot) = '') then
     Exit;
+  if not TPath.HasValidPathChars(Trim(AWorkDirRoot), False) then
+    Exit;
+  RootNorm := ExcludeTrailingPathDelimiter(ExpandFileName(Trim(AWorkDirRoot)));
   Result := Candidate('file');
   if Result = '' then
     Result := Candidate('path');
@@ -869,7 +902,7 @@ begin
       Line.AddPair('ts', NowUTCString);
       Line.AddPair('tool', ATool);
       if AArgs <> nil then
-        Line.AddPair('args', CompactForJournal(AArgs, FWorkDirRoot))
+        Line.AddPair('args', CompactForJournal(AArgs, ''))
       else
         Line.AddPair('args', TJSONObject.Create);
       if AErrorObj <> nil then
