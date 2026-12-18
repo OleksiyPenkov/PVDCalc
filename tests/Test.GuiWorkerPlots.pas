@@ -360,11 +360,14 @@ var
   Sweep: TPvdGuiReactiveSweepResult;
   Bmp: TBitmap;
   F: TFluxMapField;
-  EmptySheath: TSheathResult;
-  EmptyProbe: TProbeEad3D;
+  EmptySheath, PopulatedSheath: TSheathResult;
+  EmptyProbe, SynthProbe: TProbeEad3D;
   EmptyTraj: TBladeTrajectory;
   PngPath: string;
   PngBytes: TBytes;
+  I, Px, Py, PeakX, BestLuma, Luma, TickZeroX: Integer;
+  RowPtr: PByteArray;
+  LogEMinExp: Double;
 begin
   Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads_c310.pvdx'));
   Proj.Simulation.NumParticles := 15000;
@@ -502,6 +505,74 @@ begin
   Bmp := RenderSheathIedBitmap(EmptySheath, 10, 10);
   try
     AssertValidBitmap(Bmp, 'SheathIED empty');
+  finally
+    Bmp.Free;
+  end;
+
+  PopulatedSheath := Default(TSheathResult);
+  PopulatedSheath.SheathDropV := 50.0;
+  SetLength(PopulatedSheath.IonIedBinsEv, 256);
+  SetLength(PopulatedSheath.IonIedWeights, 256);
+  for I := 0 to 255 do
+  begin
+    PopulatedSheath.IonIedBinsEv[I] := I * 0.5;
+    PopulatedSheath.IonIedWeights[I] := 0.0;
+  end;
+  PopulatedSheath.IonIedWeights[128] := 0.4;
+  PopulatedSheath.IonIedWeights[255] := 0.6;
+
+  Bmp := RenderSheathIedBitmap(PopulatedSheath, 10, 10);
+  try
+    AssertValidBitmap(Bmp, 'SheathIED populated narrow overflow bin');
+  finally
+    Bmp.Free;
+  end;
+
+  SynthProbe := Default(TProbeEad3D);
+  SynthProbe.Name := 'calib_probe';
+  SynthProbe.NumEnergyBins := 64;
+  SynthProbe.NumPolarBins := 32;
+  SynthProbe.NumAzimuthBins := 1;
+  SetLength(SynthProbe.EnergyEdgesEv, 65);
+  SynthProbe.EnergyEdgesEv[0] := 0.0;
+  for I := 1 to 64 do
+    SynthProbe.EnergyEdgesEv[I] := 0.01 * Power(1000.0 / 0.01, (I - 1) / 63.0);
+  SetLength(SynthProbe.PolarEdgesRad, 33);
+  for I := 0 to 32 do
+    SynthProbe.PolarEdgesRad[I] := (0.5 * Pi) * (I / 32.0);
+  SetLength(SynthProbe.AzimuthEdgesRad, 2);
+  SynthProbe.AzimuthEdgesRad[0] := -Pi;
+  SynthProbe.AzimuthEdgesRad[1] := Pi;
+  SetLength(SynthProbe.Species, 1);
+  SynthProbe.Species[0].SpeciesName := 'Si';
+  SetLength(SynthProbe.Species[0].Counts3D, 64 * 32);
+  SynthProbe.Species[0].Counts3D[32 * 32 + 16] := 1000.0;
+
+  Bmp := RenderProbeEadPolarBitmap(SynthProbe, 0, 820, 420);
+  try
+    AssertValidBitmap(Bmp, 'ProbeEadPolar synthetic alignment');
+    LogEMinExp := -2.0 - (5.0 / 63.0);
+    TickZeroX := 66 + Round((0.0 - LogEMinExp) / (3.0 - LogEMinExp) * (716 - 66));
+    Assert.AreEqual(TColor($00404040), Bmp.Canvas.Pixels[TickZeroX, 420 - 48 + 3],
+      'log10(E)=0 tick must align with extrapolated EnergyEdgesEv[1] scale');
+    PeakX := 67;
+    BestLuma := -1;
+    for Py := 45 to 420 - 49 do
+    begin
+      RowPtr := Bmp.ScanLine[Py];
+      for Px := 67 to 715 do
+      begin
+        Luma := Integer(RowPtr[3 * Px + 1]) + Integer(RowPtr[3 * Px + 2]);
+        if Luma > BestLuma then
+        begin
+          BestLuma := Luma;
+          PeakX := Px;
+        end;
+      end;
+    end;
+    Assert.IsTrue(PeakX > TickZeroX,
+      Format('3.16 eV peak (Px=%d) must lie to the right of 1 eV tick (TickZeroX=%d)',
+        [PeakX, TickZeroX]));
   finally
     Bmp.Free;
   end;

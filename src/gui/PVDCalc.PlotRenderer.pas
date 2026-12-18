@@ -1179,7 +1179,7 @@ begin
       Val := SafeFinite(ASheath.IonIedWeights[I]);
       if Val <= 0.0 then
         Continue;
-      X0 := EnsureRange(MapX(SafeFinite(ASheath.IonIedBinsEv[I]) - BinHalfW, EMin, EMax, PR), PR.Left + 1, PR.Right - 1);
+      X0 := EnsureRange(MapX(SafeFinite(ASheath.IonIedBinsEv[I]) - BinHalfW, EMin, EMax, PR), PR.Left + 1, PR.Right - 2);
       X1 := EnsureRange(MapX(SafeFinite(ASheath.IonIedBinsEv[I]) + BinHalfW, EMin, EMax, PR), X0 + 1, PR.Right - 1);
       Y0 := EnsureRange(MapY(Val, 0.0, WMax, PR), PR.Top + 1, PR.Bottom);
       Result.Canvas.Rectangle(X0, Y0, X1 + 1, YBase);
@@ -1210,7 +1210,7 @@ var
   PR, CB: TRect;
   NumE, NumT, NumP, IE, IT, IP, BinIdx, Px, Py, LutIdx: Integer;
   Mat2D: TArray<Double>;
-  LogEMin, LogEMax, ThetaMin, ThetaMax, VMax, Val, TNorm, Fx, Fy: Double;
+  Edge0, Edge1, LogE1, LogEMin, LogEMax, ThetaMin, ThetaMax, VMax, Val, TNorm, Fx, Fy: Double;
   RowPtr: PByteArray;
   C: TRgbTriple;
   TitleStr: string;
@@ -1257,8 +1257,19 @@ begin
     if VMax <= 0.0 then
       VMax := 1.0;
 
-    LogEMin := Log10(Max(1.0e-4, SafeFinite(AProbe.EnergyEdgesEv[0])));
     LogEMax := Log10(Max(1.0e-3, SafeFinite(AProbe.EnergyEdgesEv[NumE])));
+    Edge0 := SafeFinite(AProbe.EnergyEdgesEv[0]);
+    if Edge0 > 0.0 then
+      LogEMin := Log10(Edge0)
+    else if (NumE >= 2) and (SafeFinite(AProbe.EnergyEdgesEv[1]) > 0.0) then
+    begin
+      Edge1 := SafeFinite(AProbe.EnergyEdgesEv[1]);
+      LogE1 := Log10(Edge1);
+      EnsureSpan(LogE1, LogEMax);
+      LogEMin := LogE1 - (LogEMax - LogE1) / (NumE - 1);
+    end
+    else
+      LogEMin := Log10(1.0e-4);
     EnsureSpan(LogEMin, LogEMax);
     ThetaMin := RadToDeg(SafeFinite(AProbe.PolarEdgesRad[0]));
     ThetaMax := RadToDeg(SafeFinite(AProbe.PolarEdgesRad[NumT]));
@@ -1272,14 +1283,14 @@ begin
     for Py := Max(1, PR.Top + 1) to Min(Result.Height - 2, PR.Bottom - 1) do
     begin
       if PR.Height > 0 then
-        Fy := (1.0 - (Py - PR.Top) / PR.Height) * Max(0, NumT - 1)
+        Fy := (1.0 - (Py - PR.Top) / PR.Height) * NumT - 0.5
       else
         Fy := 0.0;
       RowPtr := Result.ScanLine[Py];
       for Px := Max(1, PR.Left + 1) to Min(Result.Width - 2, PR.Right - 1) do
       begin
         if PR.Width > 0 then
-          Fx := ((Px - PR.Left) / PR.Width) * Max(0, NumE - 1)
+          Fx := ((Px - PR.Left) / PR.Width) * NumE - 0.5
         else
           Fx := 0.0;
         Val := SampleRegularGridBilinear(Mat2D, NumE, NumT, Fx, Fy);
