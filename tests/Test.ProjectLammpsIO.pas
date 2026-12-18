@@ -4,7 +4,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.IOUtils, System.Math, System.JSON,
-  System.Generics.Collections,
+  System.Generics.Collections, System.Generics.Defaults,
   DUnitX.TestFramework,
   PVDCalc.Types,
   PVDCalc.Geometry,
@@ -32,6 +32,8 @@ type
     procedure TestV6LammpsBundleAndLEditSync;
     [Test]
     procedure TestMolecularImpactMassWeightedSplit;
+    [Test]
+    procedure TestMultiKindSpeciesEadFilenameDisambiguation;
   end;
 
 implementation
@@ -543,7 +545,8 @@ begin
     Assert.IsTrue(Pos('create_atoms', ScriptText) > 0);
     Assert.IsTrue(Pos('velocity newatom set', ScriptText) > 0);
     Assert.IsTrue(Pos('run ${STEPS_PER_IMPACT}', ScriptText) > 0);
-    Assert.IsTrue(Pos('jump SELF dep_loop', ScriptText) > 0);
+    Assert.IsTrue(Pos('next v_sp v_vx v_vy v_vz i_imp' + sLineBreak + 'jump SELF dep_loop', ScriptText) > 0,
+      'Expected combined next statement immediately before jump SELF dep_loop');
 
     JsonText := TFile.ReadAllText(SummaryUnsplit.SummaryJsonPath, TEncoding.UTF8);
     JsonVal := TJSONObject.ParseJSONValue(JsonText);
@@ -709,6 +712,153 @@ begin
   Assert.AreEqual<Integer>(1, Length(Split));
   Assert.AreEqual('Si', Split[0].SpeciesName);
   Assert.AreEqual(25.0, Split[0].EnergyEv, 1.0e-12);
+end;
+
+procedure TProjectLammpsIOTests.TestMultiKindSpeciesEadFilenameDisambiguation;
+const
+  NE = 16;
+  NT = 8;
+  NP = 12;
+var
+  Proj: TPvdProject;
+  Transport: TTransportResult;
+  SheathRes: TSheathResult;
+  Probe: TProbeEad3D;
+  Summary: TLammpsExportSummary;
+  OutDir: string;
+  I, BinA, BinB, BinSi: Integer;
+  Seen3D, Seen2D: TDictionary<string, Boolean>;
+  ProbSum, MeanE1, MeanE2, RowE, RowP: Double;
+  Lines, Parts: TArray<string>;
+  Line, FileO1, FileO2: string;
+  InvFS: TFormatSettings;
+begin
+  InvFS := TFormatSettings.Invariant;
+  Proj := CreateDefaultAdsC310Project;
+  SheathRes := Default(TSheathResult);
+  Transport := Default(TTransportResult);
+
+  Probe := Default(TProbeEad3D);
+  Probe.Name := 'center';
+  Probe.XMm := 0.0;
+  Probe.YMm := 0.0;
+  Probe.RadiusMm := 3.0;
+  Probe.NumEnergyBins := NE;
+  Probe.NumPolarBins := NT;
+  Probe.NumAzimuthBins := NP;
+
+  SetLength(Probe.EnergyEdgesEv, NE + 1);
+  for I := 0 to NE do
+    Probe.EnergyEdgesEv[I] := I * 10.0;
+  SetLength(Probe.PolarEdgesRad, NT + 1);
+  for I := 0 to NT do
+    Probe.PolarEdgesRad[I] := (0.5 * Pi) * (I / NT);
+  SetLength(Probe.AzimuthEdgesRad, NP + 1);
+  for I := 0 to NP do
+    Probe.AzimuthEdgesRad[I] := -Pi + (2.0 * Pi) * (I / NP);
+
+  SetLength(Probe.Species, 3);
+  Probe.Species[0].SpeciesName := 'O';
+  Probe.Species[0].Kind := skTargetNeutral;
+  Probe.Species[0].MassAmu := 15.999;
+  Probe.Species[0].ChargeSign := 0;
+  Probe.Species[0].FluxMm2S := 4.0e13;
+  Probe.Species[0].MeanEnergyEv := 15.0;
+  Probe.Species[0].MeanPolarRad := 0.3;
+  SetLength(Probe.Species[0].Counts3D, NE * NT * NP);
+  BinA := (1 * NT + 2) * NP + 3;
+  Probe.Species[0].Counts3D[BinA] := 4.0e13;
+
+  Probe.Species[1].SpeciesName := 'O';
+  Probe.Species[1].Kind := skReflectedGas;
+  Probe.Species[1].MassAmu := 15.999;
+  Probe.Species[1].ChargeSign := 0;
+  Probe.Species[1].FluxMm2S := 2.0e13;
+  Probe.Species[1].MeanEnergyEv := 85.0;
+  Probe.Species[1].MeanPolarRad := 0.5;
+  SetLength(Probe.Species[1].Counts3D, NE * NT * NP);
+  BinB := (8 * NT + 4) * NP + 6;
+  Probe.Species[1].Counts3D[BinB] := 2.0e13;
+
+  Probe.Species[2].SpeciesName := 'Si';
+  Probe.Species[2].Kind := skTargetNeutral;
+  Probe.Species[2].MassAmu := 28.085;
+  Probe.Species[2].ChargeSign := 0;
+  Probe.Species[2].FluxMm2S := 1.0e14;
+  Probe.Species[2].MeanEnergyEv := 25.0;
+  Probe.Species[2].MeanPolarRad := 0.4;
+  SetLength(Probe.Species[2].Counts3D, NE * NT * NP);
+  BinSi := (2 * NT + 3) * NP + 5;
+  Probe.Species[2].Counts3D[BinSi] := 1.0e14;
+
+  SetLength(Transport.Probe3DEad, 1);
+  Transport.Probe3DEad[0] := Probe;
+
+  OutDir := TPath.Combine(TPath.GetTempPath,
+    Format('pvdcalc_multikind_%d', [Random(1000000)]));
+  Seen3D := TDictionary<string, Boolean>.Create(TIStringComparer.Ordinal);
+  Seen2D := TDictionary<string, Boolean>.Create(TIStringComparer.Ordinal);
+  try
+    Summary := ExportLammpsBundle(OutDir, Proj, Transport, SheathRes, 0, 500, 77);
+    Assert.AreEqual<Integer>(3, Length(Summary.Ead3DFiles));
+    Assert.AreEqual<Integer>(3, Length(Summary.Ead2DFiles));
+
+    for I := 0 to 2 do
+    begin
+      Assert.IsTrue(TFile.Exists(Summary.Ead3DFiles[I]));
+      Assert.IsTrue(TFile.Exists(Summary.Ead2DFiles[I]));
+      Assert.IsFalse(Seen3D.ContainsKey(Summary.Ead3DFiles[I]),
+        'Duplicate 3D EAD path emitted: ' + Summary.Ead3DFiles[I]);
+      Assert.IsFalse(Seen2D.ContainsKey(Summary.Ead2DFiles[I]),
+        'Duplicate 2D EAD path emitted: ' + Summary.Ead2DFiles[I]);
+      Seen3D.Add(Summary.Ead3DFiles[I], True);
+      Seen2D.Add(Summary.Ead2DFiles[I], True);
+
+      ProbSum := SumProbColumnFromEadFile(Summary.Ead3DFiles[I], 4);
+      Assert.AreEqual(1.0, ProbSum, 1.0e-9);
+      ProbSum := SumProbColumnFromEadFile(Summary.Ead2DFiles[I], 3);
+      Assert.AreEqual(1.0, ProbSum, 1.0e-9);
+    end;
+
+    FileO1 := TPath.Combine(OutDir, 'ead3d_O_target_neutral.dat');
+    FileO2 := TPath.Combine(OutDir, 'ead3d_O_reflected_gas.dat');
+    Assert.IsTrue(TFile.Exists(FileO1), 'Missing disambiguated O target_neutral EAD file');
+    Assert.IsTrue(TFile.Exists(FileO2), 'Missing disambiguated O reflected_gas EAD file');
+    Assert.IsTrue(TFile.Exists(TPath.Combine(OutDir, 'ead3d_Si.dat')),
+      'Non-colliding Si EAD filename should remain unadorned');
+
+    MeanE1 := 0.0;
+    Lines := TFile.ReadAllLines(FileO1, TEncoding.UTF8);
+    for Line in Lines do
+    begin
+      if (Trim(Line) = '') or Line.StartsWith('#') then
+        Continue;
+      Parts := Trim(Line).Split([' ', #9], TStringSplitOptions.ExcludeEmpty);
+      RowE := StrToFloat(Parts[0], InvFS);
+      RowP := StrToFloat(Parts[3], InvFS);
+      MeanE1 := MeanE1 + RowE * RowP;
+    end;
+
+    MeanE2 := 0.0;
+    Lines := TFile.ReadAllLines(FileO2, TEncoding.UTF8);
+    for Line in Lines do
+    begin
+      if (Trim(Line) = '') or Line.StartsWith('#') then
+        Continue;
+      Parts := Trim(Line).Split([' ', #9], TStringSplitOptions.ExcludeEmpty);
+      RowE := StrToFloat(Parts[0], InvFS);
+      RowP := StrToFloat(Parts[3], InvFS);
+      MeanE2 := MeanE2 + RowE * RowP;
+    end;
+
+    Assert.AreEqual(15.0, MeanE1, 1.0e-9);
+    Assert.AreEqual(85.0, MeanE2, 1.0e-9);
+  finally
+    Seen2D.Free;
+    Seen3D.Free;
+    if TDirectory.Exists(OutDir) then
+      TDirectory.Delete(OutDir, True);
+  end;
 end;
 
 initialization

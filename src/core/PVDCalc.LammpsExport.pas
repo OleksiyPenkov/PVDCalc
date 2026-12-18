@@ -4,7 +4,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.IOUtils, System.Math, System.JSON,
-  System.Generics.Collections,
+  System.Generics.Collections, System.Generics.Defaults,
   PVDCalc.Types, PVDCalc.TransportMC, PVDCalc.SheathBipolar, PVDCalc.ProjectIO;
 
 type
@@ -205,20 +205,18 @@ begin
   Result := Lo;
 end;
 
-procedure WriteEadTablesForSpecies(const AOutDir: string; const AProbe: TProbeEad3D;
-  const ASpec: TProbeSpeciesEad; ATotalCounts: Double;
+procedure WriteEadTablesForSpecies(const AOutDir, AFileStem: string;
+  const AProbe: TProbeEad3D; const ASpec: TProbeSpeciesEad; ATotalCounts: Double;
   out APath3D, APath2D: string);
 var
-  SafeName: string;
   NumE, NumT, NumP, IE, IT, IP, BinIdx: Integer;
   ECenter, TCenterDeg, PCenterDeg, W, Prob, SumPhi: Double;
   InvFS: TFormatSettings;
   SB3D, SB2D: TStringBuilder;
 begin
   InvFS := TFormatSettings.Invariant;
-  SafeName := SanitizeSpeciesFileName(ASpec.SpeciesName);
-  APath3D := TPath.Combine(AOutDir, 'ead3d_' + SafeName + '.dat');
-  APath2D := TPath.Combine(AOutDir, 'ead2d_' + SafeName + '.dat');
+  APath3D := TPath.Combine(AOutDir, 'ead3d_' + AFileStem + '.dat');
+  APath2D := TPath.Combine(AOutDir, 'ead2d_' + AFileStem + '.dat');
 
   NumE := AProbe.NumEnergyBins;
   NumT := AProbe.NumPolarBins;
@@ -523,11 +521,7 @@ begin
     SB.AppendLine('velocity newatom set ${v_vx} ${v_vy} ${v_vz} units box');
     SB.AppendLine('group newatom delete');
     SB.AppendLine('run ${STEPS_PER_IMPACT}');
-    SB.AppendLine('next v_sp');
-    SB.AppendLine('next v_vx');
-    SB.AppendLine('next v_vy');
-    SB.AppendLine('next v_vz');
-    SB.AppendLine('next i_imp');
+    SB.AppendLine('next v_sp v_vx v_vy v_vz i_imp');
     SB.AppendLine('jump SELF dep_loop');
 
     WriteUtf8NoBom(APath, SB.ToString);
@@ -544,8 +538,11 @@ var
   NumE, NumT, NumP, TotalBins: Integer;
   S, IE, IT, IP, BinIdx, I, J, SwapIdx, TypeId: Integer;
   SpecCountSums: TArray<Double>;
-  Path3D, Path2D, CanonKey: string;
+  SafeNames: TArray<string>;
+  Path3D, Path2D, CanonKey, BaseStem, FileStem: string;
   Ead3DList, Ead2DList: TList<string>;
+  NameCounts, UsedStems: TDictionary<string, Integer>;
+  StemUseCount, NameUseCount: Integer;
   JointList: TList<TJointBinEntry>;
   JointEntries: TArray<TJointBinEntry>;
   Entry: TJointBinEntry;
@@ -589,8 +586,11 @@ begin
   Result.DepositScriptPath := TPath.Combine(AOutDir, 'deposit_stream.in');
 
   SetLength(SpecCountSums, Length(Probe.Species));
+  SetLength(SafeNames, Length(Probe.Species));
   Ead3DList := TList<string>.Create;
   Ead2DList := TList<string>.Create;
+  NameCounts := TDictionary<string, Integer>.Create(TIStringComparer.Ordinal);
+  UsedStems := TDictionary<string, Integer>.Create(TIStringComparer.Ordinal);
   JointList := TList<TJointBinEntry>.Create;
   EmittedList := TList<TLammpsImpactRow>.Create;
   TypeMap := TDictionary<string, Integer>.Create;
@@ -600,6 +600,7 @@ begin
     for S := 0 to High(Probe.Species) do
     begin
       SpecCountSums[S] := 0.0;
+      SafeNames[S] := SanitizeSpeciesFileName(Probe.Species[S].SpeciesName);
       if Length(Probe.Species[S].Counts3D) = TotalBins then
         for I := 0 to TotalBins - 1 do
           if Probe.Species[S].Counts3D[I] > 0.0 then
@@ -607,16 +608,43 @@ begin
 
       if (SpecCountSums[S] > 0.0) and (Probe.Species[S].FluxMm2S > 0.0) then
       begin
-        WriteEadTablesForSpecies(AOutDir, Probe, Probe.Species[S],
-          SpecCountSums[S], Path3D, Path2D);
-        Ead3DList.Add(Path3D);
-        Ead2DList.Add(Path2D);
+        if NameCounts.TryGetValue(SafeNames[S], NameUseCount) then
+          NameCounts[SafeNames[S]] := NameUseCount + 1
+        else
+          NameCounts.Add(SafeNames[S], 1);
         TotalFluxWeight := TotalFluxWeight + Probe.Species[S].FluxMm2S;
       end;
     end;
 
     if TotalFluxWeight <= 0.0 then
       raise EArgumentException.Create('Probe has no species with positive flux and histogram counts');
+
+    for S := 0 to High(Probe.Species) do
+    begin
+      if (SpecCountSums[S] <= 0.0) or (Probe.Species[S].FluxMm2S <= 0.0) then
+        Continue;
+      if NameCounts[SafeNames[S]] > 1 then
+        BaseStem := SafeNames[S] + '_' + SpeciesKindToStr(Probe.Species[S].Kind)
+      else
+        BaseStem := SafeNames[S];
+
+      if UsedStems.TryGetValue(BaseStem, StemUseCount) then
+      begin
+        Inc(StemUseCount);
+        UsedStems[BaseStem] := StemUseCount;
+        FileStem := Format('%s_%d', [BaseStem, StemUseCount]);
+      end
+      else
+      begin
+        UsedStems.Add(BaseStem, 1);
+        FileStem := BaseStem;
+      end;
+
+      WriteEadTablesForSpecies(AOutDir, FileStem, Probe, Probe.Species[S],
+        SpecCountSums[S], Path3D, Path2D);
+      Ead3DList.Add(Path3D);
+      Ead2DList.Add(Path2D);
+    end;
 
     Result.Ead3DFiles := Ead3DList.ToArray;
     Result.Ead2DFiles := Ead2DList.ToArray;
@@ -760,6 +788,8 @@ begin
     TypeMap.Free;
     EmittedList.Free;
     JointList.Free;
+    UsedStems.Free;
+    NameCounts.Free;
     Ead2DList.Free;
     Ead3DList.Free;
   end;
