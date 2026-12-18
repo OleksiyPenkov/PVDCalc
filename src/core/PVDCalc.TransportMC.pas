@@ -1071,7 +1071,8 @@ var
   MasterRng: TXoshiro256;
   Tallies: TArray<TWorkerTally>;
   Workers: TArray<TTransportWorker>;
-  NumSpecies, NumBatchSrc, NumProbes: Integer;
+  NumSpecies, NumBatchSrc, NumProbes, WorkerErrorIdx: Integer;
+  WorkerErrorClass, WorkerErrorMsg: string;
 begin
   WorkerCount := ANumThreads;
   if WorkerCount < 1 then
@@ -1094,6 +1095,9 @@ begin
   SetLength(Workers, WorkerCount);
   BaseCount := AParticlesPerSource div WorkerCount;
   Rem := AParticlesPerSource mod WorkerCount;
+  WorkerErrorIdx := -1;
+  WorkerErrorClass := '';
+  WorkerErrorMsg := '';
 
   try
     for W := 0 to WorkerCount - 1 do
@@ -1112,10 +1116,33 @@ begin
 
     for W := 0 to WorkerCount - 1 do
       Workers[W].WaitFor;
+
+    for W := 0 to WorkerCount - 1 do
+    begin
+      if (Workers[W] <> nil) and (Workers[W].FatalException <> nil) then
+      begin
+        WorkerErrorIdx := W;
+        if Workers[W].FatalException is Exception then
+        begin
+          WorkerErrorClass := Exception(Workers[W].FatalException).ClassName;
+          WorkerErrorMsg := Exception(Workers[W].FatalException).Message;
+        end
+        else
+        begin
+          WorkerErrorClass := Workers[W].FatalException.ClassName;
+          WorkerErrorMsg := 'Unhandled worker fault';
+        end;
+        Break;
+      end;
+    end;
   finally
     for W := 0 to High(Workers) do
       Workers[W].Free;
   end;
+
+  if WorkerErrorIdx >= 0 then
+    raise Exception.CreateFmt('Transport worker %d failed (%s): %s',
+      [WorkerErrorIdx, WorkerErrorClass, WorkerErrorMsg]);
 
   NumSpecies := Length(AShared.Species);
   NumBatchSrc := Length(AShared.BatchSources);

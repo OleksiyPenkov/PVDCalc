@@ -38,6 +38,8 @@ type
     procedure TestSubstrateRotateCosputterAndReactiveDensity;
     [Test]
     procedure TestOneMillionParticlesDeterminismAndTiming;
+    [Test]
+    procedure TestWorkerFatalExceptionPropagation;
   end;
 
 implementation
@@ -789,6 +791,51 @@ begin
   for I := 0 to High(ResA.ThicknessAngstrom) do
     Assert.AreEqual(ResA.ThicknessAngstrom[I], ResB.ThicknessAngstrom[I], 1.0e-12,
       'Same Seed and NumThreads must produce deterministic identical thickness map');
+end;
+
+procedure TTransportGeometryTests.TestWorkerFatalExceptionPropagation;
+var
+  BadMat: TMaterialEntry;
+  Cfg: TTransportConfig;
+  Raised: Boolean;
+  CaughtMsg: string;
+begin
+  BadMat := LoadMaterial('Si');
+  BadMat.MassAmu := 0.0;
+
+  Cfg := Default(TTransportConfig);
+  Cfg.Geometry := MakeDefaultGeometry(60.0, 60.0);
+  Cfg.SourceMode := srmSequential;
+  SetLength(Cfg.Sources, 1);
+  Cfg.Sources[0] := MakeDefaultSource(BadMat, 100.0, 32.0, 4.0, 650.0, 1.0);
+  Cfg.Sources[0].Pose.Kind := pskEvaporator;
+  Cfg.SubstrateMotion := smStatic;
+  Cfg.PressureArPa := 0.0;
+  Cfg.GasTempK := 300.0;
+  Cfg.GridNx := 16;
+  Cfg.GridNy := 16;
+  Cfg.NumParticles := 1000;
+  Cfg.DepositionTimeSec := 10.0;
+  Cfg.Seed := 77777;
+  Cfg.NumThreads := 4;
+
+  Raised := False;
+  CaughtMsg := '';
+  try
+    RunTransportMC(Cfg);
+  except
+    on E: Exception do
+    begin
+      Raised := True;
+      CaughtMsg := E.Message;
+    end;
+  end;
+
+  Assert.IsTrue(Raised, 'Unhandled worker exception must propagate out of RunTransportMC');
+  Assert.IsTrue(Pos('EArgumentOutOfRangeException', CaughtMsg) > 0,
+    Format('Expected worker exception class in message, got: %s', [CaughtMsg]));
+  Assert.IsTrue(Pos('Mass must be positive', CaughtMsg) > 0,
+    Format('Expected worker exception detail in message, got: %s', [CaughtMsg]));
 end;
 
 initialization
