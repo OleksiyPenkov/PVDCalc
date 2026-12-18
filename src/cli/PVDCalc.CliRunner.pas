@@ -999,6 +999,15 @@ begin
   Result := 0;
 end;
 
+function CsvEscape(const AValue: string): string;
+begin
+  if (Pos(',', AValue) > 0) or (Pos('"', AValue) > 0) or
+     (Pos(#10, AValue) > 0) or (Pos(#13, AValue) > 0) then
+    Result := '"' + StringReplace(AValue, '"', '""', [rfReplaceAll]) + '"'
+  else
+    Result := AValue;
+end;
+
 function CalDatasetKindToStr(AKind: TCalDatasetKind): string;
 begin
   case AKind of
@@ -1200,8 +1209,8 @@ begin
     for I := 0 to High(FitRes.DatasetResiduals) do
     begin
       SB.AppendLine(Format('%s,%s,%d,%.8g,%.8g,%.8g',
-        [FitRes.DatasetResiduals[I].DatasetName,
-         CalDatasetKindToStr(FitRes.DatasetResiduals[I].Kind),
+        [CsvEscape(FitRes.DatasetResiduals[I].DatasetName),
+         CsvEscape(CalDatasetKindToStr(FitRes.DatasetResiduals[I].Kind)),
          FitRes.DatasetResiduals[I].NumPoints,
          SafeFinite(FitRes.DatasetResiduals[I].WeightedChi2),
          SafeFinite(FitRes.DatasetResiduals[I].Rmse),
@@ -1324,7 +1333,7 @@ function CmdOptimize(const AArgs: TArray<string>;
 var
   ProjPath, OutDir, ModeStr, TargetCsvPath, ResolvedCsvPath: string;
   OptProjPath, ReportPath, TrajPath, AchievedPath: string;
-  DeviceUsed, Adapter, GpuErr, GpuShaderMode: string;
+  GpuShaderMode: string;
   MinThickA, MaxThickA, XMinMm, XMaxMm, MaxSpeed, MaxAccel: Double;
   TargetRate, MaxNonUnif, TargetEdep, TargetJiJn: Double;
   Segments, PopOverride, ItersOverride: Integer;
@@ -1666,6 +1675,11 @@ begin
         WriteStreamLine(AErrStream, 'Validation error: ' + E.Message);
         Exit(2);
       end;
+      on E: EPvdOptimizeError do
+      begin
+        WriteStreamLine(AErrStream, 'Optimize error: ' + E.Message);
+        Exit(2);
+      end;
     end;
 
     SaveProjectToFile(BladeRes.UpdatedProject, OptProjPath);
@@ -1698,24 +1712,19 @@ begin
       SB.Free;
     end;
 
-    GpuErr := '';
-    GpuShaderMode := '';
-    if Proj.Simulation.UseGPU and TGpuTransportEvaluator.Available(Adapter, GpuErr) then
-    begin
-      DeviceUsed := 'GPU: ' + Adapter;
-      GpuShaderMode := TGpuTransportEvaluator.ShaderMode;
-    end
+    if not SameText(BladeRes.DeviceUsed, 'CPU') then
+      GpuShaderMode := TGpuTransportEvaluator.ShaderMode
     else
-      DeviceUsed := 'CPU';
+      GpuShaderMode := '';
 
     Root := TJSONObject.Create;
     try
       Root.AddPair('status', 'ok');
       Root.AddPair('mode', 'blade_ramp');
       Root.AddPair('project_name', Proj.Name);
-      Root.AddPair('device_used', DeviceUsed);
+      Root.AddPair('device_used', BladeRes.DeviceUsed);
       Root.AddPair('gpu_shader_mode', GpuShaderMode);
-      Root.AddPair('gpu_error', GpuErr);
+      Root.AddPair('gpu_error', BladeRes.GpuError);
       Root.AddPair('rmse_A', TJSONNumber.Create(SafeFinite(BladeRes.RmseAngstrom)));
       Root.AddPair('rel_rmse_pct', TJSONNumber.Create(SafeFinite(BladeRes.RelRmsePct)));
       Root.AddPair('total_duration_sec', TJSONNumber.Create(SafeFinite(BladeRes.TotalDurationSec)));
@@ -1766,10 +1775,15 @@ begin
         WriteStreamLine(AErrStream, 'Validation error: ' + E.Message);
         Exit(2);
       end;
+      on E: EPvdOptimizeError do
+      begin
+        WriteStreamLine(AErrStream, 'Optimize error: ' + E.Message);
+        Exit(2);
+      end;
     end;
 
     SaveProjectToFile(SetRes.OptimizedProject, OptProjPath);
-    if StartsText('GPU:', SetRes.DeviceUsed) then
+    if not SameText(SetRes.DeviceUsed, 'CPU') then
       GpuShaderMode := TGpuTransportEvaluator.ShaderMode
     else
       GpuShaderMode := '';
@@ -1783,6 +1797,7 @@ begin
       Root.AddPair('iterations_run', TJSONNumber.Create(SetRes.IterationsRun));
       Root.AddPair('device_used', SetRes.DeviceUsed);
       Root.AddPair('gpu_shader_mode', GpuShaderMode);
+      Root.AddPair('gpu_error', SetRes.GpuError);
       Root.AddPair('achieved_rate_As', TJSONNumber.Create(SafeFinite(SetRes.AchievedRateAngstromPerS)));
       Root.AddPair('achieved_nonunif_pct', TJSONNumber.Create(SafeFinite(SetRes.AchievedNonUniformityPct)));
       Root.AddPair('achieved_edep_eV', TJSONNumber.Create(SafeFinite(SetRes.AchievedDepEnergyEv)));

@@ -11,6 +11,7 @@ uses
   PVDCalc.TargetBCA,
   PVDCalc.Geometry,
   PVDCalc.TransportMC,
+  PVDCalc.GpuTransport,
   PVDCalc.ProjectIO,
   PVDCalc.CliRunner;
 
@@ -240,7 +241,7 @@ begin
 
     SetLength(GoodProj.CalibrationDatasets, 1);
     GoodProj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
-    GoodProj.CalibrationDatasets[0].Name := 'W_profile';
+    GoodProj.CalibrationDatasets[0].Name := 'W,profile';
     GoodProj.CalibrationDatasets[0].Kind := cdkProfilmProfile;
     GoodProj.CalibrationDatasets[0].Enabled := True;
     GoodProj.CalibrationDatasets[0].Weight := 1.0;
@@ -273,6 +274,8 @@ begin
 
     ResidualLines := TFile.ReadAllLines(ResidualsPath, TEncoding.UTF8);
     Assert.IsTrue(Length(ResidualLines) >= 2, 'residuals.csv must contain header + data row');
+    Assert.IsTrue(ResidualLines[1].StartsWith('"W,profile",'),
+      'residuals.csv must CSV-quote dataset_name containing a comma');
 
     JsonVal := TJSONObject.ParseJSONValue(TFile.ReadAllText(ReportPath, TEncoding.UTF8));
     try
@@ -294,11 +297,12 @@ end;
 
 procedure TCliPlan2Tests.TestCliOptimizeBladeRampAndProcessSetpoints;
 var
-  DefaultPvdxPath, TempRoot, OutDir1, OutDir2, PresetProjPath: string;
-  TrajPath, AchievedPath, OptProjPath1, ReportPath1, OptProjPath2, ReportPath2: string;
-  StdOut, StdErr: string;
+  DefaultPvdxPath, TempRoot, OutDir1, OutDir2, OutDirFallback, PresetProjPath, RotProjPath: string;
+  TrajPath, AchievedPath, OptProjPath1, ReportPath1, OptProjPath2, ReportPath2, ReportPathFallback: string;
+  StdOut, StdErr, DevUsed, ShaderMode, GpuErr, DummyDev, DummyErr: string;
   Code: Integer;
-  PresetProj: TPvdProject;
+  HasGpu: Boolean;
+  PresetProj, RotProj: TPvdProject;
   JsonVal: TJSONValue;
   ReportObj: TJSONObject;
   RelRmsePct, AchievedRate: Double;
@@ -336,9 +340,57 @@ begin
         'optimize_report.json missing rel_rmse_pct');
       Assert.IsTrue(RelRmsePct < 2.0,
         Format('blade_ramp rel_rmse_pct %.3f%% exceeded 2.0%%', [RelRmsePct]));
+      Assert.IsTrue(ReportObj.TryGetValue<string>('device_used', DevUsed) and (DevUsed <> ''),
+        'blade_ramp optimize_report.json missing device_used');
     finally
       JsonVal.Free;
     end;
+
+    HasGpu := TGpuTransportEvaluator.Available(DummyDev, DummyErr);
+    if HasGpu then
+    begin
+      OutDirFallback := TPath.Combine(TempRoot, 'opt_blade_fallback');
+      TGpuTransportEvaluator.FailAfter := 1;
+      try
+        Code := RunCliCapture(
+          ['optimize', DefaultPvdxPath, '--mode', 'blade_ramp',
+           '--min-thick-A', '1000', '--max-thick-A', '2500',
+           '--x-min-mm', '-6', '--x-max-mm', '6', '--segments', '24',
+           '--gpu', '--out', OutDirFallback],
+          StdOut, StdErr);
+      finally
+        TGpuTransportEvaluator.FailAfter := 0;
+        TGpuTransportEvaluator.ResetShaders;
+      end;
+      Assert.AreEqual(0, Code, 'optimize blade_ramp GPU fallback failed with stderr=' + StdErr);
+      ReportPathFallback := TPath.Combine(OutDirFallback, 'optimize_report.json');
+      JsonVal := TJSONObject.ParseJSONValue(TFile.ReadAllText(ReportPathFallback, TEncoding.UTF8));
+      try
+        Assert.IsTrue(JsonVal is TJSONObject);
+        ReportObj := TJSONObject(JsonVal);
+        Assert.IsTrue(ReportObj.TryGetValue<string>('device_used', DevUsed));
+        Assert.AreEqual('CPU', DevUsed, 'blade_ramp fallback must report CPU as device_used');
+        Assert.IsTrue(ReportObj.TryGetValue<string>('gpu_shader_mode', ShaderMode));
+        Assert.AreEqual('', ShaderMode, 'blade_ramp fallback must report empty gpu_shader_mode');
+        Assert.IsTrue(ReportObj.TryGetValue<string>('gpu_error', GpuErr));
+        Assert.IsTrue(GpuErr <> '', 'blade_ramp fallback must report non-empty gpu_error');
+      finally
+        JsonVal.Free;
+      end;
+    end;
+
+    RotProj := LoadProjectFromFile(DefaultPvdxPath);
+    RotProj.Chamber.BladeEnabled := False;
+    RotProj.Substrate.Motion := smRotate;
+    RotProjPath := TPath.Combine(TempRoot, 'rotate_interlock.pvdx');
+    SaveProjectToFile(RotProj, RotProjPath);
+    Code := RunCliCapture(
+      ['optimize', RotProjPath, '--mode', 'blade_ramp',
+       '--out', TPath.Combine(TempRoot, 'opt_rot_err')],
+      StdOut, StdErr);
+    Assert.AreEqual(2, Code, 'optimize blade_ramp with smRotate must exit with code 2');
+    Assert.IsTrue(Pos('blade_requires_static_substrate', StdErr) > 0,
+      'optimize blade_ramp interlock stderr must mention blade_requires_static_substrate');
 
     PresetProj := LoadProjectFromFile(DefaultPvdxPath);
     PresetProj.Chamber.BladeEnabled := False;
@@ -372,6 +424,8 @@ begin
       ReportObj := TJSONObject(JsonVal);
       Assert.IsTrue(ReportObj.TryGetValue<Double>('achieved_rate_As', AchievedRate) and
         (AchievedRate > 0.0), 'optimize_report.json missing positive achieved_rate_As');
+      Assert.IsNotNull(ReportObj.GetValue('gpu_error'),
+        'process_setpoints optimize_report.json missing gpu_error');
     finally
       JsonVal.Free;
     end;

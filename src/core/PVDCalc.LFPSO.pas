@@ -86,6 +86,8 @@ type
     TotalDurationSec: Double;
     MaxSpeedUsedMmPerS: Double;
     MaxAccelUsedMmPerS2: Double;
+    DeviceUsed: string;
+    GpuError: string;
     UpdatedProject: TPvdProject;
     ElapsedMs: Double;
   end;
@@ -127,6 +129,7 @@ type
     BestCost: Double;
     IterationsRun: Integer;
     DeviceUsed: string;
+    GpuError: string;
     AchievedRateAngstromPerS: Double;
     AchievedNonUniformityPct: Double;
     AchievedDepEnergyEv: Double;
@@ -2660,6 +2663,8 @@ var
 begin
   Stopwatch := TStopwatch.StartNew;
   Result := Default(TBladeRampOptimizeResult);
+  Result.DeviceUsed := 'CPU';
+  Result.GpuError := '';
 
   if AProject.Substrate.Motion = smRotate then
     raise EPvdOptimizeError.Create(
@@ -2752,52 +2757,66 @@ begin
       ProjCopy.Simulation.DepositionTimeSec := 1.0;
     TRef := ProjCopy.Simulation.DepositionTimeSec;
 
-    if ProjCopy.Simulation.UseGPU and
-       TGpuTransportEvaluator.Available(DummyDev, DummyErr) then
+    if ProjCopy.Simulation.UseGPU then
     begin
-      TotalGpuParticles := Max(Int64(64000000), ProjCopy.Simulation.NumParticles);
-      NumChunks := Max(1, Integer((TotalGpuParticles + 7999999) div 8000000));
-      ParticlesPerChunk := (TotalGpuParticles + NumChunks - 1) div NumChunks;
-      PktList := TList<TBladePlanePacket>.Create;
-      GpuEval := nil;
-      try
+      if TGpuTransportEvaluator.Available(DummyDev, DummyErr) then
+      begin
+        TotalGpuParticles := Max(Int64(64000000), ProjCopy.Simulation.NumParticles);
+        NumChunks := Max(1, Integer((TotalGpuParticles + 7999999) div 8000000));
+        ParticlesPerChunk := (TotalGpuParticles + NumChunks - 1) div NumChunks;
+        PktList := TList<TBladePlanePacket>.Create;
+        GpuEval := nil;
         try
-          GpuEval := TGpuTransportEvaluator.Create;
-          for ChunkIdx := 0 to NumChunks - 1 do
-          begin
-            Cfg := BuildTransportFromProject(ProjCopy, Mats, '',
-              ParticlesPerChunk,
-              IfThen(ProjCopy.Simulation.Seed = 0, 42, ProjCopy.Simulation.Seed) + UInt64(ChunkIdx),
-              1, BergStates, PArPa, PO2Pa, PN2Pa, TotalPowerW);
-            TrRes := GpuEval.RunTransport(Cfg);
-            for K := 0 to High(TrRes.BladePackets) do
+          try
+            GpuEval := TGpuTransportEvaluator.Create;
+            for ChunkIdx := 0 to NumChunks - 1 do
             begin
-              Pkt := TrRes.BladePackets[K];
-              if (Pkt.Weight <= 0.0) or (Pkt.Vz >= -1.0e-12) then
-                Continue;
-              DtGap := GapZ / Abs(Double(Pkt.Vz));
-              XSub := Double(Pkt.Xb) + Double(Pkt.Vx) * DtGap;
-              YSub := Double(Pkt.Yb) + Double(Pkt.Vy) * DtGap;
-              if (XSub >= -HalfWx) and (XSub <= HalfWx) and (YSub >= -HalfWy) and (YSub <= HalfWy) then
+              Cfg := BuildTransportFromProject(ProjCopy, Mats, '',
+                ParticlesPerChunk,
+                IfThen(ProjCopy.Simulation.Seed = 0, 42, ProjCopy.Simulation.Seed) + UInt64(ChunkIdx),
+                1, BergStates, PArPa, PO2Pa, PN2Pa, TotalPowerW);
+              TrRes := GpuEval.RunTransport(Cfg);
+              for K := 0 to High(TrRes.BladePackets) do
               begin
-                Pkt.Weight := Single(Double(Pkt.Weight) / NumChunks);
-                PktList.Add(Pkt);
+                Pkt := TrRes.BladePackets[K];
+                if (Pkt.Weight <= 0.0) or (Pkt.Vz >= -1.0e-12) then
+                  Continue;
+                DtGap := GapZ / Abs(Double(Pkt.Vz));
+                XSub := Double(Pkt.Xb) + Double(Pkt.Vx) * DtGap;
+                YSub := Double(Pkt.Yb) + Double(Pkt.Vy) * DtGap;
+                if (XSub >= -HalfWx) and (XSub <= HalfWx) and (YSub >= -HalfWy) and (YSub <= HalfWy) then
+                begin
+                  Pkt.Weight := Single(Double(Pkt.Weight) / NumChunks);
+                  PktList.Add(Pkt);
+                end;
               end;
             end;
+            Packets := PktList.ToArray;
+            if Length(Packets) > 0 then
+              Result.DeviceUsed := 'GPU: ' + GpuEval.AdapterName;
+          except
+            on E: EGpuTransportError do
+            begin
+              SetLength(Packets, 0);
+              Result.DeviceUsed := 'CPU';
+              Result.GpuError := E.Message;
+            end;
           end;
-          Packets := PktList.ToArray;
-        except
-          on E: EGpuTransportError do
-            SetLength(Packets, 0);
+        finally
+          GpuEval.Free;
+          PktList.Free;
         end;
-      finally
-        GpuEval.Free;
-        PktList.Free;
+      end
+      else
+      begin
+        Result.DeviceUsed := 'CPU';
+        Result.GpuError := DummyErr;
       end;
     end;
 
     if Length(Packets) = 0 then
     begin
+      Result.DeviceUsed := 'CPU';
       if ProjCopy.Simulation.NumParticles < 8000000 then
         ProjCopy.Simulation.NumParticles := 8000000;
       Cfg := BuildTransportFromProject(ProjCopy, Mats, '',
@@ -3287,6 +3306,7 @@ begin
     Result.AchievedDepEnergyEv, Result.AchievedIonToNeutralRatio);
   Result.IterationsRun := SwarmRes.IterationsRun;
   Result.DeviceUsed := SwarmRes.DeviceUsed;
+  Result.GpuError := SwarmRes.GpuError;
   Result.OptimizedProject := OptProj;
   Stopwatch.Stop;
   Result.ElapsedMs := Stopwatch.Elapsed.TotalMilliseconds;
