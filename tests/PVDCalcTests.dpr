@@ -17,9 +17,11 @@ uses
   PVDCalc.Materials in '..\src\core\PVDCalc.Materials.pas',
   PVDCalc.BergReactive in '..\src\core\PVDCalc.BergReactive.pas',
   PVDCalc.TargetBCA in '..\src\core\PVDCalc.TargetBCA.pas',
+  PVDCalc.ScatteringZBL in '..\src\core\PVDCalc.ScatteringZBL.pas',
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
   Test.BergReactive in 'Test.BergReactive.pas',
-  Test.TargetBCA in 'Test.TargetBCA.pas';
+  Test.TargetBCA in 'Test.TargetBCA.pas',
+  Test.ScatteringZBL in 'Test.ScatteringZBL.pas';
 
 var
   Runner: ITestRunner;
