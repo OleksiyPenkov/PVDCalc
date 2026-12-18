@@ -20,6 +20,7 @@ uses
   PVDCalc.ScatteringZBL in '..\src\core\PVDCalc.ScatteringZBL.pas',
   PVDCalc.Geometry in '..\src\core\PVDCalc.Geometry.pas',
   PVDCalc.TransportMC in '..\src\core\PVDCalc.TransportMC.pas',
+  PVDCalc.GpuTransport in '..\src\core\PVDCalc.GpuTransport.pas',
   PVDCalc.SheathBipolar in '..\src\core\PVDCalc.SheathBipolar.pas',
   PVDCalc.ProjectIO in '..\src\core\PVDCalc.ProjectIO.pas',
   PVDCalc.AdsTelemetry in '..\src\core\PVDCalc.AdsTelemetry.pas',
@@ -34,7 +35,8 @@ uses
   Test.ProjectLammpsIO in 'Test.ProjectLammpsIO.pas',
   Test.CliPlan1 in 'Test.CliPlan1.pas',
   Test.ProjectLfpsoSchema in 'Test.ProjectLfpsoSchema.pas',
-  Test.AdsTelemetry in 'Test.AdsTelemetry.pas';
+  Test.AdsTelemetry in 'Test.AdsTelemetry.pas',
+  Test.GpuTransport in 'Test.GpuTransport.pas';
 
 var
   Runner: ITestRunner;
