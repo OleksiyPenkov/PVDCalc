@@ -20,11 +20,13 @@ uses
   PVDCalc.ScatteringZBL in '..\src\core\PVDCalc.ScatteringZBL.pas',
   PVDCalc.Geometry in '..\src\core\PVDCalc.Geometry.pas',
   PVDCalc.TransportMC in '..\src\core\PVDCalc.TransportMC.pas',
+  PVDCalc.SheathBipolar in '..\src\core\PVDCalc.SheathBipolar.pas',
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
   Test.BergReactive in 'Test.BergReactive.pas',
   Test.TargetBCA in 'Test.TargetBCA.pas',
   Test.ScatteringZBL in 'Test.ScatteringZBL.pas',
-  Test.TransportGeometry in 'Test.TransportGeometry.pas';
+  Test.TransportGeometry in 'Test.TransportGeometry.pas',
+  Test.SheathBipolar in 'Test.SheathBipolar.pas';
 
 var
   Runner: ITestRunner;
