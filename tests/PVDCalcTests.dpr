@@ -28,6 +28,7 @@ uses
   PVDCalc.LammpsExport in '..\src\core\PVDCalc.LammpsExport.pas',
   PVDCalc.CliRunner in '..\src\cli\PVDCalc.CliRunner.pas',
   PVDCalc.McpServer in '..\src\mcp\PVDCalc.McpServer.pas',
+  PVDCalc.McpJobs in '..\src\mcp\PVDCalc.McpJobs.pas',
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
   Test.BergReactive in 'Test.BergReactive.pas',
   Test.TargetBCA in 'Test.TargetBCA.pas',
@@ -42,7 +43,8 @@ uses
   Test.LfpsoBenchmarkV7 in 'Test.LfpsoBenchmarkV7.pas',
   Test.CliPlan2 in 'Test.CliPlan2.pas',
   Test.McpCoreHelpers in 'Test.McpCoreHelpers.pas',
-  Test.McpProtocolSandbox in 'Test.McpProtocolSandbox.pas';
+  Test.McpProtocolSandbox in 'Test.McpProtocolSandbox.pas',
+  Test.McpJobs in 'Test.McpJobs.pas';
 
 var
   Runner: ITestRunner;
