@@ -447,6 +447,8 @@ begin
     F.edtSrcLiftZ.Text := '138.0';
     EditedProj := F.BuildProjectFromUI;
 
+    Assert.AreEqual(1, F.cmbSourceSelect.ItemIndex,
+      'BuildProjectFromUI must preserve active source selection in cmbSourceSelect');
     Assert.AreEqual(425.0, EditedProj.Sources[1].DischargePowerW, 1e-9,
       'Editing selected source 1 must update source 1 power');
     Assert.AreEqual(138.0, EditedProj.Sources[1].Pose.LiftZMm, 1e-9,
@@ -457,6 +459,18 @@ begin
       'Editing source 1 must not clobber source 0 lift Z');
     Assert.AreEqual('Si', EditedProj.Sources[0].MaterialSymbol,
       'Editing source 1 must not clobber source 0 material');
+
+    F.edtSrcName.Text := 'DC_B_B4C_Renamed';
+    F.edtSourceParamExit(F.edtSrcName);
+    Assert.AreEqual(1, F.cmbSourceSelect.ItemIndex,
+      'Renaming active source must preserve cmbSourceSelect.ItemIndex');
+    Assert.AreEqual('1: DC_B_B4C_Renamed (B4C)', F.cmbSourceSelect.Items[1],
+      'Renaming active source must refresh cmbSourceSelect label');
+    EditedProj := F.BuildProjectFromUI;
+    Assert.AreEqual(1, F.cmbSourceSelect.ItemIndex,
+      'BuildProjectFromUI after rename must preserve cmbSourceSelect.ItemIndex');
+    Assert.AreEqual('DC_B_B4C_Renamed', EditedProj.Sources[1].Name);
+    Assert.AreEqual('DC_B_Si_Src0', EditedProj.Sources[0].Name);
   finally
     F.Free;
   end;

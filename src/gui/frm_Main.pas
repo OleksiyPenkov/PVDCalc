@@ -593,6 +593,8 @@ end;
 procedure TfrmMain.CommitCurrentSourceFromUI;
 var
   Src: TPvdSourceProject;
+  NewLabel: string;
+  SavedIdx: Integer;
 begin
   if (FSelectedSourceIdx < 0) or (FSelectedSourceIdx > High(FSources)) then
     Exit;
@@ -620,8 +622,16 @@ begin
   FSources[FSelectedSourceIdx] := Src;
 
   if (FSelectedSourceIdx >= 0) and (FSelectedSourceIdx < cmbSourceSelect.Items.Count) then
-    cmbSourceSelect.Items[FSelectedSourceIdx] := Format('%d: %s (%s)',
+  begin
+    NewLabel := Format('%d: %s (%s)',
       [FSelectedSourceIdx, Src.Name, Src.MaterialSymbol]);
+    if cmbSourceSelect.Items[FSelectedSourceIdx] <> NewLabel then
+    begin
+      SavedIdx := cmbSourceSelect.ItemIndex;
+      cmbSourceSelect.Items[FSelectedSourceIdx] := NewLabel;
+      cmbSourceSelect.ItemIndex := SavedIdx;
+    end;
+  end;
 end;
 
 procedure TfrmMain.cmbSourceSelectChange(Sender: TObject);
