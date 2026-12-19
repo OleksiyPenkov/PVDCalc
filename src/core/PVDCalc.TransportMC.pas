@@ -90,7 +90,10 @@ function EvaluateBladeTrajectoryFast(const APackets: TArray<TBladePlanePacket>;
   AGridNx, AGridNy: Integer; AWidthXMm, AWidthYMm: Double): TArray<Double>;
 
 procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
-  AWidthXMm, AWidthYMm: Double);
+  AWidthXMm, AWidthYMm: Double; ATotalHits: Double = 0.0);
+
+procedure SmoothStaticGridAdaptive(var AGrid: TArray<Double>; ANx, ANy: Integer;
+  AHitsPerCell: Double);
 
 implementation
 
@@ -1336,14 +1339,16 @@ begin
 end;
 
 procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
-  AWidthXMm, AWidthYMm: Double);
+  AWidthXMm, AWidthYMm: Double; ATotalHits: Double);
 const
   EVAL_STEPS = 64;
   MIN_WIN_FRAC = 0.06;
+  MAX_WIN_FRAC = 0.85;
+  TARGET_WIN_HITS = 4000.0;
   MIN_WIN_NODES = 5;
 var
   NumCells, NumBins, I, Ix, Iy, B, M, E, K, Center, Lo, Hi, Idx0, Idx1: Integer;
-  SumBefore, SumAfter, MinSrc, MaxSrc, Scale: Double;
+  SumBefore, SumAfter, MinSrc, MaxSrc, Scale, WinFrac: Double;
   HalfWx, HalfWy, Dx, Dy, UMax, Xc, Yc, U, MinWinCells: Double;
   Ue, BestDist, Dist, DistLo, DistHi, AccW, H, T, OneMinus, W, Du: Double;
   S0, S1, S2, Sy0, Sy1, Det, Val, Pos, Frac: Double;
@@ -1421,7 +1426,11 @@ begin
     Exit;
   end;
 
-  MinWinCells := Max(32.0, MIN_WIN_FRAC * NumCells);
+  if ATotalHits > 0.0 then
+    WinFrac := EnsureRange(TARGET_WIN_HITS / ATotalHits, MIN_WIN_FRAC, MAX_WIN_FRAC)
+  else
+    WinFrac := MIN_WIN_FRAC;
+  MinWinCells := Max(32.0, WinFrac * NumCells);
 
   for E := 0 to EVAL_STEPS do
   begin
@@ -1472,8 +1481,8 @@ begin
     end;
 
     H := Max(Abs(Ue - NodeU[Lo]), Abs(NodeU[Hi] - Ue)) * 1.25;
-    if H < MIN_WIN_FRAC * UMax then
-      H := MIN_WIN_FRAC * UMax;
+    if H < WinFrac * UMax then
+      H := WinFrac * UMax;
 
     S0 := 0.0;
     S1 := 0.0;
@@ -1537,6 +1546,157 @@ begin
   end;
 
   if (MinSrc >= 0.0) and (SumBefore > 0.0) and (SumAfter > 0.0) then
+  begin
+    Scale := SumBefore / SumAfter;
+    for I := 0 to NumCells - 1 do
+      AGrid[I] := AGrid[I] * Scale;
+  end;
+end;
+
+procedure Smooth1DLine(const AIn: TArray<Double>; var AOut: TArray<Double>;
+  AN: Integer; AH: Double; AClampZero: Boolean);
+var
+  R, I, D, Lo, Hi, J: Integer;
+  WTab: TArray<Double>;
+  T, OneMinus, W, Du, S0, S1, S2, Sy0, Sy1, Det, Val: Double;
+begin
+  R := Max(1, Ceil(AH) - 1);
+  SetLength(WTab, R + 1);
+  WTab[0] := 1.0;
+  for D := 1 to R do
+  begin
+    T := D / AH;
+    if T >= 1.0 then
+      WTab[D] := 0.0
+    else
+    begin
+      OneMinus := 1.0 - T * T * T;
+      WTab[D] := OneMinus * OneMinus * OneMinus;
+    end;
+  end;
+
+  for I := 0 to AN - 1 do
+  begin
+    if (I >= R) and (I <= AN - 1 - R) then
+    begin
+      S0 := WTab[0];
+      Sy0 := WTab[0] * AIn[I];
+      for D := 1 to R do
+      begin
+        W := WTab[D];
+        if W > 0.0 then
+        begin
+          S0 := S0 + 2.0 * W;
+          Sy0 := Sy0 + W * (AIn[I - D] + AIn[I + D]);
+        end;
+      end;
+      if S0 > 0.0 then
+        Val := Sy0 / S0
+      else
+        Val := AIn[I];
+    end
+    else
+    begin
+      Lo := Max(0, I - R);
+      Hi := Min(AN - 1, I + R);
+      S0 := 0.0;
+      S1 := 0.0;
+      S2 := 0.0;
+      Sy0 := 0.0;
+      Sy1 := 0.0;
+      for J := Lo to Hi do
+      begin
+        W := WTab[Abs(J - I)];
+        if W > 0.0 then
+        begin
+          Du := J - I;
+          S0 := S0 + W;
+          S1 := S1 + W * Du;
+          S2 := S2 + W * Du * Du;
+          Sy0 := Sy0 + W * AIn[J];
+          Sy1 := Sy1 + W * Du * AIn[J];
+        end;
+      end;
+      if S0 > 0.0 then
+      begin
+        Det := S0 * S2 - S1 * S1;
+        if Det > 1.0e-6 * S0 * S2 then
+          Val := (S2 * Sy0 - S1 * Sy1) / Det
+        else
+          Val := Sy0 / S0;
+      end
+      else
+        Val := AIn[I];
+    end;
+    if AClampZero and (Val < 0.0) then
+      Val := 0.0;
+    AOut[I] := Val;
+  end;
+end;
+
+procedure SmoothStaticGridAdaptive(var AGrid: TArray<Double>; ANx, ANy: Integer;
+  AHitsPerCell: Double);
+const
+  TARGET_CELL_HITS = 80.0;
+  MAX_HALF_WIN_FRAC = 0.25;
+var
+  NumCells, I, Ix, Iy: Integer;
+  SumBefore, SumAfter, MinSrc, MaxSrc, H, Val, Scale: Double;
+  ClampZero: Boolean;
+  LineIn, LineOut, Tmp: TArray<Double>;
+begin
+  if (ANx < 3) or (ANy < 3) or (AHitsPerCell <= 0.0) or (AHitsPerCell >= TARGET_CELL_HITS) then
+    Exit;
+  NumCells := ANx * ANy;
+  if Length(AGrid) <> NumCells then
+    Exit;
+
+  SumBefore := 0.0;
+  MinSrc := AGrid[0];
+  MaxSrc := AGrid[0];
+  for I := 0 to NumCells - 1 do
+  begin
+    Val := AGrid[I];
+    SumBefore := SumBefore + Val;
+    if Val < MinSrc then MinSrc := Val;
+    if Val > MaxSrc then MaxSrc := Val;
+  end;
+  if MaxSrc = MinSrc then
+    Exit;
+
+  ClampZero := MinSrc >= 0.0;
+  H := EnsureRange(Sqrt(TARGET_CELL_HITS / (1.1 * AHitsPerCell)), 1.5,
+    Max(2.0, MAX_HALF_WIN_FRAC * Min(ANx, ANy)));
+
+  SetLength(Tmp, NumCells);
+  SetLength(LineIn, ANx);
+  SetLength(LineOut, ANx);
+  for Iy := 0 to ANy - 1 do
+  begin
+    for Ix := 0 to ANx - 1 do
+      LineIn[Ix] := AGrid[Iy * ANx + Ix];
+    Smooth1DLine(LineIn, LineOut, ANx, H, ClampZero);
+    for Ix := 0 to ANx - 1 do
+      Tmp[Iy * ANx + Ix] := LineOut[Ix];
+  end;
+
+  SetLength(LineIn, ANy);
+  SetLength(LineOut, ANy);
+  SumAfter := 0.0;
+  for Ix := 0 to ANx - 1 do
+  begin
+    for Iy := 0 to ANy - 1 do
+      LineIn[Iy] := Tmp[Iy * ANx + Ix];
+    Smooth1DLine(LineIn, LineOut, ANy, H, ClampZero);
+    for Iy := 0 to ANy - 1 do
+    begin
+      Val := LineOut[Iy];
+      AGrid[Iy * ANx + Ix] := Val;
+      SumAfter := SumAfter + Val;
+    end;
+  end;
+
+  if ClampZero and (SumBefore > 0.0) and (SumAfter > 0.0) then
   begin
     Scale := SumBefore / SumAfter;
     for I := 0 to NumCells - 1 do
@@ -1755,6 +1915,7 @@ var
   TotalProbeFlux, TotalProbeE, TotalProbePol: TArray<TArray<Double>>;
   TotalProbeCounts: TArray<TArray<TArray<Double>>>;
   MaxLiftZ, WeightedZ, WeightedM, WeightedUs, TotalRateAll: Double;
+  BatchTotalRate, SumBatchFlux, AvgWeightPerS, EstBatchHits, HitsPerCell: Double;
   BatchStartPct, BatchEndPct, Pass1EndPct, Pass2StartPct: Integer;
   BatchLabel: string;
   Cancelled: Boolean;
@@ -2069,25 +2230,56 @@ begin
 
       Result.TotalGasCollisions := Result.TotalGasCollisions + BatchTally.TotalCollisions;
 
+      BatchTotalRate := 0.0;
+      for S := 0 to High(Shared.BatchSources) do
+        BatchTotalRate := BatchTotalRate + Shared.BatchSources[S].TotalRatePerS;
+      SumBatchFlux := 0.0;
+      for I := 0 to NumCells - 1 do
+        SumBatchFlux := SumBatchFlux + BatchTally.SumFluxAll[I];
+      if (Length(Shared.BatchSources) > 0) and (AConfig.NumParticles > 0) and (BatchTotalRate > 0.0) then
+      begin
+        AvgWeightPerS := BatchTotalRate / (Double(Length(Shared.BatchSources)) * Double(AConfig.NumParticles));
+        if AvgWeightPerS > 0.0 then
+          EstBatchHits := SumBatchFlux / AvgWeightPerS
+        else
+          EstBatchHits := 0.0;
+      end
+      else
+        EstBatchHits := 0.0;
+
       if AConfig.SubstrateMotion = smRotate then
       begin
         for S := 0 to NumSpecies - 1 do
           AzimuthallyAverageGrid(BatchTally.FluxBySpecies[S], GridNx, GridNy,
-            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
         for S := 0 to High(Shared.BatchSources) do
           AzimuthallyAverageGrid(BatchTally.SourceMetalFlux[S], GridNx, GridNy,
-            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
         if AConfig.IncludeResputtering then
           AzimuthallyAverageGrid(BatchTally.ResputterFlux, GridNx, GridNy,
-            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+            AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
         AzimuthallyAverageGrid(BatchTally.SumFluxAll, GridNx, GridNy,
-          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
         AzimuthallyAverageGrid(BatchTally.SumEnergyFlux, GridNx, GridNy,
-          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
         AzimuthallyAverageGrid(BatchTally.SumPolarFlux, GridNx, GridNy,
-          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
         AzimuthallyAverageGrid(BatchTally.SumMomentumFlux, GridNx, GridNy,
-          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
+      end
+      else if (not AConfig.Geometry.BladeEnabled) and (EstBatchHits > 0.0) then
+      begin
+        HitsPerCell := EstBatchHits / NumCells;
+        for S := 0 to NumSpecies - 1 do
+          SmoothStaticGridAdaptive(BatchTally.FluxBySpecies[S], GridNx, GridNy, HitsPerCell);
+        for S := 0 to High(Shared.BatchSources) do
+          SmoothStaticGridAdaptive(BatchTally.SourceMetalFlux[S], GridNx, GridNy, HitsPerCell);
+        if AConfig.IncludeResputtering then
+          SmoothStaticGridAdaptive(BatchTally.ResputterFlux, GridNx, GridNy, HitsPerCell);
+        SmoothStaticGridAdaptive(BatchTally.SumFluxAll, GridNx, GridNy, HitsPerCell);
+        SmoothStaticGridAdaptive(BatchTally.SumEnergyFlux, GridNx, GridNy, HitsPerCell);
+        SmoothStaticGridAdaptive(BatchTally.SumPolarFlux, GridNx, GridNy, HitsPerCell);
+        SmoothStaticGridAdaptive(BatchTally.SumMomentumFlux, GridNx, GridNy, HitsPerCell);
       end;
 
       for S := 0 to NumSpecies - 1 do

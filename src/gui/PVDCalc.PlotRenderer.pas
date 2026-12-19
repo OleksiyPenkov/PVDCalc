@@ -341,7 +341,8 @@ begin
     ACanvas.Font.Style := [fsBold];
     ACanvas.Font.Size := 10;
     Tw := ACanvas.TextWidth(ATitle);
-    ACanvas.TextOut(Max(4, PR.Left + (PR.Width - Tw) div 2), Max(2, PR.Top - 26), ATitle);
+    Th := ACanvas.TextHeight(ATitle);
+    ACanvas.TextOut(Max(4, PR.Left + (PR.Width - Tw) div 2), Max(2, PR.Top - Th - 6), ATitle);
   end;
 
   ACanvas.Font.Style := [];
@@ -353,7 +354,7 @@ begin
   end;
 
   if AYTitle <> '' then
-    ACanvas.TextOut(Max(8, PR.Left - 54), Max(2, PR.Top - 16), AYTitle);
+    ACanvas.TextOut(Max(8, PR.Left - 54), Max(2, PR.Top - ACanvas.TextHeight(AYTitle) - 3), AYTitle);
 end;
 
 procedure DrawPolylineInRect(ACanvas: TCanvas; const PR: TRect;
@@ -979,7 +980,7 @@ begin
   EnsureColorLuts;
   Result := CreateCanvasBitmap(AWidth, AHeight);
   try
-    AvailPR := SafePlotRect(66, 44, Result.Width - 104, Result.Height - 48, Result.Width, Result.Height);
+    AvailPR := SafePlotRect(66, 50, Result.Width - 104, Result.Height - 48, Result.Width, Result.Height);
 
     Wx := SafeFinite(APipe.Project.Substrate.WidthXMm);
     if Wx <= 0.0 then

@@ -2141,6 +2141,7 @@ var
   I, J, K, G, S, BatchIdx, NumBatches, BatchStart, BatchEnd, NumBatchSrc: Integer;
   BatchSources: TArray<TPreparedSource>;
   MaxLiftZ, WeightedZ, WeightedM, WeightedUs, TotalRateAll, MaxBatchRate: Double;
+  BatchTotalRate, SumBatchFlux, AvgWeightPerS, EstBatchHits, HitsPerCell: Double;
   FilmZRef: Integer;
   FilmMassRef, FilmUsRef, TopZMm: Double;
   GasTempSlices: array[0..NUM_Z_SLICES - 1] of Double;
@@ -2964,25 +2965,56 @@ begin
       end;
     end;
 
+    BatchTotalRate := 0.0;
+    for J := 0 to NumBatchSrc - 1 do
+      BatchTotalRate := BatchTotalRate + BatchSources[J].TotalRatePerS;
+    SumBatchFlux := 0.0;
+    for I := 0 to NumCells - 1 do
+      SumBatchFlux := SumBatchFlux + BatchSumFlux[I];
+    if (NumBatchSrc > 0) and (AConfig.NumParticles > 0) and (BatchTotalRate > 0.0) then
+    begin
+      AvgWeightPerS := BatchTotalRate / (Double(NumBatchSrc) * Double(AConfig.NumParticles));
+      if AvgWeightPerS > 0.0 then
+        EstBatchHits := SumBatchFlux / AvgWeightPerS
+      else
+        EstBatchHits := 0.0;
+    end
+    else
+      EstBatchHits := 0.0;
+
     if AConfig.SubstrateMotion = smRotate then
     begin
       for S := 0 to NumSpecies - 1 do
         AzimuthallyAverageGrid(BatchFluxBySpecies[S], GridNx, GridNy,
-          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
       for J := 0 to NumBatchSrc - 1 do
         AzimuthallyAverageGrid(BatchSourceMetalFlux[J], GridNx, GridNy,
-          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
       if AConfig.IncludeResputtering then
         AzimuthallyAverageGrid(BatchResputter, GridNx, GridNy,
-          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+          AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
       AzimuthallyAverageGrid(BatchSumFlux, GridNx, GridNy,
-        AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
       AzimuthallyAverageGrid(BatchSumEnergy, GridNx, GridNy,
-        AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
       AzimuthallyAverageGrid(BatchSumPolar, GridNx, GridNy,
-        AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
       AzimuthallyAverageGrid(BatchSumMomentum, GridNx, GridNy,
-        AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm);
+        AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
+    end
+    else if (not AConfig.Geometry.BladeEnabled) and (EstBatchHits > 0.0) then
+    begin
+      HitsPerCell := EstBatchHits / NumCells;
+      for S := 0 to NumSpecies - 1 do
+        SmoothStaticGridAdaptive(BatchFluxBySpecies[S], GridNx, GridNy, HitsPerCell);
+      for J := 0 to NumBatchSrc - 1 do
+        SmoothStaticGridAdaptive(BatchSourceMetalFlux[J], GridNx, GridNy, HitsPerCell);
+      if AConfig.IncludeResputtering then
+        SmoothStaticGridAdaptive(BatchResputter, GridNx, GridNy, HitsPerCell);
+      SmoothStaticGridAdaptive(BatchSumFlux, GridNx, GridNy, HitsPerCell);
+      SmoothStaticGridAdaptive(BatchSumEnergy, GridNx, GridNy, HitsPerCell);
+      SmoothStaticGridAdaptive(BatchSumPolar, GridNx, GridNy, HitsPerCell);
+      SmoothStaticGridAdaptive(BatchSumMomentum, GridNx, GridNy, HitsPerCell);
     end;
 
     for S := 0 to NumSpecies - 1 do

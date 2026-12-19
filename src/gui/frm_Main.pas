@@ -1246,6 +1246,7 @@ end;
 procedure TfrmMain.StartForwardCalc;
 var
   Proj: TPvdProject;
+  ParsedRays: Int64;
 begin
   if IsWorkerBusy then
   begin
@@ -1253,6 +1254,12 @@ begin
     Exit;
   end;
   Proj := BuildProjectFromUI;
+  if (not TryStrToInt64(Trim(edtNumParticles.Text), ParsedRays)) or (ParsedRays <= 0) then
+  begin
+    AppendLog('Warning: invalid Monte Carlo Rays text "' + edtNumParticles.Text +
+      '" ignored; using ' + IntToStr(Proj.Simulation.NumParticles));
+    edtNumParticles.Text := IntToStr(Proj.Simulation.NumParticles);
+  end;
   if not ValidateForRun(Proj) then
     Exit;
   fraChamber3D.BindProject(Proj);

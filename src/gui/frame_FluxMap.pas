@@ -175,7 +175,11 @@ begin
     finally
       cmbSpecies.Items.EndUpdate;
     end;
-    cmbField.ItemIndex := Ord(FField);
+    if Ord(FField) < cmbField.Items.Count then
+    begin
+      cmbField.ItemIndex := -1;
+      cmbField.ItemIndex := Ord(FField);
+    end;
     cmbLayer.Enabled := (FField = fmfThicknessA) and (Length(FPipe.Transport.SourceThicknessAngstrom) > 1);
     cmbSpecies.Enabled := (FField = fmfSpeciesFlux) and (cmbSpecies.Items.Count > 0);
   finally
@@ -197,7 +201,10 @@ begin
   FUpdatingControls := True;
   try
     if Ord(FField) < cmbField.Items.Count then
+    begin
+      cmbField.ItemIndex := -1;
       cmbField.ItemIndex := Ord(FField);
+    end;
     if (FSpeciesIdx >= 0) and (FSpeciesIdx < cmbSpecies.Items.Count) then
       cmbSpecies.ItemIndex := FSpeciesIdx;
     cmbLayer.Enabled := (FField = fmfThicknessA) and (Length(FPipe.Transport.SourceThicknessAngstrom) > 1);

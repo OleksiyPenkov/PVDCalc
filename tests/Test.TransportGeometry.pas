@@ -46,6 +46,8 @@ type
     procedure TestDeriveStreamSeedAndRotateProbeSymmetry;
     [Test]
     procedure TestRotateAzimuthalAverageParabolicExactAndCenterStable;
+    [Test]
+    procedure TestAdaptiveStaticSmoothingAndSparseRotate;
   end;
 
 implementation
@@ -1080,6 +1082,100 @@ begin
     Format('Radial spread %.3f exceeded 4.0', [MaxVal - MinVal]));
   Assert.IsTrue(Abs(SumAfter - SumBefore) / SumBefore < 1.0e-9,
     Format('Total flux not conserved: before=%.6e after=%.6e', [SumBefore, SumAfter]));
+end;
+
+procedure TTransportGeometryTests.TestAdaptiveStaticSmoothingAndSparseRotate;
+var
+  Grid, Expected, Snap: TArray<Double>;
+  Nx, Ny, Ix, Iy, I, K, Hits: Integer;
+  HalfW, Dx, Xc, Yc, RelErr, MaxRelErr: Double;
+  Rng: TXoshiro256;
+  SumBefore, SumAfter, MinVal, MaxVal, CenterVal, Lam, P, L: Double;
+begin
+  Nx := 100;
+  Ny := 100;
+  Lam := 0.3;
+  Rng.Seed(771199);
+  L := Exp(-Lam);
+  SetLength(Grid, Nx * Ny);
+  SumBefore := 0.0;
+  for I := 0 to High(Grid) do
+  begin
+    Hits := 0;
+    P := 1.0;
+    repeat
+      Inc(Hits);
+      P := P * Rng.NextDouble;
+    until P <= L;
+    Dec(Hits);
+    Grid[I] := (35.0 / Lam) * Hits;
+    SumBefore := SumBefore + Grid[I];
+  end;
+
+  Snap := Copy(Grid);
+  AzimuthallyAverageGrid(Snap, Nx, Ny, 25.0, 25.0, Lam * Nx * Ny);
+  MinVal := Snap[0];
+  MaxVal := Snap[0];
+  for I := 0 to High(Snap) do
+  begin
+    if Snap[I] < MinVal then MinVal := Snap[I];
+    if Snap[I] > MaxVal then MaxVal := Snap[I];
+  end;
+  CenterVal := Snap[50 * Nx + 50];
+  Assert.IsTrue(Abs(CenterVal - 35.0) < 3.0,
+    Format('Sparse rotate center %.3f deviated > 3.0 from 35.0', [CenterVal]));
+  Assert.IsTrue(MaxVal - MinVal < 8.0,
+    Format('Sparse rotate spread %.3f exceeded 8.0', [MaxVal - MinVal]));
+
+  SmoothStaticGridAdaptive(Grid, Nx, Ny, Lam);
+  SumAfter := 0.0;
+  MinVal := Grid[0];
+  MaxVal := Grid[0];
+  for I := 0 to High(Grid) do
+  begin
+    SumAfter := SumAfter + Grid[I];
+    if Grid[I] < MinVal then MinVal := Grid[I];
+    if Grid[I] > MaxVal then MaxVal := Grid[I];
+  end;
+  Assert.IsTrue(MinVal > 10.0, Format('Sparse static min %.3f did not lift above 10.0', [MinVal]));
+  Assert.IsTrue(MaxVal < 60.0, Format('Sparse static max %.3f exceeded 60.0', [MaxVal]));
+  Assert.IsTrue(Abs(SumAfter - SumBefore) / SumBefore < 1.0e-9,
+    Format('Sparse static flux not conserved: before=%.6e after=%.6e', [SumBefore, SumAfter]));
+
+  Nx := 50;
+  Ny := 50;
+  HalfW := 12.5;
+  Dx := 25.0 / Nx;
+  SetLength(Grid, Nx * Ny);
+  SetLength(Expected, Nx * Ny);
+  for Iy := 0 to Ny - 1 do
+  begin
+    Yc := -HalfW + (Iy + 0.5) * Dx;
+    for Ix := 0 to Nx - 1 do
+    begin
+      Xc := -HalfW + (Ix + 0.5) * Dx;
+      Expected[Iy * Nx + Ix] := 100.0 + 0.8 * Xc - 0.5 * Yc;
+      Grid[Iy * Nx + Ix] := Expected[Iy * Nx + Ix];
+    end;
+  end;
+
+  SmoothStaticGridAdaptive(Grid, Nx, Ny, 10.0);
+  MaxRelErr := 0.0;
+  for I := 0 to High(Grid) do
+  begin
+    RelErr := Abs(Grid[I] - Expected[I]) / Expected[I];
+    if RelErr > MaxRelErr then
+      MaxRelErr := RelErr;
+  end;
+  Assert.IsTrue(MaxRelErr < 1.0e-6,
+    Format('Bilinear ramp static smooth max rel err %.3e exceeded 1e-6', [MaxRelErr]));
+
+  Snap := Copy(Expected);
+  Snap[0] := 123.456;
+  K := 0;
+  SmoothStaticGridAdaptive(Snap, Nx, Ny, 80.0);
+  Assert.AreEqual(123.456, Snap[K], 1.0e-12,
+    'Static smoother must leave grids untouched at >= 80 hits/cell');
 end;
 
 initialization
