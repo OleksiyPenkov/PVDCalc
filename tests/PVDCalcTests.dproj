@@ -149,6 +149,7 @@
         <DCCReference Include="Test.GuiWorkerPlots.pas"/>
         <DCCReference Include="Test.GuiFrames.pas"/>
         <DCCReference Include="Test.GuiMainForm.pas"/>
+        <DCCReference Include="Test.GuiCliHelp.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

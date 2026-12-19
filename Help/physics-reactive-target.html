@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reactive Target &amp; Birth Model &mdash; PVDCalc Manual</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="images/logo.png" type="image/png">
+</head>
+<body>
+
+<header class="site-header">
+  <button class="menu-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')">&#9776;</button>
+  <img src="images/logo.png" alt="PVDCalc" class="logo">
+  <div class="title">PVDCalc <span>User Manual &amp; Physics Reference</span></div>
+</header>
+
+<aside class="sidebar">
+  <nav>
+    <ul>
+      <li><span class="nav-section">Overview</span></li>
+      <li><a href="index.html">Welcome &amp; Architecture</a></li>
+      <li><a href="getting-started.html">GUI, CLI &amp; MCP Guide</a></li>
+      <li><span class="nav-section">Sputtering Physics</span></li>
+      <li><a href="physics-reactive-target.html" class="active">Reactive Target &amp; Birth Model</a></li>
+      <li><a href="physics-transport-blade.html">3D ZBL Transport &amp; Moving Blade</a></li>
+      <li><a href="physics-bipolar-sheath.html">Bipolar Substrate Sheath</a></li>
+      <li><span class="nav-section">Workflows &amp; Reference</span></li>
+      <li><a href="calibration-and-lammps.html">Calibration, ADS &amp; LAMMPS Export</a></li>
+      <li><a href="verification-and-references.html">Validation (V1&ndash;V8) &amp; References</a></li>
+    </ul>
+  </nav>
+</aside>
+
+<main class="main-content">
+  <div class="content-body">
+
+    <div class="breadcrumb">
+      <a href="index.html">Home</a> <span class="sep">&rsaquo;</span> Reactive Target &amp; Birth Model
+    </div>
+
+    <h1>Module A: Reactive Target &amp; Multi-Species Birth Model</h1>
+    <p class="page-subtitle">Magnetron racetrack emission, generalized multi-gas Berg poisoning (O<sub>2</sub>, N<sub>2</sub>, O<sub>2</sub>+N<sub>2</sub>), and 5-family target birth sampling</p>
+
+    <h2>1. Racetrack Current Density &amp; Ion-Current Split</h2>
+
+    <p>
+      The radial emission profile <em>J<sub>i</sub></em>(<em>r</em>) across a circular magnetron target of radius
+      <em>R<sub>t</sub></em> is obtained either from an imported UTF-8 CSV/TSV magnetic-field map
+      (<code>Magpylib</code> or <code>FEMM</code>: 1D <code>r_mm, Br_mT, Bz_mT</code> or 2D
+      <code>r_mm, z_mm, Br_mT, Bz_mT</code> supporting <code>mT</code>, <code>T</code>, or <code>G</code>)
+      or from a parametric annular Gaussian suitable for LFPSO inverse fitting:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>J<sub>i</sub></em>(<em>r</em>) &prop; exp&thinsp;&minus;<span class="frac"><span class="num">(<em>r</em> &minus; <em>r</em><sub>0</sub>)&sup2;</span><span class="den">2&sigma;<sub><em>r</em></sub>&sup2;</span></span>
+      </div>
+      <div class="eq-num">(A.1)</div>
+    </div>
+
+    <p>
+      The measured cathode discharge current <em>I<sub>d</sub></em> includes secondary electrons ejected by ion
+      bombardment. Target ion current <em>I<sub>i</sub></em> is separated using the compound-coverage-dependent
+      secondary-electron emission yield &gamma;<sub>SEE</sub>(&theta;<sub><em>t</em></sub>):
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>I<sub>i</sub></em> = <span class="frac"><span class="num"><em>I<sub>d</sub></em></span><span class="den">1 + &gamma;<sub>SEE</sub>(&theta;<sub><em>t</em>,O</sub>, &theta;<sub><em>t</em>,N</sub>)</span></span>,
+        &nbsp;&nbsp;
+        &gamma;<sub>SEE</sub> = (1 &minus; &theta;<sub><em>t</em>,O</sub> &minus; &theta;<sub><em>t</em>,N</sub>)&gamma;<sub><em>m</em></sub> + &theta;<sub><em>t</em>,O</sub>&gamma;<sub>ox</sub> + &theta;<sub><em>t</em>,N</sub>&gamma;<sub>nit</sub>
+      </div>
+      <div class="eq-num">(A.2)</div>
+    </div>
+
+    <h2>2. Generalized Multi-Gas Berg Reactive Model</h2>
+
+    <p>
+      <code>PVDCalc.BergReactive</code> generalizes the Berg target-and-wall balance to arbitrary compound
+      stoichiometry M<sub><em>x<sub>g</sub></em></sub>R<sub><em>y<sub>g</sub></em></sub> (including SiO<sub>2</sub>,
+      TiO<sub>2</sub>, Al<sub>2</sub>O<sub>3</sub>, WO<sub>3</sub>, TiN, Si<sub>3</sub>N<sub>4</sub> with
+      <em>y</em>/<em>x</em> = 4/3, AlN, BN, CN<sub><em>x</em></sub>, CrN, and WN<sub><em>x</em></sub>) for single-gas
+      (<code>Ar + O2</code>, <code>Ar + N2</code>) and competitive oxynitride (<code>Ar + O2 + N2</code>) discharges.
+      Target coverages (&theta;<sub><em>t</em>,O</sub>, &theta;<sub><em>t</em>,N</sub>) and wall coverages
+      (&theta;<sub><em>w</em>,O</sub>, &theta;<sub><em>w</em>,N</sub>) remain strictly on the physical simplex:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        &theta;<sub>O</sub> &ge; 0, &nbsp;&nbsp; &theta;<sub>N</sub> &ge; 0, &nbsp;&nbsp; &theta;<sub>O</sub> + &theta;<sub>N</sub> &le; 1
+      </div>
+      <div class="eq-num">(A.3)</div>
+    </div>
+
+    <p>
+      For each reactive gas <em>g</em> &isin; {O<sub>2</sub>, N<sub>2</sub>} with kinetic wall impingement flux
+      <em>F<sub>g</sub></em> = <em>p<sub>g</sub></em> / &radic;(2&pi;<em>m<sub>g</sub>k<sub>B</sub>T<sub>g</sub></em>),
+      chemisorption onto vacant metallic sites (1 &minus; &theta;<sub><em>t</em>,O</sub> &minus; &theta;<sub><em>t</em>,N</sub>)
+      balances compound sputtering and optional oxide-over-nitride site displacement
+      <em>k</em><sub>disp</sub>&thinsp;&theta;<sub><em>t</em>,N</sub><em>F</em><sub>O2</sub>:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <span class="frac"><span class="num">2<em>x<sub>g</sub></em></span><span class="den"><em>y<sub>g</sub></em></span></span>&thinsp;&alpha;<sub><em>t</em>,<em>g</em></sub><em>F<sub>g</sub></em>(1 &minus; &theta;<sub><em>t</em>,O</sub> &minus; &theta;<sub><em>t</em>,N</sub>) &plusmn; <em>R</em><sub>disp</sub> = <span class="frac"><span class="num"><em>J<sub>i</sub></em></span><span class="den"><em>e</em></span></span>&thinsp;<em>Y<sub>c,g</sub></em>(<em>V<sub>d</sub></em>)&thinsp;&theta;<sub><em>t</em>,<em>g</em></sub>
+      </div>
+      <div class="eq-num">(A.4)</div>
+    </div>
+
+    <p>
+      Steady-state cathode voltage blends metallic, oxide, and nitride operating voltages across the simplex:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>V<sub>d</sub></em>(&theta;<sub><em>t</em>,O</sub>, &theta;<sub><em>t</em>,N</sub>) = (1 &minus; &theta;<sub><em>t</em>,O</sub> &minus; &theta;<sub><em>t</em>,N</sub>)<em>V</em><sub>metal</sub> + &theta;<sub><em>t</em>,O</sub><em>V</em><sub>oxide</sub> + &theta;<sub><em>t</em>,N</sub><em>V</em><sub>nitride</sub>
+      </div>
+      <div class="eq-num">(A.5)</div>
+    </div>
+
+    <p>
+      Total reactive gas flow <em>Q<sub>g</sub></em> equals the sum of target gettering, chamber wall gettering, and
+      turbomolecular pumping <em>S<sub>p</sub>p<sub>g</sub></em>. In <code>cosputter</code> mode, reactive gas
+      consumption sums simultaneously across all active magnetron targets. Both steady-state up/down hysteresis sweeps
+      and time-dependent ODE transients are supported.
+    </p>
+
+    <div class="callout info">
+      <div class="callout-title">ADS C310 Si + O<sub>2</sub> Hysteresis Grounding</div>
+      On the C310 4-inch Si target (<code>DC_B</code>), poisoned SiO<sub>2</sub> operates near <strong>385 V</strong>
+      while clean metallic Si jumps to <strong>~800 V</strong>. Benchmark <code>V4</code> validates this transition
+      window against measured ADS telemetry logs.
+    </div>
+
+    <h2>3. Multi-Species Target Birth Sampler (<code>PVDCalc.TargetBCA</code>)</h2>
+
+    <h3>Sputtered Target Neutrals &amp; Elemental Compound Emission</h3>
+    <p>
+      Compound targets and poisoned surface layers <strong>always emit separate stoichiometric elemental species</strong>
+      with true atomic mass <em>M</em>, surface binding energy <em>U<sub>s</sub></em>, and distinct ZBL scattering tables
+      (for example, <code>B4C</code> emits separate <code>B</code> and <code>C</code> atoms; oxidized/nitrided
+      <code>Si</code> emits separate <code>Si</code>, <code>O</code>, and <code>N</code> atoms&mdash;never an
+      averaged pseudo-atom). Kinetic energies follow the Thompson distribution truncated at the binary-collision
+      cutoff <em>E</em><sub>max</sub> = &gamma;<em>E</em><sub>ion</sub> &minus; <em>U<sub>s</sub></em>, with Yamamura
+      polar angular weighting cos<sup>&alpha;</sup>&theta;:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>f</em>(<em>E</em>) &prop; <span class="frac"><span class="num"><em>E</em></span><span class="den">(<em>E</em> + <em>U<sub>s</sub></em>)<sup>3</sup></span></span>,
+        &nbsp;&nbsp;
+        0 &le; <em>E</em> &le; &gamma;<em>E</em><sub>ion</sub> &minus; <em>U<sub>s</sub></em>,
+        &nbsp;&nbsp;
+        &gamma; = <span class="frac"><span class="num">4<em>M<sub>i</sub>M<sub>t</sub></em></span><span class="den">(<em>M<sub>i</sub></em> + <em>M<sub>t</sub></em>)&sup2;</span></span>
+      </div>
+      <div class="eq-num">(A.6)</div>
+    </div>
+
+    <h3>Reflected Working-Gas &amp; Dissociatively Reflected Reactive Neutrals</h3>
+    <p>
+      Energetic reflected neutrals (Ar<sup>0</sup><sub>refl</sub>, O<sup>0</sup><sub>refl</sub>,
+      N<sup>0</sup><sub>refl</sub>) are sampled from Eckstein/Biersack particle and energy reflection fits
+      <em>R<sub>N</sub></em>(&mu;, <em>E</em><sub>proj</sub>) and <em>R<sub>E</sub></em>(&mu;, <em>E</em><sub>proj</sub>)
+      where &mu; = <em>M<sub>t</sub></em> / <em>M</em><sub>proj</sub>. Molecular reactive ions (O<sub>2</sub><sup>+</sup>,
+      N<sub>2</sub><sup>+</sup>) striking the cathode at <em>eV<sub>d</sub></em> dissociate into two atoms carrying
+      &frac12;&thinsp;<em>eV<sub>d</sub></em> each. Because atomic nitrogen is light (<em>M</em><sub>N</sub> = 14.007 u;
+      &mu; = 2.0 on Si, 3.4 on Ti, 13.1 on W), dissociative reflection produces a substantial 20&ndash;250 eV fast
+      N<sup>0</sup><sub>refl</sub> population even on light-to-medium targets.
+    </p>
+
+    <h3>Cathode-Accelerated Negative Ions (O<sup>&minus;</sup>, Optional CN<sup>&minus;</sup>, Zero Atomic N<sup>&minus;</sup>)</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Negative Ion</th>
+          <th>Electron Affinity</th>
+          <th>Target Emission Rule</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>O<sup>&minus;</sup></strong></td>
+          <td>+1.46 eV (bound)</td>
+          <td>Emitted along target normal from oxidized fraction &theta;<sub><em>t</em>,O</sub> with yield &eta;<sub>O&minus;</sub> (or project override) at <em>E</em><sub>0</sub> = <em>eV<sub>d</sub></em> + <em>E</em><sub>birth</sub>.</td>
+        </tr>
+        <tr>
+          <td><strong>N<sup>&minus;</sup></strong></td>
+          <td>&minus;0.07 eV (unbound)</td>
+          <td>Strictly <strong>zero</strong> (&eta;<sub>N&minus;</sub> = 0) on pure metallic and Si nitride targets.</td>
+        </tr>
+        <tr>
+          <td><strong>CN<sup>&minus;</sup></strong></td>
+          <td>+3.86 eV (bound)</td>
+          <td>Optional molecular negative ion emitted on carbon-bearing targets (<code>C</code>, <code>B4C</code>) in Ar + N<sub>2</sub> when <code>neg_ion_species = "CN-"</code> is configured in <code>materials.json</code>.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="page-nav">
+      <a href="getting-started.html">&larr; Previous: GUI, CLI &amp; MCP Guide</a>
+      <a href="physics-transport-blade.html" class="next">Next: 3D ZBL Transport &amp; Blade &rarr;</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  MultilayerLab &mdash; PVDCalc 1.0.0 User Manual &amp; Physics Reference
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Welcome &mdash; PVDCalc User Manual &amp; Physics Reference</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="images/logo.png" type="image/png">
+</head>
+<body>
+
+<header class="site-header">
+  <button class="menu-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')">&#9776;</button>
+  <img src="images/logo.png" alt="PVDCalc" class="logo">
+  <div class="title">PVDCalc <span>User Manual &amp; Physics Reference</span></div>
+</header>
+
+<aside class="sidebar">
+  <nav>
+    <ul>
+      <li><span class="nav-section">Overview</span></li>
+      <li><a href="index.html" class="active">Welcome &amp; Architecture</a></li>
+      <li><a href="getting-started.html">GUI, CLI &amp; MCP Guide</a></li>
+      <li><span class="nav-section">Sputtering Physics</span></li>
+      <li><a href="physics-reactive-target.html">Reactive Target &amp; Birth Model</a></li>
+      <li><a href="physics-transport-blade.html">3D ZBL Transport &amp; Moving Blade</a></li>
+      <li><a href="physics-bipolar-sheath.html">Bipolar Substrate Sheath</a></li>
+      <li><span class="nav-section">Workflows &amp; Reference</span></li>
+      <li><a href="calibration-and-lammps.html">Calibration, ADS &amp; LAMMPS Export</a></li>
+      <li><a href="verification-and-references.html">Validation (V1&ndash;V8) &amp; References</a></li>
+    </ul>
+  </nav>
+</aside>
+
+<main class="main-content">
+  <div class="content-body">
+
+    <h1>PVDCalc User Manual &amp; Physics Reference</h1>
+    <p class="page-subtitle">3D magnetron sputtering transport, reactive Berg target poisoning, moving-blade LVF kinematics, bipolar substrate sheaths, LFPSO calibration, and LAMMPS arrival export</p>
+
+    <p>
+      <strong>PVDCalc</strong> is a standalone, open-source Windows 64-bit magnetron sputtering simulator
+      written in native Embarcadero Delphi 13 with zero external runtime dependencies. It links real
+      chamber setpoints and C310 ADS telemetry directly to the arriving atomic and ionic state on coated
+      <strong>specimens</strong> and bare <strong>substrates</strong>, supporting two core laboratory workflows:
+    </p>
+    <ul>
+      <li><strong>Dual-Sided Si/SiO<sub>2</sub> Linear Variable Filters (LVF):</strong> Predict 3D thickness ramps in <strong>&Aring;</strong>, gas-scattered penumbra beneath a moving 15 mm linear blade (&Delta;<em>z</em> = 0.3 mm), reactive Ar + O<sub>2</sub> hysteresis stability, and arrival-energy stress proxies (<em>E</em><sub>dep</sub>, <em>P</em><sup>*</sup>) on 0.5 mm insulating glass <strong>substrates</strong>.</li>
+      <li><strong>Upstream Boundary Conditions for LAMMPS &amp; LEdit:</strong> Generate calibrated species fluxes &Gamma;<sub><em>s</em></sub>(<em>x</em>, <em>y</em>), ion-to-neutral ratios <em>J<sub>i</sub></em> / <em>J<sub>n</sub></em>, bipolar bias effects, and 3D energy-angle distributions <em>f<sub>s</sub></em>(<em>E</em>, &theta;, &phi;) across inert, oxide, nitride, and oxynitride discharges.</li>
+    </ul>
+
+    <h2>Three Synchronized Front-Ends Over One VCL-Free Core</h2>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Executable</th>
+          <th>Role</th>
+          <th>Key Capabilities</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>PVDCalc.exe</code></td>
+          <td>Win64 VCL Desktop GUI</td>
+          <td>Interactive chamber/source/reactive/sheath editor, 3D geometry preview, thickness &amp; flux heatmaps, reactive hysteresis &amp; sheath IED plots, background LFPSO fitting, and <code>--headless-smoke</code> check.</td>
+        </tr>
+        <tr>
+          <td><code>PVDCalcCLI.exe</code></td>
+          <td>Headless Command-Line Runner</td>
+          <td>100% VCL-free batch automation: <code>validate</code>, <code>reactive</code>, <code>calc</code>, <code>fit</code>, <code>optimize</code>, <code>export-lammps</code>, and <code>gui</code> launcher.</td>
+        </tr>
+        <tr>
+          <td><code>PVDCalcMCP.exe</code></td>
+          <td>Stdio JSON-RPC 2.0 MCP Server</td>
+          <td>13 synchronous and async-job tools enabling agentic parameter sweeps, chamber fitting, LVF blade ramp optimization, and LAMMPS bundle export.</td>
+        </tr>
+        <tr>
+          <td><code>PVDCalcTests.exe</code></td>
+          <td>DUnitX Verification Suite</td>
+          <td>Automated V1&ndash;V8 physics benchmarks, GPU/CPU self-checks, GUI/DFM compliance checks, and FastMM5 zero-leak verification.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Physics Pipeline Architecture</h2>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Module</th>
+          <th>Core Units</th>
+          <th>Physical Scope</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Module A: Target &amp; Reactive</strong></td>
+          <td><code>PVDCalc.BergReactive</code>, <code>PVDCalc.TargetBCA</code>, <code>PVDCalc.Materials</code></td>
+          <td>Generalized multi-gas M<sub><em>x</em></sub>R<sub><em>y</em></sub> Berg poisoning (O<sub>2</sub>, N<sub>2</sub>, competitive O<sub>2</sub>+N<sub>2</sub>), racetrack emission, elemental compound emission (e.g., B and C from B<sub>4</sub>C), Thompson energies, Eckstein reflected neutrals, and O<sup>&minus;</sup>/CN<sup>&minus;</sup> negative ions.</td>
+        </tr>
+        <tr>
+          <td><strong>Module B: 3D Transport &amp; Blade</strong></td>
+          <td><code>PVDCalc.ScatteringZBL</code>, <code>PVDCalc.Geometry</code>, <code>PVDCalc.TransportMC</code>, <code>PVDCalc.GpuTransport</code></td>
+          <td>256&times;256 ZBL/Kr-C Gauss-Mehler LUTs, Rossnagel rarefaction, analytic chamber/chimney/shutter/blade geometry, fast kinematic blade projection, multi-core CPU <code>Xoshiro256**</code> and optional D3D11 HLSL compute.</td>
+        </tr>
+        <tr>
+          <td><strong>Module C: Bipolar Sheath</strong></td>
+          <td><code>PVDCalc.SheathBipolar</code></td>
+          <td>Negative, floating, capacitive RF (0.5 mm glass), pulsed-DC, softened positive, electron-collecting (Regime 3a), and global-anode-lock (Regime 3b) sheaths with 1D resonant charge-exchange MC.</td>
+        </tr>
+        <tr>
+          <td><strong>Calibration &amp; Export</strong></td>
+          <td><code>PVDCalc.LFPSO</code>, <code>PVDCalc.AdsTelemetry</code>, <code>PVDCalc.LammpsExport</code></td>
+          <td>LFPSO inverse chamber fitting against ADS logs, Profilm 3D profiles, and <code>.xrcx</code> XRR rates; NNLS blade ramp inversion; LAMMPS <code>units metal</code> + dual LEdit headers.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Canonical Internal Units &amp; World Coordinate Frame</h2>
+
+    <div class="callout info">
+      <div class="callout-title">Canonical Thickness &amp; Specimen Terminology</div>
+      All film thicknesses and deposition rates inside PVDCalc are stored and reported in <strong>&Aring;ngstr&ouml;ms (&Aring; and &Aring;/s; 1 nm = 10 &Aring;)</strong>. Bare base plates, wafers, and glass slides are always termed <strong>substrates</strong>; coated samples are always termed <strong>specimens</strong>.
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Quantity</th>
+          <th>Internal Unit</th>
+          <th>Supported Boundary Inputs</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Chamber geometry, lift <em>d</em>, blade gap &Delta;<em>z</em>, coordinates</td>
+          <td><code>mm</code></td>
+          <td><code>mm</code>, <code>cm</code>, <code>m</code>, <code>&mu;m</code></td>
+        </tr>
+        <tr>
+          <td>Film thickness <em>h</em>(<em>x</em>, <em>y</em>), deposition rate, tolerances</td>
+          <td><strong>&Aring;</strong>, <strong>&Aring;/s</strong></td>
+          <td><strong>&Aring;</strong>, <code>nm</code></td>
+        </tr>
+        <tr>
+          <td>Kinetic energy <em>E</em>, surface binding <em>U<sub>s</sub></em>, electron temp <em>k<sub>B</sub>T<sub>e</sub></em></td>
+          <td><code>eV</code></td>
+          <td><code>eV</code>, <code>K</code> (gas temperature <em>T<sub>g</sub></em>)</td>
+        </tr>
+        <tr>
+          <td>Potentials (<em>V<sub>d</sub></em>, <em>V<sub>p</sub></em>, <em>V<sub>f</sub></em>, <em>V</em><sub>bias</sub>)</td>
+          <td><code>V</code></td>
+          <td><code>V</code></td>
+        </tr>
+        <tr>
+          <td>Currents and particle fluxes</td>
+          <td><code>A</code>, <code>atoms/(mm&sup2;&middot;s)</code></td>
+          <td><code>mA</code>, <code>A</code>, <code>atoms/(cm&sup2;&middot;s)</code></td>
+        </tr>
+        <tr>
+          <td>Gas density <em>n<sub>g</sub></em> and pressures</td>
+          <td><code>mm<sup>&minus;3</sup></code>, <code>Pa</code></td>
+          <td><code>mTorr</code>, <code>Pa</code>, <code>sccm</code></td>
+        </tr>
+        <tr>
+          <td>Angles (polar &theta; from surface normal, azimuth &phi;)</td>
+          <td><code>rad</code></td>
+          <td><code>deg</code></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p>
+      The right-handed world chamber frame (<em>X</em>, <em>Y</em>, <em>Z</em>) places the <strong>substrate</strong>
+      center at (0, 0, 0) with the <strong>substrate</strong> inward normal along &minus;<em>Z</em>. Arriving
+      particles travel toward &minus;<em>Z</em>, giving arrival polar angle
+      &theta; = arccos(&minus;<em>v<sub>z</sub></em> / |<strong>v</strong>|) &isin; [0, &pi;/2]. Each magnetron source
+      carries a full 3D pose (<em>X<sub>c</sub></em>, <em>Y<sub>c</sub></em>, <em>Z</em><sub>lift</sub>,
+      &theta;<sub>tilt</sub>, &phi;<sub>tilt</sub>) supporting both on-axis and tilted confocal ADS geometries.
+    </p>
+
+    <h2>Manual Chapters</h2>
+
+    <div class="chapter-grid">
+      <a href="getting-started.html" class="chapter-card">
+        <strong>1. GUI, CLI &amp; MCP Guide</strong>
+        <p>Toolbar icons, keyboard shortcuts, parameter tabs, batch CLI subcommands, 13 MCP tools, and <code>.pvdx</code> schema.</p>
+      </a>
+      <a href="physics-reactive-target.html" class="chapter-card">
+        <strong>2. Reactive Target &amp; Birth Model</strong>
+        <p>Multi-gas M<sub><em>x</em></sub>R<sub><em>y</em></sub> Berg poisoning, racetrack profiles, Thompson/Yamamura emission, reflected neutrals, and O<sup>&minus;</sup>/CN<sup>&minus;</sup>.</p>
+      </a>
+      <a href="physics-transport-blade.html" class="chapter-card">
+        <strong>3. 3D ZBL Transport &amp; Blade</strong>
+        <p>ZBL/Kr-C scattering LUTs, Rossnagel rarefaction, moving-blade kinematic projection, spatial &Aring; maps, and D3D11 compute.</p>
+      </a>
+      <a href="physics-bipolar-sheath.html" class="chapter-card">
+        <strong>4. Bipolar Substrate Sheath</strong>
+        <p>0.5 mm insulating glass floating/RF coupling, pulsed-DC, negative CX transit, electron sheath (3a), and global anode lock (3b).</p>
+      </a>
+      <a href="calibration-and-lammps.html" class="chapter-card">
+        <strong>5. Calibration, ADS &amp; LAMMPS</strong>
+        <p>LFPSO inverse fitting, ADS <code>L3_36</code> telemetry hygiene, NNLS blade optimization, and LAMMPS/LEdit dual-header bundles.</p>
+      </a>
+      <a href="verification-and-references.html" class="chapter-card">
+        <strong>6. Validation (V1&ndash;V8) &amp; Refs</strong>
+        <p>Quantitative acceptance gates V1&ndash;V8, FastMM5 leak checks, v1 modeling scope, and primary literature citations.</p>
+      </a>
+    </div>
+
+    <h2>Quick Start</h2>
+
+    <ol class="steps">
+      <li><strong>Load the ADS C310 preset</strong> &mdash; Launch <code>PVDCalc.exe</code> or click <img class="icon" src="icons/new_preset.svg" alt="New Preset"> <strong>New ADS C310 Preset</strong> to load the 4-inch Si/SiO<sub>2</sub> LVF geometry on a 0.5 mm glass <strong>substrate</strong> (<code>data\default_ads_c310.pvdx</code>).</li>
+      <li><strong>Run a 3D forward calculation</strong> &mdash; Click <img class="icon" src="icons/run_calc.svg" alt="Run Forward Calc"> <strong>Run Forward Calc</strong> (<kbd>F5</kbd>) to execute reactive Berg steady state, 3D ZBL Monte Carlo transport, moving-blade projection, and bipolar sheath evaluation in a background worker thread.</li>
+      <li><strong>Inspect thickness maps &amp; reactive curves</strong> &mdash; Switch between <strong>Chamber 3D</strong>, <strong>Flux &amp; Thickness Map (&Aring;)</strong>, and <strong>Sheath &amp; Reactive</strong> tabs, or click <img class="icon" src="icons/reactive_sweep.svg" alt="Reactive Sweep"> <strong>Reactive Sweep</strong> to plot O<sub>2</sub>/N<sub>2</sub> hysteresis loops.</li>
+      <li><strong>Export LAMMPS arrival bundles</strong> &mdash; Click <img class="icon" src="icons/export_lammps.svg" alt="Export LAMMPS"> <strong>Export LAMMPS</strong> to write 3D/2D EAD tables, <code>impacts_schedule.dat</code>, and a ready-to-run <code>deposit_stream.in</code> with synchronized LEdit headers.</li>
+    </ol>
+
+    <div class="page-nav">
+      <a href="getting-started.html" class="next">Next: GUI, CLI &amp; MCP Guide &rarr;</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  MultilayerLab &mdash; PVDCalc 1.0.0 User Manual &amp; Physics Reference
+</footer>
+
+</body>
+</html>

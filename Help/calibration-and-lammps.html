@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Calibration, ADS Telemetry &amp; LAMMPS Export &mdash; PVDCalc Manual</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="images/logo.png" type="image/png">
+</head>
+<body>
+
+<header class="site-header">
+  <button class="menu-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')">&#9776;</button>
+  <img src="images/logo.png" alt="PVDCalc" class="logo">
+  <div class="title">PVDCalc <span>User Manual &amp; Physics Reference</span></div>
+</header>
+
+<aside class="sidebar">
+  <nav>
+    <ul>
+      <li><span class="nav-section">Overview</span></li>
+      <li><a href="index.html">Welcome &amp; Architecture</a></li>
+      <li><a href="getting-started.html">GUI, CLI &amp; MCP Guide</a></li>
+      <li><span class="nav-section">Sputtering Physics</span></li>
+      <li><a href="physics-reactive-target.html">Reactive Target &amp; Birth Model</a></li>
+      <li><a href="physics-transport-blade.html">3D ZBL Transport &amp; Moving Blade</a></li>
+      <li><a href="physics-bipolar-sheath.html">Bipolar Substrate Sheath</a></li>
+      <li><span class="nav-section">Workflows &amp; Reference</span></li>
+      <li><a href="calibration-and-lammps.html" class="active">Calibration, ADS &amp; LAMMPS Export</a></li>
+      <li><a href="verification-and-references.html">Validation (V1&ndash;V8) &amp; References</a></li>
+    </ul>
+  </nav>
+</aside>
+
+<main class="main-content">
+  <div class="content-body">
+
+    <div class="breadcrumb">
+      <a href="index.html">Home</a> <span class="sep">&rsaquo;</span> Calibration, ADS &amp; LAMMPS Export
+    </div>
+
+    <h1>Inverse Calibration, ADS Telemetry &amp; LAMMPS / LEdit Export</h1>
+    <p class="page-subtitle">LFPSO chamber fitting, C310 ADS L3_36 telemetry hygiene, NNLS blade optimization, and stock LAMMPS arrival streams</p>
+
+    <h2>1. LFPSO Inverse Chamber Calibration (<code>fit_chamber</code>)</h2>
+
+    <p>
+      <code>PVDCalc.LFPSO</code> fits any user-selected subset of bounded physical chamber parameters against
+      measured thickness profiles, XRR rates, and reactive voltage hysteresis curves using a Levenberg-inspired
+      constriction Particle Swarm Optimizer followed by exact CPU double-precision final rescoring
+      (<code>RescoreBestOnCpu</code>):
+    </p>
+
+    <ul>
+      <li><strong>Fittable parameters:</strong> <code>racetrack_r0</code>, <code>racetrack_sigma</code>, <code>rarefaction_alpha</code>, <code>berg_alpha_t</code>, <code>berg_alpha_w</code>, <code>o_minus_yield</code>, <code>sheath_ni_scale</code>, <code>sheath_Vp0</code>, <code>sheath_Te</code>, and <code>metal_ion_frac</code>.</li>
+      <li><strong>Supported calibration datasets:</strong>
+        <ol>
+          <li><strong>Profilm 3D ASCII profiles</strong> (<code>.csv</code>, <code>.tsv</code>, <code>.xyz</code>) &mdash; 1D/2D coated <strong>specimen</strong> thickness profiles converted to canonical <strong>&Aring;</strong>.</li>
+          <li><strong>X-Ray Calc 3 v3 JSON</strong> (<code>.xrcx</code>) &mdash; Layer thickness and bilayer period fits in <strong>&Aring;</strong> across (<em>p</em>, <em>d</em>) lift sweeps.</li>
+          <li><strong>C310 ADS telemetry &amp; recipes</strong> (<code>.log</code>, <code>.tsv</code>, <code>.dsc</code>, <code>.rcpx</code>) &mdash; Cathode discharge voltage hysteresis traces <em>V<sub>d</sub></em>(<em>Q</em><sub>O2</sub>) and <em>V<sub>d</sub></em>(<em>Q</em><sub>N2</sub>).</li>
+        </ol>
+      </li>
+    </ul>
+
+    <div class="callout danger">
+      <div class="callout-title">ADS C310 L3_36 Telemetry Hygiene (DC 4001 A &amp; Gas Channels)</div>
+      <code>PVDCalc.AdsTelemetry</code> enforces verified C310 ADS log hygiene automatically:
+      <ul>
+        <li>For <strong>DC 4001 A (<code>L3_36</code>)</strong>, column <strong>24</strong> stores Voltage in <strong>V</strong> and column <strong>25</strong> stores Current in <strong>mA</strong> (converted internally to <code>A</code>).</li>
+        <li>Reactive gas channels <code>MFC_N21</code> and <code>MFC_N22</code> are mapped through explicit gas-species flags (<code>is_O2</code>, <code>is_N2</code>) so oxide runs and nitride runs are never conflated.</li>
+        <li>X-ray mirror calibration cases (<code>W/B4C</code>, <code>Ru/C</code>, <code>W/Si</code>, <code>Cu/Ru</code>) use <strong>DC_B only</strong> (never RF) on bare <strong>glass substrates</strong> with thicknesses strictly in <strong>&Aring;</strong>.</li>
+      </ul>
+    </div>
+
+    <h2>2. Process Optimization (<code>optimize_process</code>)</h2>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Mode</th>
+          <th>Algorithm</th>
+          <th>Objective &amp; Constraints</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>blade_ramp</code></td>
+          <td>Bounded Non-Negative Least Squares (NNLS) dwell-time inversion <strong>A&tau;</strong> = <strong>h</strong><sub>target</sub></td>
+          <td>Inverts recorded kinematic blade-plane packets into an optimal LVF blade schedule <em>x</em><sub>blade</sub>(<em>t</em>) respecting leadscrew speed/acceleration bounds (2.5 &mu;m/step) to hit target linear ramps in <strong>&Aring;</strong>.</td>
+        </tr>
+        <tr>
+          <td><code>process_setpoints</code></td>
+          <td>LFPSO over bounded chamber controls (<em>p</em>, <em>d</em><sub>lift</sub>, <em>P<sub>d</sub></em>, <em>V</em><sub>bias</sub>, <em>Q<sub>r</sub></em>)</td>
+          <td>Optimizes chamber operating setpoints toward target deposition rate (<strong>&Aring;/s</strong>), cross-substrate non-uniformity (%), arrival energy <em>E</em><sub>dep</sub> (eV), and ion-to-neutral ratio <em>J<sub>i</sub></em>/<em>J<sub>n</sub></em>.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. LAMMPS &amp; <code>LAMMPS_Editor</code> (LEdit) Export Bundle</h2>
+
+    <p>
+      For any configured <strong>substrate</strong> probe (<em>x<sub>k</sub></em>, <em>y<sub>k</sub></em>),
+      <code>PVDCalc.LammpsExport</code> writes a self-contained bundle in LAMMPS <code>units metal</code>
+      (<code>eV</code>, <strong>&Aring;</strong>, <strong>&Aring;/ps</strong>) ready for stock LAMMPS with zero
+      custom C++ fixes:
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Exported File</th>
+          <th>Contents</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>arrival_summary.json</code></td>
+          <td>Per-species incident fluxes &Gamma;<sub><em>s</em></sub>, ratios (<em>J<sub>i</sub></em>/<em>J<sub>n</sub></em>, &Gamma;<sub>Ar,refl</sub>/&Gamma;<sub>M<sup>0</sup></sub>, &Gamma;<sub>O&minus;</sub>/&Gamma;<sub>M<sup>0</sup></sub>), stress proxies (<em>E</em><sub>dep</sub>, <em>P</em><sup>*</sup>), sheath parameters, and electron heating <em>q<sub>e</sub></em>.</td>
+        </tr>
+        <tr>
+          <td><code>ead3d_&lt;species&gt;.dat</code> &amp; <code>ead2d_&lt;species&gt;.dat</code></td>
+          <td>Normalized 3D <em>P<sub>s</sub></em>(<em>E</em>, &theta;, &phi;) and azimuthally averaged 2D <em>P<sub>s</sub></em>(<em>E</em>, &theta;) probability tables summing to 1.0 &plusmn; 10<sup>&minus;9</sup>.</td>
+        </tr>
+        <tr>
+          <td><code>impacts_schedule.dat</code> + <code>impacts_{sp,vx,vy,vz}.dat</code></td>
+          <td>Deterministic pre-sampled impact schedule (<code>index species type_id mass_amu vx_Aps vy_Aps vz_Aps energy_eV theta_deg phi_deg</code>) plus single-column files read directly by LAMMPS <code>variable ... file</code>.</td>
+        </tr>
+        <tr>
+          <td><code>deposit_stream.in</code></td>
+          <td>Stock LAMMPS deposition loop (<code>create_atoms</code> + <code>velocity set</code>) preceded by strictly synchronized dual <code>LEdit</code> variable headers.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Mass-Weighted Molecular Impact Dissociation</h3>
+    <p>
+      When <code>split_molecular_impacts = true</code> (default for atomic MD potentials such as EAM, Tersoff, or
+      tabGAP), molecular arrivals dissociate on impact into two co-moving elemental atoms sharing velocity
+      <strong>v</strong>, splitting kinetic energy strictly by atomic mass ratio <em>M<sub>a</sub></em> / (<em>M<sub>a</sub></em> + <em>M<sub>b</sub></em>):
+      <strong>50.00% / 50.00%</strong> for homonuclear O<sub>2</sub><sup>+</sup> and N<sub>2</sub><sup>+</sup>, and
+      <strong>46.16% C / 53.84% N</strong> for heteronuclear CN<sup>&minus;</sup>.
+    </p>
+
+    <h3>Synchronized Dual LEdit Variable Headers in <code>deposit_stream.in</code></h3>
+    <p>
+      Every generated <code>deposit_stream.in</code> emits <strong>both</strong> <code>LAMMPS_Editor</code>
+      (<code>LEdit</code>) variable header formats at the top of the file with identical names and values:
+    </p>
+
+<pre>## N_IMPACTS:10000
+## SEED:43
+## Z_RELEASE_A:35.0
+## STEPS_PER_IMPACT:200
+## T_SUBSTRATE_K:300.0
+## ION_TO_NEUTRAL:0.125000
+## N_TYPES:3
+#var---&gt;
+variable N_IMPACTS equal 10000
+variable SEED equal 43
+variable Z_RELEASE_A equal 35.0
+variable STEPS_PER_IMPACT equal 200
+variable T_SUBSTRATE_K equal 300.0
+variable ION_TO_NEUTRAL equal 0.125000
+variable N_TYPES equal 3
+#&lt;---var
+
+units metal
+dimension 3
+boundary p p f
+atom_style atomic</pre>
+
+    <div class="page-nav">
+      <a href="physics-bipolar-sheath.html">&larr; Previous: Bipolar Substrate Sheath</a>
+      <a href="verification-and-references.html" class="next">Next: Validation (V1&ndash;V8) &amp; References &rarr;</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  MultilayerLab &mdash; PVDCalc 1.0.0 User Manual &amp; Physics Reference
+</footer>
+
+</body>
+</html>

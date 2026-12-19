@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Validation (V1&ndash;V8) &amp; References &mdash; PVDCalc Manual</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="images/logo.png" type="image/png">
+</head>
+<body>
+
+<header class="site-header">
+  <button class="menu-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')">&#9776;</button>
+  <img src="images/logo.png" alt="PVDCalc" class="logo">
+  <div class="title">PVDCalc <span>User Manual &amp; Physics Reference</span></div>
+</header>
+
+<aside class="sidebar">
+  <nav>
+    <ul>
+      <li><span class="nav-section">Overview</span></li>
+      <li><a href="index.html">Welcome &amp; Architecture</a></li>
+      <li><a href="getting-started.html">GUI, CLI &amp; MCP Guide</a></li>
+      <li><span class="nav-section">Sputtering Physics</span></li>
+      <li><a href="physics-reactive-target.html">Reactive Target &amp; Birth Model</a></li>
+      <li><a href="physics-transport-blade.html">3D ZBL Transport &amp; Moving Blade</a></li>
+      <li><a href="physics-bipolar-sheath.html">Bipolar Substrate Sheath</a></li>
+      <li><span class="nav-section">Workflows &amp; Reference</span></li>
+      <li><a href="calibration-and-lammps.html">Calibration, ADS &amp; LAMMPS Export</a></li>
+      <li><a href="verification-and-references.html" class="active">Validation (V1&ndash;V8) &amp; References</a></li>
+    </ul>
+  </nav>
+</aside>
+
+<main class="main-content">
+  <div class="content-body">
+
+    <div class="breadcrumb">
+      <a href="index.html">Home</a> <span class="sep">&rsaquo;</span> Validation (V1&ndash;V8) &amp; References
+    </div>
+
+    <h1>Verification &amp; Validation Suite (V1&ndash;V8) &amp; Literature References</h1>
+    <p class="page-subtitle">Automated DUnitX physics benchmarks, FastMM5 zero-leak gates, v1 modeling scope, and primary citations</p>
+
+    <h2>1. Verification Benchmarks V1&ndash;V8</h2>
+
+    <p>
+      Every build of PVDCalc is gated by the automated DUnitX Win64 test suite (<code>tests\run_tests.cmd</code>),
+      compiled in <code>Debug</code> mode with <code>ReportMemoryLeaksOnShutdown := True</code> (zero memory leaks
+      permitted across all fixtures).
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Benchmark Scope</th>
+          <th>Quantitative Acceptance Gate</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="badge">V1</span></td>
+          <td>Vacuum (<em>p</em> = 0) annular ring cosine emitter vs. exact analytical radial thickness integral <em>h</em>(<em>r</em>) in <strong>&Aring;</strong></td>
+          <td>Max relative error &lt; <strong>1.0%</strong> at 10<sup>7</sup> particles.</td>
+        </tr>
+        <tr>
+          <td><span class="badge">V2</span></td>
+          <td>0.3 mm-gap straight-edge LVF blade penumbra: fast kinematic projection vs. exact vacuum view-factor and vs. time-sliced 3D MC at 2 mTorr Ar</td>
+          <td>Normalized profile RMSE &lt; <strong>1.5%</strong>.</td>
+        </tr>
+        <tr>
+          <td><span class="badge">V3</span></td>
+          <td>ZBL/Kr-C scattering energy-momentum conservation and Westwood thermalization mean energy vs. <em>p</em>&middot;<em>d</em> (1&ndash;10 mTorr&middot;cm)</td>
+          <td>Conservation error &lt; <strong>10<sup>&minus;12</sup></strong>; 1&deg; vs. 0.5&deg; cutoff difference &lt; <strong>1.0%</strong>.</td>
+        </tr>
+        <tr>
+          <td><span class="badge">V4</span></td>
+          <td>Generalized Berg S-curves: Si + O<sub>2</sub> &rarr; SiO<sub>2</sub> (385 V &harr; 800 V ADS window), Ti + N<sub>2</sub> &rarr; TiN, Si + N<sub>2</sub> &rarr; Si<sub>3</sub>N<sub>4</sub> (<em>y</em>/<em>x</em> = 4/3), and competitive O<sub>2</sub> + N<sub>2</sub> simplex</td>
+          <td>Steady-state residual &lt; <strong>10<sup>&minus;6</sup></strong>; oxide hysteresis within <strong>&plusmn;15%</strong>; &theta;<sub>O</sub> + &theta;<sub>N</sub> &le; 1 strictly preserved.</td>
+        </tr>
+        <tr>
+          <td><span class="badge">V5</span></td>
+          <td>Bipolar sheath limits: Child-Langmuir thickness, collisionless peak <em>e</em>(<em>V<sub>p</sub></em> &minus; <em>V</em><sub>bias</sub>), CX exponential tail, floating 0.5 mm glass <em>V<sub>f</sub></em>, pulsed-DC two-level IED, and Regime 3a (electron sheath, Boltzmann ion cutoff, O<sup>&minus;</sup> acceleration) vs. Regime 3b (global anode lock)</td>
+          <td>Analytical limits within <strong>&lt; 1.0%</strong>; monotone positive-ion suppression in 3a; <code>global_anode_lock</code> flag emitted in 3b.</td>
+        </tr>
+        <tr>
+          <td><span class="badge">V6</span></td>
+          <td>LAMMPS + LEdit exporter round-trip (<code>arrival_summary.json</code>, 3D/2D EADs, <code>impacts_schedule.dat</code>, <code>deposit_stream.in</code>)</td>
+          <td>3D/2D EAD sums to <strong>1.0 &plusmn; 10<sup>&minus;9</sup></strong>; sampled mean (<em>E</em>, &theta;, &phi;) within <strong>1%</strong>; dual <code>## Name:Value</code> and <code>#var---&gt;</code> headers strictly synced.</td>
+        </tr>
+        <tr>
+          <td><span class="badge">V7</span></td>
+          <td>LFPSO synthetic parameter recovery (<code>racetrack_r0</code>, <code>rarefaction_alpha</code>) across 3 target lift heights (60, 110, 160 mm)</td>
+          <td>Recovered parameters within <strong>&plusmn;2.0%</strong> of ground truth.</td>
+        </tr>
+        <tr>
+          <td><span class="badge">V8</span></td>
+          <td>CLI, GUI headless smoke, and MCP JSON-RPC 2.0 end-to-end verification + GPU vs. CPU self-check</td>
+          <td>All 13 MCP tools exit <strong>0</strong>; GPU vs. CPU histogram within self-check bound; <strong>0</strong> FastMM5 leaks.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Running the Verification Suite</h3>
+
+<pre>cmd /c "build.cmd"
+cmd /c "tests\run_tests.cmd"
+cmd /c "tests\run_tests.cmd Test.GuiCliHelp"</pre>
+
+    <h2>2. Version 1 Modeling Scope &amp; Limitations</h2>
+
+    <ul>
+      <li><strong>Atomistic film growth &amp; intrinsic stress-bow:</strong> PVDCalc v1 outputs calibrated arrival distributions and stress proxies (<em>E</em><sub>dep</sub>, <em>P</em><sup>*</sup>); atomistic thin-film growth and Stoney bow modeling on coated <strong>specimens</strong> are delegated to downstream <strong>LAMMPS</strong> simulations.</li>
+      <li><strong>Substrate kinematics:</strong> Version 1 supports <code>static</code> (mandatory with LVF linear blade) and in-plane <code>rotate</code> <strong>substrate</strong> modes. Multi-cathode rotary carousel transit and linear stage scanning are planned for v2.</li>
+      <li><strong>Thermal / e-beam evaporators:</strong> The <code>.pvdx</code> schema reserves <code>"kind": "evaporator"</code> (<code>pskEvaporator</code>) for backward compatibility, while v1 execution targets magnetron sputtering sources exclusively.</li>
+      <li><strong>Proprietary binary formats:</strong> Profilm 3D binary <code>.fibps</code> and legacy binary <code>v2_bin</code> <code>.xrcx</code> files are out of scope; export ASCII <code>.csv</code>/<code>.tsv</code>/<code>.xyz</code> profiler data and v3 JSON <code>.xrcx</code> files.</li>
+    </ul>
+
+    <h2>3. Primary Literature References</h2>
+
+    <ol class="ref-list">
+      <li>S. Berg and T. Nyberg, &ldquo;Fundamental understanding and modeling of reactive sputtering processes,&rdquo; <em>Thin Solid Films</em>, vol. 476, no. 2, pp. 215&ndash;232, 2005.</li>
+      <li>J. F. Ziegler, J. P. Biersack, and U. Littmark, <em>The Stopping and Range of Ions in Solids</em>, Pergamon Press, New York, 1985 (Universal ZBL screened Coulomb potential).</li>
+      <li>M. W. Thompson, &ldquo;The energy spectrum of ejected atoms during the high energy sputtering of gold,&rdquo; <em>Philosophical Magazine</em>, vol. 18, no. 152, pp. 377&ndash;414, 1968.</li>
+      <li>Y. Yamamura and H. Tawara, &ldquo;Energy dependence of ion-induced sputtering yields from monatomic solids at normal incidence,&rdquo; <em>Atomic Data and Nuclear Data Tables</em>, vol. 62, no. 2, pp. 149&ndash;253, 1996.</li>
+      <li>W. Eckstein, <em>Computer Simulation of Ion-Solid Interactions</em>, Springer Series in Materials Science, vol. 10, Springer-Verlag, Berlin, 1991 (particle and energy reflection fits).</li>
+      <li>S. M. Rossnagel, &ldquo;Gas density reduction effects in magnetrons,&rdquo; <em>Journal of Vacuum Science &amp; Technology A</em>, vol. 6, no. 1, pp. 19&ndash;24, 1988.</li>
+      <li>W. D. Westwood, &ldquo;Calculation of deposition rates in diode sputtering systems,&rdquo; <em>Journal of Vacuum Science &amp; Technology</em>, vol. 15, no. 1, pp. 1&ndash;9, 1978.</li>
+      <li>K. Van Aeken, S. Mahieu, and D. Depla, &ldquo;The metal flux from a rotating cylindrical magnetron: a Monte Carlo simulation,&rdquo; <em>Journal of Physics D: Applied Physics</em>, vol. 41, 205307, 2008 (SIMTRA methodology).</li>
+      <li>M. A. Lieberman and A. J. Lichtenberg, <em>Principles of Plasma Discharges and Materials Processing</em>, 2nd ed., Wiley-Interscience, 2005 (Child-Langmuir, RF capacitive sheaths, and global current balance).</li>
+      <li>S. D. Baalrud, N. Hershkowitz, and B. Longmier, &ldquo;Global nonambipolar flow: Plasma confinement where all electrons are lost to one boundary and all positive ions to another boundary,&rdquo; <em>Physics of Plasmas</em>, vol. 14, 042109, 2007 (critical electron-sheath area ratio &mu;<sub><em>c</em></sub>).</li>
+    </ol>
+
+    <div class="page-nav">
+      <a href="calibration-and-lammps.html">&larr; Previous: Calibration, ADS &amp; LAMMPS</a>
+      <a href="index.html" class="next">Back to Welcome &rarr;</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  MultilayerLab &mdash; PVDCalc 1.0.0 User Manual &amp; Physics Reference
+</footer>
+
+</body>
+</html>

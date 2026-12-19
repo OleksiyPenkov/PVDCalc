@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bipolar Substrate Sheath &mdash; PVDCalc Manual</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="images/logo.png" type="image/png">
+</head>
+<body>
+
+<header class="site-header">
+  <button class="menu-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')">&#9776;</button>
+  <img src="images/logo.png" alt="PVDCalc" class="logo">
+  <div class="title">PVDCalc <span>User Manual &amp; Physics Reference</span></div>
+</header>
+
+<aside class="sidebar">
+  <nav>
+    <ul>
+      <li><span class="nav-section">Overview</span></li>
+      <li><a href="index.html">Welcome &amp; Architecture</a></li>
+      <li><a href="getting-started.html">GUI, CLI &amp; MCP Guide</a></li>
+      <li><span class="nav-section">Sputtering Physics</span></li>
+      <li><a href="physics-reactive-target.html">Reactive Target &amp; Birth Model</a></li>
+      <li><a href="physics-transport-blade.html">3D ZBL Transport &amp; Moving Blade</a></li>
+      <li><a href="physics-bipolar-sheath.html" class="active">Bipolar Substrate Sheath</a></li>
+      <li><span class="nav-section">Workflows &amp; Reference</span></li>
+      <li><a href="calibration-and-lammps.html">Calibration, ADS &amp; LAMMPS Export</a></li>
+      <li><a href="verification-and-references.html">Validation (V1&ndash;V8) &amp; References</a></li>
+    </ul>
+  </nav>
+</aside>
+
+<main class="main-content">
+  <div class="content-body">
+
+    <div class="breadcrumb">
+      <a href="index.html">Home</a> <span class="sep">&rsaquo;</span> Bipolar Substrate Sheath
+    </div>
+
+    <h1>Module C: Bipolar Substrate Sheath &amp; Bias Solver</h1>
+    <p class="page-subtitle">Local plasma scaling, 0.5 mm insulating glass coupling, pulsed-DC/RF waveforms, and global current-balance regimes (negative, positive, electron sheath, and anode lock)</p>
+
+    <h2>1. Local Plasma State &amp; Bohm Ion-to-Neutral Ratio</h2>
+
+    <p>
+      <code>PVDCalc.SheathBipolar</code> evaluates the local plasma density at radial offset <em>r</em>, target lift
+      <em>d</em>, pressure <em>p</em>, and total discharge power <em>P<sub>d</sub></em> via a calibratable
+      power-law scaling:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>n<sub>i</sub></em>(<em>r</em>, <em>d</em>, <em>p</em>, <em>P<sub>d</sub></em>) =
+        <em>c<sub>n<sub>i</sub></sub></em>
+        <span class="frac"><span class="num"><em>P<sub>d</sub></em></span><span class="den"><em>P</em><sub>0</sub></span></span>
+        <span class="frac"><span class="num"><em>p</em></span><span class="den"><em>p</em><sub>0</sub></span></span><sup>0.5</sup>
+        <span class="frac"><span class="num"><em>d</em><sub>0</sub></span><span class="den"><em>d</em></span></span><sup>&beta;</sup>
+        exp&thinsp;&minus;<span class="frac"><span class="num"><em>r</em>&sup2;</span><span class="den">2&sigma;<sub><em>p</em></sub>&sup2;</span></span>
+      </div>
+      <div class="eq-num">(C.1)</div>
+    </div>
+
+    <p>
+      Positive plasma ions are partitioned across Ar<sup>+</sup>, M<sup>+</sup>, O<sub>2</sub><sup>+</sup>,
+      O<sup>+</sup>, N<sub>2</sub><sup>+</sup>, and N<sup>+</sup> using partial pressures, metal ionization fraction
+      <em>f</em><sub>M+</sub>, and reactive gas dissociation fractions (<code>dissoc_O2_frac</code>,
+      <code>dissoc_N2_frac</code>). The Bohm flux establishes the arrival ion-to-neutral ratio
+      <em>J<sub>i</sub></em> / <em>J<sub>n</sub></em>:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        &Gamma;<sub><em>i</em></sub> = 0.61&thinsp;<em>n<sub>i</sub></em>
+        &radic;<span style="border-top:1px solid var(--text);padding:0 3px;"><em>k<sub>B</sub>T<sub>e</sub></em> / <em>M</em><sub>eff</sub></span>
+      </div>
+      <div class="eq-num">(C.2)</div>
+    </div>
+
+    <h2>2. Conductive vs. Insulating 0.5 mm Glass Substrate Coupling</h2>
+
+    <p>
+      C310 LVF and X-ray mirror workflows commonly deposit onto bare <strong>0.5 mm glass substrates</strong>
+      (<code>is_insulating = true</code>, <code>thickness_mm = 0.5</code>, &varepsilon;<sub><em>r</em></sub> = 4.6).
+      Surface potential <em>V</em><sub>surf</sub> depends strictly on electrical coupling:
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Substrate / Bias Mode</th>
+          <th>Effective Surface Potential <em>V</em><sub>surf</sub></th>
+          <th>IED &amp; Diagnostic Behavior</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Conductive DC</strong></td>
+          <td><em>V</em><sub>surf</sub> = <em>V</em><sub>bias</sub></td>
+          <td>Direct DC coupling; enters Regime 1, 2, 3a, or 3b depending on <em>V</em><sub>bias</sub> and <em>A</em><sub>holder</sub>/<em>A</em><sub>wall</sub>.</td>
+        </tr>
+        <tr>
+          <td><strong>Conductive Pulsed-DC</strong></td>
+          <td>Two-level (<em>V</em><sub>on</sub>, <em>V</em><sub>off</sub>)</td>
+          <td>Because pulse period (~25 &mu;s at 40 kHz) &raquo; ion transit time (&tau;<sub><em>i</em></sub> ~ 100 ns), evaluates duty-weighted superposition: IED = <em>D</em>&middot;IED(<em>V</em><sub>on</sub>) + (1 &minus; <em>D</em>)&middot;IED(<em>V</em><sub>off</sub>).</td>
+        </tr>
+        <tr>
+          <td><strong>Insulating 0.5 mm Glass (DC / Floating)</strong></td>
+          <td>Clamped to <em>V<sub>f</sub></em> = <em>V<sub>p</sub></em> &minus; (<em>k<sub>B</sub>T<sub>e</sub></em> / 2<em>e</em>)&thinsp;ln(<em>M</em><sub>eff</sub> / 2&pi;<em>m<sub>e</sub></em>)</td>
+          <td>Zero net DC current across dielectric glass clamps pure DC holder bias to <em>V<sub>f</sub></em> and emits <code>insulating_dc_clamped</code> warning flag.</td>
+        </tr>
+        <tr>
+          <td><strong>Insulating 0.5 mm Glass (RF 13.56 MHz)</strong></td>
+          <td>Capacitive divider across <em>C</em><sub>sub</sub> = &varepsilon;<sub>0</sub>&varepsilon;<sub><em>r</em></sub> / <em>h</em><sub>sub</sub> and sheath <em>C<sub>s</sub></em></td>
+          <td>Computes effective RF self-bias <em>V</em><sub>dc</sub> across the 0.5 mm glass capacitance and applies bimodal RF saddle splitting &Delta;<em>E</em><sub>RF</sub> around <em>e</em>(<em>V<sub>p</sub></em> &minus; <em>V</em><sub>dc</sub>).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout warning">
+      <div class="callout-title">Insulating Glass DC Bias Clamp</div>
+      Applying static DC bias to the platen beneath a 0.5 mm bare glass <strong>substrate</strong> cannot sustain
+      continuous ion current through the dielectric. PVDCalc detects this automatically, clamps surface potential
+      to floating potential <em>V<sub>f</sub></em>, and flags <code>insulating_dc_clamped</code> in both GUI and CLI
+      outputs. Switch to RF bias (13.56 MHz) or use a conductive substrate/top-contact when active ion bombardment
+      control is required.
+    </div>
+
+    <h2>3. Three Bipolar Sheath Regimes &amp; Global Current-Balance Closure</h2>
+
+    <p>
+      Let <em>A</em><sub>holder</sub> and <em>A</em><sub>wall</sub> be the biased holder area and grounded chamber
+      anode area stored in the <code>.pvdx</code> file, and let &mu;<sub><em>c</em></sub> be the Baalrud/Lieberman
+      critical electron-sheath area ratio (&mu;<sub><em>c</em></sub> &approx; 0.0056 for Ar):
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        &mu;<sub><em>c</em></sub> = &radic;<span style="border-top:1px solid var(--text);padding:0 3px;">2.3&thinsp;<em>m<sub>e</sub></em> / <em>M</em><sub>eff</sub></span>
+      </div>
+      <div class="eq-num">(C.3)</div>
+    </div>
+
+    <h3>Regime 1 &mdash; Negative Bias (<em>V</em><sub>surf</sub> &lt; 0 &lt; <em>V<sub>p</sub></em>)</h3>
+    <p>
+      Plasma potential remains at <em>V<sub>p</sub></em> = <em>V</em><sub><em>p</em>0</sub> with sheath drop
+      &Delta;<em>V<sub>s</sub></em> = <em>V<sub>p</sub></em> &minus; <em>V</em><sub>surf</sub> and Child-Langmuir
+      thickness <em>s</em><sub>CL</sub>. A 1D Monte Carlo ion transit across [0, <em>s</em><sub>CL</sub>] with
+      symmetric resonant charge-exchange cross-sections &sigma;<sub>cx</sub>(<em>E</em>) for
+      <code>Ar+ + Ar</code>, <code>O2+ + O2</code>, and <code>N2+ + N2</code> generates:
+    </p>
+    <ul>
+      <li>Attenuated primary ion peaks at <em>e</em>&Delta;<em>V<sub>s</sub></em> near normal incidence;</li>
+      <li>Broad lower-energy charge-exchange (CX) ion tails;</li>
+      <li>Fast neutral CX arrival fluxes;</li>
+      <li>Negative-ion deceleration by &minus;<em>e</em>&Delta;<em>V<sub>s</sub></em> (reflecting O<sup>&minus;</sup>/CN<sup>&minus;</sup> with <em>E</em> &le; <em>e</em>&Delta;<em>V<sub>s</sub></em>).</li>
+    </ul>
+
+    <h3>Regime 2 &mdash; Positive Bias Below Plasma Potential (0 &lt; <em>V</em><sub>surf</sub> &lt; <em>V</em><sub><em>p</em>0</sub>)</h3>
+    <p>
+      Operates in a softened ion-sheath mode with reduced drop &Delta;<em>V<sub>s</sub></em> = <em>V</em><sub><em>p</em>0</sub> &minus; <em>V</em><sub>surf</sub>,
+      lowering positive-ion impact energy below grounded level while reducing deceleration of arriving negative ions.
+    </p>
+
+    <h3>Regime 3a &mdash; Electron-Collecting Sheath (<em>V</em><sub>surf</sub> &ge; <em>V</em><sub><em>p</em>0</sub>, <em>A</em><sub>holder</sub>/<em>A</em><sub>wall</sub> &lt; &mu;<sub><em>c</em></sub>)</h3>
+    <p>
+      For a small biased <strong>substrate</strong> (<em>A</em><sub>holder</sub>/<em>A</em><sub>wall</sub> &lt; &mu;<sub><em>c</em></sub>),
+      global current balance yields a finite plasma-potential rise:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>V<sub>p</sub></em> = <em>V</em><sub><em>p</em>0</sub> +
+        <span class="frac"><span class="num"><em>k<sub>B</sub>T<sub>e</sub></em></span><span class="den"><em>e</em></span></span>&thinsp;
+        ln&thinsp;<span class="frac"><span class="num">1</span><span class="den">1 &minus; (<em>A</em><sub>holder</sub> / <em>A</em><sub>wall</sub>) / &mu;<sub><em>c</em></sub></span></span>
+      </div>
+      <div class="eq-num">(C.4)</div>
+    </div>
+
+    <p>
+      Whenever <em>V</em><sub>surf</sub> &gt; <em>V<sub>p</sub></em>, a true electron-accelerating sheath drop
+      &Delta;<em>V<sub>e</sub></em> = <em>V</em><sub>surf</sub> &minus; <em>V<sub>p</sub></em> &gt; 0 forms
+      (diagnostic flag <code>electron_sheath_active</code>): thermal positive ions are Boltzmann-suppressed by
+      exp(&minus;<em>e</em>&Delta;<em>V<sub>e</sub></em> / <em>k<sub>B</sub>T<sub>e</sub></em>), arriving negative
+      ions (O<sup>&minus;</sup>, CN<sup>&minus;</sup>) gain +<em>e</em>&Delta;<em>V<sub>e</sub></em> toward the
+      normal, and saturated thermal electron flux &Gamma;<sub><em>e</em></sub> = &frac14;&thinsp;<em>n<sub>e</sub></em><em>v&#772;<sub>e</sub></em>
+      delivers <strong>substrate</strong> electron heating:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>q<sub>e</sub></em> = &Gamma;<sub><em>e</em></sub>&thinsp;(<em>e</em>&Delta;<em>V<sub>e</sub></em> + 2<em>k<sub>B</sub>T<sub>e</sub></em>) &nbsp;[W/cm&sup2;]
+      </div>
+      <div class="eq-num">(C.5)</div>
+    </div>
+
+    <h3>Regime 3b &mdash; Global Anode Lock (<em>V</em><sub>surf</sub> &ge; <em>V</em><sub><em>p</em>0</sub>, <em>A</em><sub>holder</sub>/<em>A</em><sub>wall</sub> &ge; &mu;<sub><em>c</em></sub>)</h3>
+    <p>
+      When a large biased platen equals or exceeds the critical area ratio, the holder becomes the effective discharge
+      anode and drags plasma potential upward:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>V<sub>p</sub></em> = <em>V</em><sub>surf</sub> +
+        <span class="frac"><span class="num"><em>k<sub>B</sub>T<sub>e</sub></em></span><span class="den">2<em>e</em></span></span>&thinsp;
+        ln&thinsp;<span class="frac"><span class="num"><em>M</em><sub>eff</sub></span><span class="den">2&pi;<em>m<sub>e</sub></em></span></span> &gt; <em>V</em><sub>surf</sub>
+      </div>
+      <div class="eq-num">(C.6)</div>
+    </div>
+
+    <p>
+      A small residual ion sheath &Delta;<em>V<sub>s</sub></em> = <em>V<sub>p</sub></em> &minus; <em>V</em><sub>surf</sub>
+      persists, and PVDCalc reports the <code>global_anode_lock</code> diagnostic flag.
+    </p>
+
+    <div class="page-nav">
+      <a href="physics-transport-blade.html">&larr; Previous: 3D ZBL Transport &amp; Blade</a>
+      <a href="calibration-and-lammps.html" class="next">Next: Calibration, ADS &amp; LAMMPS &rarr;</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  MultilayerLab &mdash; PVDCalc 1.0.0 User Manual &amp; Physics Reference
+</footer>
+
+</body>
+</html>

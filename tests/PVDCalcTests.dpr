@@ -57,7 +57,8 @@ uses
   Test.McpToolsV8 in 'Test.McpToolsV8.pas',
   Test.GuiWorkerPlots in 'Test.GuiWorkerPlots.pas',
   Test.GuiFrames in 'Test.GuiFrames.pas',
-  Test.GuiMainForm in 'Test.GuiMainForm.pas';
+  Test.GuiMainForm in 'Test.GuiMainForm.pas',
+  Test.GuiCliHelp in 'Test.GuiCliHelp.pas';
 
 type
   THeadlessAppExceptionHandler = class

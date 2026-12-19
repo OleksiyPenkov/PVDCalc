@@ -10,6 +10,7 @@ function RunCli(const AArgs: TArray<string>; AOutStream, AErrStream: TStream): I
 implementation
 
 uses
+  Winapi.Windows,
   System.IOUtils, System.Math, System.JSON, System.Diagnostics, System.StrUtils,
   PVDCalc.Types,
   PVDCalc.Materials,
@@ -137,6 +138,7 @@ begin
   WriteStreamLine(AOutStream, '  PVDCalcCLI fit <project.pvdx> [--pop <N>] [--iters <N>] [--particles <N>] [--seed <S>] [--gpu] --out <dir>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI optimize <project.pvdx> --mode <blade_ramp|process_setpoints> [options] --out <dir>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI export-lammps <project.pvdx> [--probe <idx>] [--impacts <N>] [--particles <N>] [--seed <S>] --out <dir>');
+  WriteStreamLine(AOutStream, '  PVDCalcCLI gui [<project.pvdx>] [--dry-run]');
   WriteStreamLine(AOutStream, '  PVDCalcCLI --help');
 end;
 
@@ -1813,6 +1815,130 @@ begin
   Result := 0;
 end;
 
+function ResolveGuiExePath: string;
+var
+  ExeDir, Candidate: string;
+begin
+  ExeDir := ExtractFileDir(ParamStr(0));
+  Candidate := TPath.Combine(ExeDir, 'PVDCalc.exe');
+  if TFile.Exists(Candidate) then
+    Exit(TPath.GetFullPath(Candidate));
+  Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\out\bin\PVDCalc.exe'));
+  if TFile.Exists(Candidate) then
+    Exit(Candidate);
+  Result := '';
+end;
+
+function CmdGui(const AArgs: TArray<string>;
+  AOutStream, AErrStream: TStream): Integer;
+var
+  I: Integer;
+  Arg, ProjectArg, ProjectPath, GuiExePath, CmdLine: string;
+  DryRun: Boolean;
+  Proj: TPvdProject;
+  Errors: TArray<string>;
+  SI: TStartupInfoW;
+  PI: TProcessInformation;
+  Root: TJSONObject;
+begin
+  DryRun := False;
+  ProjectArg := '';
+
+  I := 1;
+  while I < Length(AArgs) do
+  begin
+    Arg := Trim(AArgs[I]);
+    if SameText(Arg, '--dry-run') then
+    begin
+      DryRun := True;
+      Inc(I);
+    end
+    else if (Arg <> '') and (Arg[1] = '-') then
+    begin
+      WriteStreamLine(AErrStream, 'Unknown option for gui: ' + Arg);
+      Exit(1);
+    end
+    else if ProjectArg = '' then
+    begin
+      ProjectArg := Arg;
+      Inc(I);
+    end
+    else
+    begin
+      WriteStreamLine(AErrStream, 'Unexpected argument for gui: ' + Arg);
+      Exit(1);
+    end;
+  end;
+
+  GuiExePath := ResolveGuiExePath;
+  if GuiExePath = '' then
+  begin
+    WriteStreamLine(AErrStream, 'PVDCalc.exe not found next to CLI executable.');
+    Exit(1);
+  end;
+
+  ProjectPath := '';
+  if ProjectArg <> '' then
+  begin
+    if not TFile.Exists(ProjectArg) then
+    begin
+      WriteStreamLine(AErrStream, 'Project file not found: ' + ProjectArg);
+      Exit(1);
+    end;
+    ProjectPath := TPath.GetFullPath(ProjectArg);
+    Proj := LoadProjectFromFile(ProjectPath);
+    if not ValidateProject(Proj, Errors) then
+    begin
+      for I := 0 to High(Errors) do
+        WriteStreamLine(AErrStream, 'Validation error: ' + Errors[I]);
+      Exit(2);
+    end;
+  end;
+
+  if not DryRun then
+  begin
+    if ProjectPath <> '' then
+      CmdLine := Format('"%s" "%s"', [GuiExePath, ProjectPath])
+    else
+      CmdLine := Format('"%s"', [GuiExePath]);
+    UniqueString(CmdLine);
+
+    ZeroMemory(@SI, SizeOf(SI));
+    SI.cb := SizeOf(SI);
+    ZeroMemory(@PI, SizeOf(PI));
+
+    if not CreateProcessW(
+      PChar(GuiExePath),
+      PChar(CmdLine),
+      nil,
+      nil,
+      False,
+      0,
+      nil,
+      PChar(ExtractFileDir(GuiExePath)),
+      SI,
+      PI) then
+    begin
+      WriteStreamLine(AErrStream, Format('Failed to launch PVDCalc.exe (error %d)', [GetLastError]));
+      Exit(1);
+    end;
+    CloseHandle(PI.hThread);
+    CloseHandle(PI.hProcess);
+  end;
+
+  Root := TJSONObject.Create;
+  try
+    Root.AddPair('status', 'ok');
+    Root.AddPair('gui_exe', GuiExePath);
+    Root.AddPair('project', ProjectPath);
+    Root.AddPair('launched', TJSONBool.Create(not DryRun));
+    WriteStreamLine(AOutStream, Root.ToJSON);
+  finally
+    Root.Free;
+  end;
+  Result := 0;
+end;
+
 function RunCli(const AArgs: TArray<string>; AOutStream, AErrStream: TStream): Integer;
 var
   Cmd: string;
@@ -1843,6 +1969,8 @@ begin
       Result := CmdOptimize(AArgs, AOutStream, AErrStream)
     else if Cmd = 'export-lammps' then
       Result := CmdExportLammps(AArgs, AOutStream, AErrStream)
+    else if Cmd = 'gui' then
+      Result := CmdGui(AArgs, AOutStream, AErrStream)
     else
     begin
       WriteStreamLine(AErrStream, 'Unknown command: ' + AArgs[0]);

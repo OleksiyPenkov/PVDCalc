@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>3D ZBL Transport &amp; Moving Blade &mdash; PVDCalc Manual</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="images/logo.png" type="image/png">
+</head>
+<body>
+
+<header class="site-header">
+  <button class="menu-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')">&#9776;</button>
+  <img src="images/logo.png" alt="PVDCalc" class="logo">
+  <div class="title">PVDCalc <span>User Manual &amp; Physics Reference</span></div>
+</header>
+
+<aside class="sidebar">
+  <nav>
+    <ul>
+      <li><span class="nav-section">Overview</span></li>
+      <li><a href="index.html">Welcome &amp; Architecture</a></li>
+      <li><a href="getting-started.html">GUI, CLI &amp; MCP Guide</a></li>
+      <li><span class="nav-section">Sputtering Physics</span></li>
+      <li><a href="physics-reactive-target.html">Reactive Target &amp; Birth Model</a></li>
+      <li><a href="physics-transport-blade.html" class="active">3D ZBL Transport &amp; Moving Blade</a></li>
+      <li><a href="physics-bipolar-sheath.html">Bipolar Substrate Sheath</a></li>
+      <li><span class="nav-section">Workflows &amp; Reference</span></li>
+      <li><a href="calibration-and-lammps.html">Calibration, ADS &amp; LAMMPS Export</a></li>
+      <li><a href="verification-and-references.html">Validation (V1&ndash;V8) &amp; References</a></li>
+    </ul>
+  </nav>
+</aside>
+
+<main class="main-content">
+  <div class="content-body">
+
+    <div class="breadcrumb">
+      <a href="index.html">Home</a> <span class="sep">&rsaquo;</span> 3D ZBL Transport &amp; Moving Blade
+    </div>
+
+    <h1>Module B: 3D ZBL/Kr-C Transport &amp; Moving-Blade Kinematics</h1>
+    <p class="page-subtitle">Screened Coulomb collision lookup tables, Rossnagel rarefaction, fast kinematic LVF blade projection, spatial &Aring; thickness maps, and optional D3D11 compute</p>
+
+    <h2>1. Screened Coulomb Scattering Tables (<code>PVDCalc.ScatteringZBL</code>)</h2>
+
+    <p>
+      Binary elastic collisions between every emitted species and every background gas partner (<code>Ar</code>,
+      <code>O2</code>, <code>N2</code>) use either the universal <strong>Ziegler-Biersack-Littmark (ZBL)</strong>
+      potential (default) or the <strong>Krypton-Carbon (Kr-C)</strong> screened Coulomb potential:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>V</em>(<em>r</em>) = <span class="frac"><span class="num"><em>Z</em><sub>1</sub><em>Z</em><sub>2</sub><em>e</em>&sup2;</span><span class="den">4&pi;&varepsilon;<sub>0</sub><em>r</em></span></span>&thinsp;&Phi;(<em>r</em> / <em>a<sub>u</sub></em>),
+        &nbsp;&nbsp;
+        <em>a<sub>u</sub></em> = <span class="frac"><span class="num">0.88534&thinsp;<em>a</em><sub>0</sub></span><span class="den"><em>Z</em><sub>1</sub><sup>0.23</sup> + <em>Z</em><sub>2</sub><sup>0.23</sup></span></span>
+      </div>
+      <div class="eq-num">(B.1)</div>
+    </div>
+
+    <p>
+      At solver initialization, <code>ScatteringZBL</code> integrates the classical deflection integral by
+      Gauss-Mehler quadrature to populate a <strong>256 &times; 256</strong> bilinear lookup table of center-of-mass
+      scattering angle &chi;(<em>E</em><sub>cm</sub>, <em>b</em> / <em>b</em><sub>max</sub>) truncated at
+      minimum deflection angle &chi;<sub>min</sub> (default 0.5&deg; or 1.0&deg;, verified to agree within 1.0% in
+      benchmark <code>V3</code>).
+    </p>
+
+    <ul>
+      <li><strong>Multi-gas partner selection:</strong> Free-flight distance samples the total macroscopic cross-section &Sigma;<sub><em>g</em></sub> <em>n<sub>g</sub></em>(<em>z</em>)&sigma;<sub>tot,<em>s</em>,<em>g</em></sub>(<em>E</em><sub>cm</sub>), guarding <em>p</em><sub>total</sub> = 0 cleanly as infinite mean free path (ballistic vacuum).</li>
+      <li><strong>Thermal target gas motion:</strong> Each collision draws a 3D Maxwellian background gas velocity <strong>v</strong><sub><em>g</em></sub> at local temperature <em>T<sub>g</sub></em>(<em>z</em>) before transforming to the center-of-mass frame.</li>
+      <li><strong>Negative-ion collisional detachment:</strong> Energetic O<sup>&minus;</sup> and CN<sup>&minus;</sup> ions evaluate energy-dependent stripping cross-section &sigma;<sub>strip</sub>(<em>E</em>); stripped ions convert mid-flight to fast neutrals (O<sup>0</sup> or CN<sup>0</sup>) while conserving momentum.</li>
+    </ul>
+
+    <h2>2. Rossnagel Gas Rarefaction (&ldquo;Sputtering Wind&rdquo;)</h2>
+
+    <p>
+      High-power magnetron discharges transfer kinetic energy from sputtered atoms and reflected working gas into the
+      local background gas, elevating axial gas temperature <em>T<sub>g</sub></em>(<em>z</em>) and reducing local
+      number density <em>n<sub>g</sub></em>(<em>z</em>) = <em>p</em> / (<em>k<sub>B</sub>T<sub>g</sub></em>(<em>z</em>))
+      between target and <strong>substrate</strong>. PVDCalc iterates a Rossnagel power-deposition balance
+      parameterized by a single calibratable coupling factor &alpha;<sub>raref</sub> (fitted directly against
+      multi-lift (<em>p</em>, <em>d</em>) sweeps via LFPSO).
+    </p>
+
+    <h2>3. Analytic 3D Chamber Geometry &amp; Fast Kinematic Blade Projection</h2>
+
+    <p>
+      <code>PVDCalc.Geometry</code> performs exact ray-primitive intersections against the cylindrical chamber wall,
+      magnetron chimney, rotary shutter disk, holder bezel opening, and the moving linear LVF blade located at
+      clearance height <em>z</em> = &Delta;<em>z</em><sub>blade</sub> (0.3 mm on ADS C310) above the
+      <strong>substrate</strong> plane <em>z</em> = 0.
+    </p>
+
+    <p>
+      Because &Delta;<em>z</em><sub>blade</sub> = 0.3 mm &laquo; &lambda;<sub>mfp</sub> &approx; 25&ndash;50 mm at
+      2 mTorr Ar, particles crossing the blade plane travel ballistically across the final 0.3 mm gap.
+      <code>TransportMC</code> records open-aperture blade-plane packets
+      (<em>x<sub>b</sub></em>, <em>y<sub>b</sub></em>, <em>v<sub>x</sub></em>, <em>v<sub>y</sub></em>,
+      <em>v<sub>z</sub></em>, <em>E</em>, species) once, then evaluates arbitrary blade schedules
+      <em>x</em><sub>blade</sub>(<em>t</em>) in microseconds via exact kinematic projection:
+    </p>
+
+    <div class="equation">
+      <div class="eq-body">
+        <em>x</em><sub>sub</sub> = <em>x<sub>b</sub></em> + <span class="frac"><span class="num"><em>v<sub>x</sub></em></span><span class="den">|<em>v<sub>z</sub></em>|</span></span>&thinsp;&Delta;<em>z</em><sub>blade</sub>,
+        &nbsp;&nbsp;
+        <em>y</em><sub>sub</sub> = <em>y<sub>b</sub></em> + <span class="frac"><span class="num"><em>v<sub>y</sub></em></span><span class="den">|<em>v<sub>z</sub></em>|</span></span>&thinsp;&Delta;<em>z</em><sub>blade</sub>
+        &nbsp;&nbsp;(transmitted when <em>x<sub>b</sub></em> &gt; <em>x</em><sub>blade</sub>(<em>t</em>))
+      </div>
+      <div class="eq-num">(B.2)</div>
+    </div>
+
+    <p>
+      A full time-sliced 3D Monte Carlo blade mode (<code>use_time_sliced_blade = true</code>) is also available and
+      validates the fast kinematic projection to &lt; 1.5% normalized RMSE in benchmark <code>V2</code>.
+    </p>
+
+    <h2>4. Flux-to-Thickness Maps (&Aring;), Resputtering &amp; Stress Proxies</h2>
+
+    <p>
+      On the full 2D <strong>substrate</strong> grid (e.g., 40&times;72 or 64&times;64), PVDCalc accumulates per-species
+      flux &Gamma;<sub><em>s</em></sub>(<em>x</em>, <em>y</em>), mean arrival energy &lang;<em>E<sub>s</sub></em>&rang;,
+      and mean polar angle &lang;&theta;<sub><em>s</em></sub>&rang;. Local reactive film composition
+      (&theta;<sub><em>s</em>,O</sub>(<em>x</em>, <em>y</em>), &theta;<sub><em>s</em>,N</sub>(<em>x</em>, <em>y</em>))
+      interpolates effective film molar volume/density (capturing Si vs. SiO<sub>2</sub> / Si<sub>3</sub>N<sub>4</sub>
+      and Ti vs. TiN / TiO<sub>2</sub> density shifts across blade penumbra) to produce film thickness
+      <em>h</em>(<em>x</em>, <em>y</em>) in <strong>&Aring;</strong>.
+    </p>
+
+    <ul>
+      <li><strong>Yamamura resputtering:</strong> Optional analytical substrate resputtering (<code>include_resputtering = true</code>) corrects predicted thickness maps and LFPSO fits on coated <strong>specimens</strong>, while LAMMPS exports always receive raw un-resputtered <em>incident</em> arrival fluxes so MD does not double-count resputtering.</li>
+      <li><strong>Stress proxies (<em>E</em><sub>dep</sub> and <em>P</em><sup>*</sup>):</strong> Evaluated per cell and per MD probe from total arriving momentum and kinetic energy per deposited film atom to guide compressive-stress bow control (&lt; 40 &mu;m on 0.5 mm glass <strong>substrates</strong>).</li>
+      <li><strong>Point-probe 3D EADs:</strong> User-defined MD probes (<em>x<sub>k</sub></em>, <em>y<sub>k</sub></em>, <em>R<sub>k</sub></em>) accumulate compact 3D (<em>E</em>, &theta;, &phi;) arrival histograms while keeping total solver memory under 10 MB.</li>
+    </ul>
+
+    <h2>5. Multi-Core CPU &amp; Optional D3D11 HLSL Compute</h2>
+
+    <div class="callout tip">
+      <div class="callout-title">Zero-Dependency GPU Acceleration with CPU Self-Check</div>
+      By default, <code>PVDCalc.TransportMC</code> runs lock-free <code>TThread</code> workers with per-thread
+      <code>Xoshiro256**</code> PRNG streams and deterministic reduction. Enabling <code>UseGPU</code> compiles
+      an embedded D3D11 HLSL compute shader via Windows built-in <code>d3dcompiler_47.dll</code>, self-checks
+      GPU histograms against the double-precision CPU engine on a fixed reference case, and falls back transparently
+      to CPU if no compatible adapter is present. LFPSO fitting always calls <code>RescoreBestOnCpu</code>.
+    </div>
+
+    <div class="page-nav">
+      <a href="physics-reactive-target.html">&larr; Previous: Reactive Target &amp; Birth Model</a>
+      <a href="physics-bipolar-sheath.html" class="next">Next: Bipolar Substrate Sheath &rarr;</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  MultilayerLab &mdash; PVDCalc 1.0.0 User Manual &amp; Physics Reference
+</footer>
+
+</body>
+</html>

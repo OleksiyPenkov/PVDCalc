@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GUI, CLI &amp; MCP Guide &mdash; PVDCalc Manual</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="images/logo.png" type="image/png">
+</head>
+<body>
+
+<header class="site-header">
+  <button class="menu-toggle" onclick="document.querySelector('.sidebar').classList.toggle('open')">&#9776;</button>
+  <img src="images/logo.png" alt="PVDCalc" class="logo">
+  <div class="title">PVDCalc <span>User Manual &amp; Physics Reference</span></div>
+</header>
+
+<aside class="sidebar">
+  <nav>
+    <ul>
+      <li><span class="nav-section">Overview</span></li>
+      <li><a href="index.html">Welcome &amp; Architecture</a></li>
+      <li><a href="getting-started.html" class="active">GUI, CLI &amp; MCP Guide</a></li>
+      <li><span class="nav-section">Sputtering Physics</span></li>
+      <li><a href="physics-reactive-target.html">Reactive Target &amp; Birth Model</a></li>
+      <li><a href="physics-transport-blade.html">3D ZBL Transport &amp; Moving Blade</a></li>
+      <li><a href="physics-bipolar-sheath.html">Bipolar Substrate Sheath</a></li>
+      <li><span class="nav-section">Workflows &amp; Reference</span></li>
+      <li><a href="calibration-and-lammps.html">Calibration, ADS &amp; LAMMPS Export</a></li>
+      <li><a href="verification-and-references.html">Validation (V1&ndash;V8) &amp; References</a></li>
+    </ul>
+  </nav>
+</aside>
+
+<main class="main-content">
+  <div class="content-body">
+
+    <div class="breadcrumb">
+      <a href="index.html">Home</a> <span class="sep">&rsaquo;</span> GUI, CLI &amp; MCP Guide
+    </div>
+
+    <h1>GUI, CLI &amp; MCP Guide</h1>
+    <p class="page-subtitle">Desktop controls, toolbar icons, command-line workflows, MCP automation, and project file schema</p>
+
+    <h2>Desktop Toolbar &amp; Action Reference</h2>
+
+    <p>All 14 toolbar actions are rendered from crisp vector icons and keep the UI thread responsive by dispatching physics jobs to a dedicated background worker thread.</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Icon</th>
+          <th>Action</th>
+          <th>Shortcut / Menu</th>
+          <th>Function</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><img class="icon" src="icons/new_preset.svg" alt="New Preset"></td>
+          <td><strong>New ADS C310 Preset</strong></td>
+          <td><code>File &gt; New ADS C310 Preset</code></td>
+          <td>Loads <code>data\default_ads_c310.pvdx</code> (4-inch Si/SiO<sub>2</sub> LVF chamber on 0.5 mm glass <strong>substrate</strong>).</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/open_project.svg" alt="Open Project"></td>
+          <td><strong>Open Project</strong></td>
+          <td><kbd>Ctrl+O</kbd></td>
+          <td>Loads any schema-v1 <code>.pvdx</code> JSON project file and refreshes all parameter tabs and 3D chamber preview.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/save_project.svg" alt="Save Project"></td>
+          <td><strong>Save Project</strong></td>
+          <td><kbd>Ctrl+S</kbd></td>
+          <td>Saves the current chamber, multi-source, reactive, sheath, and calibration configuration back to disk.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/save_as.svg" alt="Save As"></td>
+          <td><strong>Save Project As</strong></td>
+          <td><code>File &gt; Save As...</code></td>
+          <td>Writes a copy of the project to a new <code>.pvdx</code> path.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/run_calc.svg" alt="Run Forward Calc"></td>
+          <td><strong>Run Forward Calc</strong></td>
+          <td><kbd>F5</kbd></td>
+          <td>Runs Berg steady state, 3D ZBL/Kr-C transport, moving-blade projection, and bipolar sheath evaluation asynchronously.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/reactive_sweep.svg" alt="Reactive Sweep"></td>
+          <td><strong>Reactive Sweep</strong></td>
+          <td><code>Simulation &gt; Reactive Sweep</code></td>
+          <td>Sweeps O<sub>2</sub> or N<sub>2</sub> flow up and down to plot target coverage (&theta;<sub><em>t</em></sub>), partial pressure, and cathode voltage <em>V<sub>d</sub></em> hysteresis.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/run_fit.svg" alt="Run LFPSO Fit"></td>
+          <td><strong>Run LFPSO Fit</strong></td>
+          <td><code>Simulation &gt; Fit Chamber</code></td>
+          <td>Starts LFPSO inverse calibration against loaded Profilm 3D, <code>.xrcx</code> XRR, or ADS reactive telemetry datasets with live convergence plotting.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/optimize.svg" alt="Optimize"></td>
+          <td><strong>Optimize Process</strong></td>
+          <td><code>Simulation &gt; Optimize</code></td>
+          <td>Runs NNLS moving-blade ramp inversion (<code>blade_ramp</code>) or LFPSO process setpoint optimization (<code>process_setpoints</code>).</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/cancel.svg" alt="Cancel"></td>
+          <td><strong>Cancel Job</strong></td>
+          <td><kbd>Esc</kbd></td>
+          <td>Signals cooperative cancellation and joins the active worker thread cleanly without memory leaks.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/export_lammps.svg" alt="Export LAMMPS"></td>
+          <td><strong>Export LAMMPS</strong></td>
+          <td><code>Simulation &gt; Export LAMMPS</code></td>
+          <td>Writes <code>arrival_summary.json</code>, 3D/2D EAD tables, <code>impacts_schedule.dat</code>, and <code>deposit_stream.in</code> with dual LEdit headers.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/materials_db.svg" alt="Materials Database"></td>
+          <td><strong>Materials Database</strong></td>
+          <td><code>Tools &gt; Materials DB</code></td>
+          <td>Inspects the loaded <code>data\materials.json</code> entries (working gases plus elemental and compound sputter targets).</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/gpu_device.svg" alt="GPU Device Info"></td>
+          <td><strong>GPU / DirectCompute</strong></td>
+          <td><code>Tools &gt; GPU Info</code></td>
+          <td>Reports D3D11 DirectCompute adapter availability, HLSL shader mode, and automatic CPU fallback status.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/help_manual.svg" alt="User Manual"></td>
+          <td><strong>User Manual</strong></td>
+          <td><kbd>F1</kbd></td>
+          <td>Opens this offline HTML manual (<code>Help\index.html</code>) in the default system browser.</td>
+        </tr>
+        <tr>
+          <td><img class="icon" src="icons/about.svg" alt="About PVDCalc"></td>
+          <td><strong>About PVDCalc</strong></td>
+          <td><code>Help &gt; About</code></td>
+          <td>Displays version 1.0.0 build information and copyright attribution.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Left Input Tabs &amp; Right Visualization Views</h2>
+
+    <h3>Input Parameter Tabs</h3>
+    <ul>
+      <li><strong>Chamber &amp; Sources:</strong> Cylindrical chamber radius/height, wall anode area <em>A</em><sub>wall</sub>, chimney, rotary shutter, moving linear blade (&Delta;<em>z</em>, edge <em>X</em>), <code>sequential</code> vs. <code>cosputter</code> source mode, and multi-source editor (pose <em>X</em>, <em>Y</em>, lift <em>Z</em>, tilt &theta;/&phi;, target radius, Gaussian racetrack or imported <em>B</em>-field CSV, ion current, discharge power).</li>
+      <li><strong>Gas &amp; Reactive:</strong> Ar/O<sub>2</sub>/N<sub>2</sub> pressures (<code>mTorr</code>) and flows (<code>sccm</code>), pumping speed (<code>L/s</code>), gas temperature (<code>K</code>), Rossnagel rarefaction factor &alpha;<sub>raref</sub>, and Berg sticking/displacement parameters.</li>
+      <li><strong>Substrate &amp; Plasma:</strong> <strong>Substrate</strong> width (<em>X</em>, <em>Y</em>), holder area <em>A</em><sub>holder</sub>, motion (<code>static</code> / <code>rotate</code>), insulating flag, thickness (<code>0.5 mm</code> default glass), relative permittivity &varepsilon;<sub><em>r</em></sub>, bias mode (<code>floating</code>, <code>dc</code>, <code>pulsed_dc</code>, <code>rf</code>), waveform parameters, Yamamura/ion resputtering toggles, and local plasma parameters (<em>V<sub>p0</sub></em>, <em>T<sub>e</sub></em>, <em>n<sub>i</sub></em> scale, <em>f</em><sub>M+</sub>, dissociation fractions).</li>
+      <li><strong>Probes &amp; Solver:</strong> Scattering potential (<code>ZBL</code> / <code>KrC</code>), &chi;<sub>min</sub>, 2D grid resolution, particle count, deposition time, seed, thread count, GPU opt-in, molecular impact splitting toggle, MD probe coordinates table, and blade trajectory table.</li>
+    </ul>
+
+    <div class="callout warning">
+      <div class="callout-title">C310 LVF Hardware Interlock</div>
+      Enabling the linear moving blade automatically locks <strong>substrate</strong> motion to <code>static</code>. Attempting to combine <code>blade_enabled = true</code> with <code>motion = "rotate"</code> in a raw <code>.pvdx</code> file is rejected by <code>ValidateProject</code> with exit code <code>2</code>.
+    </div>
+
+    <h3>Right Results Tabs</h3>
+    <ul>
+      <li><strong>Chamber 3D:</strong> Orthographic 3D wireframe preview of chamber wall, chimney, shutter, tilted targets, substrate holder, and linear blade alongside a live geometry summary grid.</li>
+      <li><strong>Flux &amp; Thickness Map:</strong> False-color 2D heatmap of total film thickness in <strong>&Aring;</strong>, per-species flux &Gamma;<sub><em>s</em></sub>, mean arrival energy, polar angle, and stress proxies (<em>E</em><sub>dep</sub>, <em>P</em><sup>*</sup>), plus 1D centerline cross-sections.</li>
+      <li><strong>Sheath &amp; Reactive:</strong> Bipolar sheath summary (effective <em>V<sub>p</sub></em>, <em>V</em><sub>surf</sub>, &Delta;<em>V<sub>s</sub></em>, <em>s</em><sub>CL</sub>, <em>J<sub>i</sub></em>/<em>J<sub>n</sub></em>, electron heating <em>q<sub>e</sub></em>, diagnostic flags), ion energy distribution (IED) plot, reactive O<sub>2</sub>/N<sub>2</sub> hysteresis chart, and per-probe LAMMPS export controls.</li>
+      <li><strong>Calibration &amp; Optimize:</strong> Calibration dataset manager, LFPSO fit-bounds table, live convergence trace, NNLS blade ramp target/achieved comparison, and process setpoint optimization controls.</li>
+    </ul>
+
+    <h2>Command-Line Interface (<code>PVDCalcCLI.exe</code>)</h2>
+
+    <p><code>PVDCalcCLI.exe</code> links the identical VCL-free physics core and returns exit code <code>0</code> on success, <code>1</code> on usage/file/runtime error, and <code>2</code> on project validation failure:</p>
+
+<pre>out\bin\PVDCalcCLI.exe validate data\default_ads_c310.pvdx
+out\bin\PVDCalcCLI.exe reactive data\default_ads_c310.pvdx --gas O2 --max-sccm 20 --steps 40 --out reactive_o2.csv
+out\bin\PVDCalcCLI.exe calc data\default_ads_c310.pvdx --particles 500000 --out calc_out
+out\bin\PVDCalcCLI.exe fit my_cal.pvdx --pop 24 --iters 40 --particles 20000 --seed 42 --out fit_out
+out\bin\PVDCalcCLI.exe optimize data\default_ads_c310.pvdx --mode blade_ramp --out opt_ramp
+out\bin\PVDCalcCLI.exe optimize data\default_ads_c310.pvdx --mode process_setpoints --out opt_setpoints
+out\bin\PVDCalcCLI.exe export-lammps data\default_ads_c310.pvdx --probe 0 --impacts 10000 --out lammps_bundle
+out\bin\PVDCalcCLI.exe gui data\default_ads_c310.pvdx [--dry-run]
+out\bin\PVDCalcCLI.exe --help</pre>
+
+    <p>
+      The <code>gui</code> subcommand validates an optional <code>.pvdx</code> file before launching
+      <code>PVDCalc.exe</code> via Win32 <code>CreateProcessW</code> (zero VCL imports). Adding
+      <code>--dry-run</code> verifies executable resolution and project validity and prints JSON
+      <code>{"status":"ok","gui_exe":"...","project":"...","launched":false}</code> without opening a window.
+    </p>
+
+    <h2>Stdio MCP Server (<code>PVDCalcMCP.exe</code>)</h2>
+
+    <p><code>PVDCalcMCP.exe</code> speaks newline-delimited JSON-RPC 2.0 over <code>stdin</code>/<code>stdout</code> and exposes 13 tools for scripted or AI-assisted workflows:</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Category</th>
+          <th>MCP Tools</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Metadata &amp; Project IO</strong></td>
+          <td><code>describe_server</code>, <code>load_project</code>, <code>save_project</code>, <code>list_materials</code></td>
+        </tr>
+        <tr>
+          <td><strong>Physics &amp; Export</strong></td>
+          <td><code>calc_flux</code>, <code>calc_reactive_curve</code>, <code>fit_chamber</code>, <code>optimize_process</code>, <code>export_lammps</code></td>
+        </tr>
+        <tr>
+          <td><strong>Async Job Control</strong></td>
+          <td><code>job_status</code>, <code>job_wait</code>, <code>job_result</code>, <code>cancel_job</code></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Built-In Materials Database (<code>data\materials.json</code>)</h2>
+
+    <p>Version 1 ships with 13 validated gas and target records: working/reactive gases (<code>Ar</code>, <code>O2</code>, <code>N2</code>), elemental metallic/semiconductor targets (<code>Si</code>, <code>Ti</code>, <code>Al</code>, <code>W</code>, <code>Ru</code>, <code>Mo</code>, <code>Cu</code>, <code>C</code>, <code>B</code>), and compound ceramic target <code>B4C</code> (emitted as stoichiometric elemental <code>B</code> and <code>C</code>). Each target stores both oxide and nitride Berg stoichiometry, surface binding energies <em>U<sub>s</sub></em>, secondary electron yields &gamma;<sub>SEE</sub>, discharge voltages, and negative-ion emission metadata.</p>
+
+    <div class="page-nav">
+      <a href="index.html">&larr; Previous: Welcome &amp; Architecture</a>
+      <a href="physics-reactive-target.html" class="next">Next: Reactive Target &amp; Birth Model &rarr;</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site-footer">
+  MultilayerLab &mdash; PVDCalc 1.0.0 User Manual &amp; Physics Reference
+</footer>
+
+</body>
+</html>
