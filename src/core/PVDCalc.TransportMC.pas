@@ -1342,16 +1342,19 @@ procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
   AWidthXMm, AWidthYMm: Double; ATotalHits: Double);
 const
   EVAL_STEPS = 64;
-  MIN_WIN_FRAC = 0.06;
+  MIN_WIN_FRAC = 0.08;
   MAX_WIN_FRAC = 0.85;
-  TARGET_WIN_HITS = 4000.0;
+  MAX_H_FRAC = 1.05;
+  TARGET_EFF_HITS = 16000.0;
   MIN_WIN_NODES = 5;
+  MAX_EXPAND_ITERS = 12;
 var
-  NumCells, NumBins, I, Ix, Iy, B, M, E, K, Center, Lo, Hi, Idx0, Idx1: Integer;
-  SumBefore, SumAfter, MinSrc, MaxSrc, Scale, WinFrac: Double;
-  HalfWx, HalfWy, Dx, Dy, UMax, Xc, Yc, U, MinWinCells: Double;
+  NumCells, NumBins, I, Ix, Iy, B, M, E, K, Iter, Center, Lo, Hi, Idx0, Idx1: Integer;
+  SumBefore, SumAfter, MinSrc, MaxSrc, Scale, WinFrac, MaxH: Double;
+  HalfWx, HalfWy, Dx, Dy, UMax, Xc, Yc, U, TargetEffCells: Double;
   Ue, BestDist, Dist, DistLo, DistHi, AccW, H, T, OneMinus, W, Du: Double;
-  S0, S1, S2, Sy0, Sy1, Det, Val, Pos, Frac: Double;
+  S0, S1, S2, Sy0, Sy1, Det, VarSum, Coeff, EffCells, Val, Pos, Frac: Double;
+  UseLinear: Boolean;
   BinSumU, BinSumV, BinCount: TArray<Double>;
   NodeU, NodeV, NodeW: TArray<Double>;
   EvalV: array[0..EVAL_STEPS] of Double;
@@ -1427,10 +1430,11 @@ begin
   end;
 
   if ATotalHits > 0.0 then
-    WinFrac := EnsureRange(TARGET_WIN_HITS / ATotalHits, MIN_WIN_FRAC, MAX_WIN_FRAC)
+    WinFrac := EnsureRange(TARGET_EFF_HITS / ATotalHits, MIN_WIN_FRAC, MAX_WIN_FRAC)
   else
     WinFrac := MIN_WIN_FRAC;
-  MinWinCells := Max(32.0, WinFrac * NumCells);
+  TargetEffCells := Max(32.0, WinFrac * NumCells);
+  MaxH := MAX_H_FRAC * UMax;
 
   for E := 0 to EVAL_STEPS do
   begin
@@ -1450,7 +1454,7 @@ begin
     Lo := Center;
     Hi := Center;
     AccW := NodeW[Center];
-    while ((AccW < MinWinCells) or ((Hi - Lo + 1) < MIN_WIN_NODES)) and
+    while ((AccW < TargetEffCells) or ((Hi - Lo + 1) < MIN_WIN_NODES)) and
           ((Lo > 0) or (Hi < M - 1)) do
     begin
       if Lo <= 0 then
@@ -1480,40 +1484,65 @@ begin
       end;
     end;
 
-    H := Max(Abs(Ue - NodeU[Lo]), Abs(NodeU[Hi] - Ue)) * 1.25;
-    if H < WinFrac * UMax then
-      H := WinFrac * UMax;
-
-    S0 := 0.0;
-    S1 := 0.0;
-    S2 := 0.0;
-    Sy0 := 0.0;
-    Sy1 := 0.0;
-    for K := 0 to M - 1 do
+    H := Min(MaxH, Max(Max(Abs(Ue - NodeU[Lo]), Abs(NodeU[Hi] - Ue)) * 1.25, WinFrac * UMax));
+    for Iter := 0 to MAX_EXPAND_ITERS - 1 do
     begin
-      Dist := Abs(NodeU[K] - Ue);
-      if Dist < H then
+      S0 := 0.0;
+      S1 := 0.0;
+      S2 := 0.0;
+      Sy0 := 0.0;
+      Sy1 := 0.0;
+      for K := 0 to M - 1 do
       begin
-        T := Dist / H;
-        OneMinus := 1.0 - T * T * T;
-        W := NodeW[K] * OneMinus * OneMinus * OneMinus;
-        Du := NodeU[K] - Ue;
-        S0 := S0 + W;
-        S1 := S1 + W * Du;
-        S2 := S2 + W * Du * Du;
-        Sy0 := Sy0 + W * NodeV[K];
-        Sy1 := Sy1 + W * Du * NodeV[K];
+        Dist := Abs(NodeU[K] - Ue);
+        if Dist < H then
+        begin
+          T := Dist / H;
+          OneMinus := 1.0 - T * T * T;
+          W := NodeW[K] * OneMinus * OneMinus * OneMinus;
+          Du := NodeU[K] - Ue;
+          S0 := S0 + W;
+          S1 := S1 + W * Du;
+          S2 := S2 + W * Du * Du;
+          Sy0 := Sy0 + W * NodeV[K];
+          Sy1 := Sy1 + W * Du * NodeV[K];
+        end;
       end;
+
+      Det := S0 * S2 - S1 * S1;
+      UseLinear := (S0 > 0.0) and (Det > 1.0e-6 * S0 * S2);
+      VarSum := 0.0;
+      for K := 0 to M - 1 do
+      begin
+        Dist := Abs(NodeU[K] - Ue);
+        if Dist < H then
+        begin
+          T := Dist / H;
+          OneMinus := 1.0 - T * T * T;
+          W := NodeW[K] * OneMinus * OneMinus * OneMinus;
+          Du := NodeU[K] - Ue;
+          if UseLinear then
+            Coeff := (W * (S2 - S1 * Du)) / Det
+          else if S0 > 0.0 then
+            Coeff := W / S0
+          else
+            Coeff := 0.0;
+          VarSum := VarSum + (Coeff * Coeff) / NodeW[K];
+        end;
+      end;
+      if VarSum > 0.0 then
+        EffCells := 1.0 / VarSum
+      else
+        EffCells := 0.0;
+      if (EffCells >= TargetEffCells) or (H >= MaxH - 1.0e-12) then
+        Break;
+      H := Min(MaxH, H * 1.45);
     end;
 
-    if S0 > 0.0 then
-    begin
-      Det := S0 * S2 - S1 * S1;
-      if Det > 1.0e-6 * S0 * S2 then
-        Val := (S2 * Sy0 - S1 * Sy1) / Det
-      else
-        Val := Sy0 / S0;
-    end
+    if UseLinear then
+      Val := (S2 * Sy0 - S1 * Sy1) / Det
+    else if S0 > 0.0 then
+      Val := Sy0 / S0
     else
       Val := NodeV[Center];
 

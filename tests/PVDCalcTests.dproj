@@ -135,6 +135,7 @@
         <DCCReference Include="Test.TargetBCA.pas"/>
         <DCCReference Include="Test.ScatteringZBL.pas"/>
         <DCCReference Include="Test.TransportGeometry.pas"/>
+        <DCCReference Include="Test.PhysicsInvariants.pas"/>
         <DCCReference Include="Test.SheathBipolar.pas"/>
         <DCCReference Include="Test.ProjectLammpsIO.pas"/>
         <DCCReference Include="Test.CliPlan1.pas"/>

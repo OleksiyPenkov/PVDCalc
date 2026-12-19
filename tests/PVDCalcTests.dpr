@@ -43,6 +43,7 @@ uses
   Test.TargetBCA in 'Test.TargetBCA.pas',
   Test.ScatteringZBL in 'Test.ScatteringZBL.pas',
   Test.TransportGeometry in 'Test.TransportGeometry.pas',
+  Test.PhysicsInvariants in 'Test.PhysicsInvariants.pas',
   Test.SheathBipolar in 'Test.SheathBipolar.pas',
   Test.ProjectLammpsIO in 'Test.ProjectLammpsIO.pas',
   Test.CliPlan1 in 'Test.CliPlan1.pas',
