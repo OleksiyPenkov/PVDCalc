@@ -215,7 +215,6 @@ const
   FIXED_SCALE = 1048576.0;
   INV_FIXED_SCALE = 1.0 / FIXED_SCALE;
   PASS1_MAX_PARTICLES = 500000;
-  ROTATE_SAMPLES = 128;
 
   AVOGADRO = 6.02214076e23;
   MASS_O_AMU = 15.999;
@@ -1594,87 +1593,6 @@ begin
   begin
     AEReflMax := 0.05 * ProjE;
     AMeanFrac := 0.45;
-  end;
-end;
-
-function SampleGridBilinear(const AGrid: TArray<Double>; ANx, ANy: Integer;
-  AHalfWx, AHalfWy, AInvDx, AInvDy, AX, AY: Double): Double; inline;
-var
-  Fx, Fy, Tx, Ty: Double;
-  X0, Y0, X1, Y1: Integer;
-  V00, V10, V01, V11: Double;
-begin
-  Fx := (AX + AHalfWx) * AInvDx - 0.5;
-  Fy := (AY + AHalfWy) * AInvDy - 0.5;
-  X0 := Floor(Fx);
-  Y0 := Floor(Fy);
-  Tx := Fx - X0;
-  Ty := Fy - Y0;
-  if X0 < 0 then begin X0 := 0; Tx := 0.0; end
-  else if X0 >= ANx - 1 then begin X0 := ANx - 1; Tx := 0.0; end;
-  if Y0 < 0 then begin Y0 := 0; Ty := 0.0; end
-  else if Y0 >= ANy - 1 then begin Y0 := ANy - 1; Ty := 0.0; end;
-  X1 := Min(ANx - 1, X0 + 1);
-  Y1 := Min(ANy - 1, Y0 + 1);
-
-  V00 := AGrid[Y0 * ANx + X0];
-  V10 := AGrid[Y0 * ANx + X1];
-  V01 := AGrid[Y1 * ANx + X0];
-  V11 := AGrid[Y1 * ANx + X1];
-
-  Result := (1.0 - Ty) * ((1.0 - Tx) * V00 + Tx * V10) +
-            Ty * ((1.0 - Tx) * V01 + Tx * V11);
-end;
-
-procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
-  AWidthXMm, AWidthYMm: Double);
-var
-  Src: TArray<Double>;
-  HalfWx, HalfWy, Dx, Dy, InvDx, InvDy: Double;
-  CosTab, SinTab: array[0..ROTATE_SAMPLES - 1] of Double;
-  K, Ix, Iy, ValidCount: Integer;
-  Angle, Xc, Yc, R, Rx, Ry, Acc: Double;
-begin
-  if Length(AGrid) <> ANx * ANy then
-    Exit;
-
-  Src := Copy(AGrid);
-  HalfWx := 0.5 * AWidthXMm;
-  HalfWy := 0.5 * AWidthYMm;
-  Dx := AWidthXMm / ANx;
-  Dy := AWidthYMm / ANy;
-  InvDx := 1.0 / Dx;
-  InvDy := 1.0 / Dy;
-
-  for K := 0 to ROTATE_SAMPLES - 1 do
-  begin
-    Angle := (2.0 * Pi * K) / ROTATE_SAMPLES;
-    CosTab[K] := Cos(Angle);
-    SinTab[K] := Sin(Angle);
-  end;
-
-  for Iy := 0 to ANy - 1 do
-  begin
-    Yc := -HalfWy + (Iy + 0.5) * Dy;
-    for Ix := 0 to ANx - 1 do
-    begin
-      Xc := -HalfWx + (Ix + 0.5) * Dx;
-      R := Sqrt(Xc * Xc + Yc * Yc);
-      Acc := 0.0;
-      ValidCount := 0;
-      for K := 0 to ROTATE_SAMPLES - 1 do
-      begin
-        Rx := R * CosTab[K];
-        Ry := R * SinTab[K];
-        if (Abs(Rx) <= HalfWx) and (Abs(Ry) <= HalfWy) then
-        begin
-          Acc := Acc + SampleGridBilinear(Src, ANx, ANy, HalfWx, HalfWy, InvDx, InvDy, Rx, Ry);
-          Inc(ValidCount);
-        end;
-      end;
-      if ValidCount > 0 then
-        AGrid[Iy * ANx + Ix] := Acc / ValidCount;
-    end;
   end;
 end;
 

@@ -44,6 +44,8 @@ type
     procedure TestWorkerFatalExceptionPropagation;
     [Test]
     procedure TestDeriveStreamSeedAndRotateProbeSymmetry;
+    [Test]
+    procedure TestRotateAzimuthalAverageParabolicExactAndCenterStable;
   end;
 
 implementation
@@ -1008,6 +1010,76 @@ begin
   Assert.IsTrue(F1 > 0.0);
   Assert.IsTrue(Abs(F0 - F1) / Max(F0, F1) < 0.25,
     Format('Rotated probe fluxes diverge: (20,0)=%.4e vs (-20,0)=%.4e', [F0, F1]));
+end;
+
+procedure TTransportGeometryTests.TestRotateAzimuthalAverageParabolicExactAndCenterStable;
+const
+  NX = 100;
+  NY = 100;
+  W = 25.0;
+var
+  Grid, Expected: TArray<Double>;
+  Ix, Iy, I: Integer;
+  HalfW, Dx, Xc, Yc, RelErr, MaxRelErr: Double;
+  Rng: TXoshiro256;
+  U1, U2, Z, SumBefore, SumAfter, MinVal, MaxVal, CenterVal: Double;
+begin
+  HalfW := 0.5 * W;
+  Dx := W / NX;
+  SetLength(Grid, NX * NY);
+  SetLength(Expected, NX * NY);
+  for Iy := 0 to NY - 1 do
+  begin
+    Yc := -HalfW + (Iy + 0.5) * Dx;
+    for Ix := 0 to NX - 1 do
+    begin
+      Xc := -HalfW + (Ix + 0.5) * Dx;
+      Expected[Iy * NX + Ix] := 100.0 - 0.15 * (Xc * Xc + Yc * Yc);
+      Grid[Iy * NX + Ix] := Expected[Iy * NX + Ix];
+    end;
+  end;
+
+  AzimuthallyAverageGrid(Grid, NX, NY, W, W);
+
+  MaxRelErr := 0.0;
+  for I := 0 to High(Grid) do
+  begin
+    RelErr := Abs(Grid[I] - Expected[I]) / Expected[I];
+    if RelErr > MaxRelErr then
+      MaxRelErr := RelErr;
+  end;
+  Assert.IsTrue(MaxRelErr < 1.0e-6,
+    Format('Parabolic radial average max rel error %.3e exceeded 1e-6', [MaxRelErr]));
+
+  Rng.Seed(424242);
+  SumBefore := 0.0;
+  for I := 0 to High(Grid) do
+  begin
+    U1 := Max(1.0e-12, Rng.NextDouble);
+    U2 := Rng.NextDouble;
+    Z := Sqrt(-2.0 * Ln(U1)) * Cos(2.0 * Pi * U2);
+    Grid[I] := Max(0.0, 35.0 + 9.0 * Z);
+    SumBefore := SumBefore + Grid[I];
+  end;
+
+  AzimuthallyAverageGrid(Grid, NX, NY, W, W);
+
+  SumAfter := 0.0;
+  MinVal := Grid[0];
+  MaxVal := Grid[0];
+  for I := 0 to High(Grid) do
+  begin
+    SumAfter := SumAfter + Grid[I];
+    if Grid[I] < MinVal then MinVal := Grid[I];
+    if Grid[I] > MaxVal then MaxVal := Grid[I];
+  end;
+  CenterVal := Grid[50 * NX + 50];
+  Assert.IsTrue(Abs(CenterVal - 35.0) < 2.5,
+    Format('Center value %.3f deviated too far from 35.0', [CenterVal]));
+  Assert.IsTrue(MaxVal - MinVal < 4.0,
+    Format('Radial spread %.3f exceeded 4.0', [MaxVal - MinVal]));
+  Assert.IsTrue(Abs(SumAfter - SumBefore) / SumBefore < 1.0e-9,
+    Format('Total flux not conserved: before=%.6e after=%.6e', [SumBefore, SumAfter]));
 end;
 
 initialization

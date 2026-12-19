@@ -89,6 +89,9 @@ function EvaluateBladeTrajectoryFast(const APackets: TArray<TBladePlanePacket>;
   const ATraj: TBladeTrajectory; ABladeGapZMm: Double;
   AGridNx, AGridNy: Integer; AWidthXMm, AWidthYMm: Double): TArray<Double>;
 
+procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
+  AWidthXMm, AWidthYMm: Double);
+
 implementation
 
 uses
@@ -118,7 +121,6 @@ const
   MAX_COLLISIONS_PER_PARTICLE = 2000;
   MAX_STEPS_PER_PARTICLE = 50000;
   PASS1_MAX_PARTICLES = 500000;
-  ROTATE_SAMPLES = 128;
 
 type
   TSpeciesInfo = record
@@ -1333,61 +1335,53 @@ begin
     AShared.GasSigmaVBase[I] := AShared.GasSigmaVBase[I] * Ratio;
 end;
 
-function SampleGridBilinear(const AGrid: TArray<Double>; ANx, ANy: Integer;
-  AHalfWx, AHalfWy, AInvDx, AInvDy, AX, AY: Double): Double; inline;
-var
-  Fx, Fy, Tx, Ty: Double;
-  X0, Y0, X1, Y1: Integer;
-  V00, V10, V01, V11: Double;
-begin
-  Fx := (AX + AHalfWx) * AInvDx - 0.5;
-  Fy := (AY + AHalfWy) * AInvDy - 0.5;
-  X0 := Floor(Fx);
-  Y0 := Floor(Fy);
-  Tx := Fx - X0;
-  Ty := Fy - Y0;
-  if X0 < 0 then begin X0 := 0; Tx := 0.0; end
-  else if X0 >= ANx - 1 then begin X0 := ANx - 1; Tx := 0.0; end;
-  if Y0 < 0 then begin Y0 := 0; Ty := 0.0; end
-  else if Y0 >= ANy - 1 then begin Y0 := ANy - 1; Ty := 0.0; end;
-  X1 := Min(ANx - 1, X0 + 1);
-  Y1 := Min(ANy - 1, Y0 + 1);
-
-  V00 := AGrid[Y0 * ANx + X0];
-  V10 := AGrid[Y0 * ANx + X1];
-  V01 := AGrid[Y1 * ANx + X0];
-  V11 := AGrid[Y1 * ANx + X1];
-
-  Result := (1.0 - Ty) * ((1.0 - Tx) * V00 + Tx * V10) +
-            Ty * ((1.0 - Tx) * V01 + Tx * V11);
-end;
-
 procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
   AWidthXMm, AWidthYMm: Double);
+const
+  EVAL_STEPS = 64;
+  MIN_WIN_FRAC = 0.06;
+  MIN_WIN_NODES = 5;
 var
-  Src: TArray<Double>;
-  HalfWx, HalfWy, Dx, Dy, InvDx, InvDy: Double;
-  CosTab, SinTab: array[0..ROTATE_SAMPLES - 1] of Double;
-  K, Ix, Iy, ValidCount: Integer;
-  Angle, Xc, Yc, R, Rx, Ry, Acc: Double;
+  NumCells, NumBins, I, Ix, Iy, B, M, E, K, Center, Lo, Hi, Idx0, Idx1: Integer;
+  SumBefore, SumAfter, MinSrc, MaxSrc, Scale: Double;
+  HalfWx, HalfWy, Dx, Dy, UMax, Xc, Yc, U, MinWinCells: Double;
+  Ue, BestDist, Dist, DistLo, DistHi, AccW, H, T, OneMinus, W, Du: Double;
+  S0, S1, S2, Sy0, Sy1, Det, Val, Pos, Frac: Double;
+  BinSumU, BinSumV, BinCount: TArray<Double>;
+  NodeU, NodeV, NodeW: TArray<Double>;
+  EvalV: array[0..EVAL_STEPS] of Double;
 begin
-  if Length(AGrid) <> ANx * ANy then
+  if (ANx <= 0) or (ANy <= 0) or (AWidthXMm <= 0.0) or (AWidthYMm <= 0.0) then
+    Exit;
+  NumCells := ANx * ANy;
+  if Length(AGrid) <> NumCells then
     Exit;
 
-  Src := Copy(AGrid);
+  SumBefore := 0.0;
+  MinSrc := AGrid[0];
+  MaxSrc := AGrid[0];
+  for I := 0 to NumCells - 1 do
+  begin
+    Val := AGrid[I];
+    SumBefore := SumBefore + Val;
+    if Val < MinSrc then MinSrc := Val;
+    if Val > MaxSrc then MaxSrc := Val;
+  end;
+  if MaxSrc = MinSrc then
+    Exit;
+
   HalfWx := 0.5 * AWidthXMm;
   HalfWy := 0.5 * AWidthYMm;
   Dx := AWidthXMm / ANx;
   Dy := AWidthYMm / ANy;
-  InvDx := 1.0 / Dx;
-  InvDy := 1.0 / Dy;
+  UMax := HalfWx * HalfWx + HalfWy * HalfWy;
+  if UMax <= 0.0 then
+    Exit;
 
-  for K := 0 to ROTATE_SAMPLES - 1 do
-  begin
-    Angle := (2.0 * Pi * K) / ROTATE_SAMPLES;
-    CosTab[K] := Cos(Angle);
-    SinTab[K] := Sin(Angle);
-  end;
+  NumBins := EnsureRange(Max(ANx, ANy), 16, 64);
+  SetLength(BinSumU, NumBins);
+  SetLength(BinSumV, NumBins);
+  SetLength(BinCount, NumBins);
 
   for Iy := 0 to ANy - 1 do
   begin
@@ -1395,22 +1389,158 @@ begin
     for Ix := 0 to ANx - 1 do
     begin
       Xc := -HalfWx + (Ix + 0.5) * Dx;
-      R := Sqrt(Xc * Xc + Yc * Yc);
-      Acc := 0.0;
-      ValidCount := 0;
-      for K := 0 to ROTATE_SAMPLES - 1 do
+      U := Xc * Xc + Yc * Yc;
+      B := Floor((U / UMax) * NumBins);
+      if B < 0 then B := 0
+      else if B >= NumBins then B := NumBins - 1;
+      BinSumU[B] := BinSumU[B] + U;
+      BinSumV[B] := BinSumV[B] + AGrid[Iy * ANx + Ix];
+      BinCount[B] := BinCount[B] + 1.0;
+    end;
+  end;
+
+  SetLength(NodeU, NumBins);
+  SetLength(NodeV, NumBins);
+  SetLength(NodeW, NumBins);
+  M := 0;
+  for B := 0 to NumBins - 1 do
+    if BinCount[B] > 0.0 then
+    begin
+      NodeU[M] := BinSumU[B] / BinCount[B];
+      NodeV[M] := BinSumV[B] / BinCount[B];
+      NodeW[M] := BinCount[B];
+      Inc(M);
+    end;
+
+  if M = 0 then
+    Exit;
+  if M = 1 then
+  begin
+    for I := 0 to NumCells - 1 do
+      AGrid[I] := NodeV[0];
+    Exit;
+  end;
+
+  MinWinCells := Max(32.0, MIN_WIN_FRAC * NumCells);
+
+  for E := 0 to EVAL_STEPS do
+  begin
+    Ue := (E / EVAL_STEPS) * UMax;
+    Center := 0;
+    BestDist := Abs(NodeU[0] - Ue);
+    for K := 1 to M - 1 do
+    begin
+      Dist := Abs(NodeU[K] - Ue);
+      if Dist < BestDist then
       begin
-        Rx := R * CosTab[K];
-        Ry := R * SinTab[K];
-        if (Abs(Rx) <= HalfWx) and (Abs(Ry) <= HalfWy) then
+        BestDist := Dist;
+        Center := K;
+      end;
+    end;
+
+    Lo := Center;
+    Hi := Center;
+    AccW := NodeW[Center];
+    while ((AccW < MinWinCells) or ((Hi - Lo + 1) < MIN_WIN_NODES)) and
+          ((Lo > 0) or (Hi < M - 1)) do
+    begin
+      if Lo <= 0 then
+      begin
+        Inc(Hi);
+        AccW := AccW + NodeW[Hi];
+      end
+      else if Hi >= M - 1 then
+      begin
+        Dec(Lo);
+        AccW := AccW + NodeW[Lo];
+      end
+      else
+      begin
+        DistLo := Abs(Ue - NodeU[Lo - 1]);
+        DistHi := Abs(NodeU[Hi + 1] - Ue);
+        if DistLo <= DistHi then
         begin
-          Acc := Acc + SampleGridBilinear(Src, ANx, ANy, HalfWx, HalfWy, InvDx, InvDy, Rx, Ry);
-          Inc(ValidCount);
+          Dec(Lo);
+          AccW := AccW + NodeW[Lo];
+        end
+        else
+        begin
+          Inc(Hi);
+          AccW := AccW + NodeW[Hi];
         end;
       end;
-      if ValidCount > 0 then
-        AGrid[Iy * ANx + Ix] := Acc / ValidCount;
     end;
+
+    H := Max(Abs(Ue - NodeU[Lo]), Abs(NodeU[Hi] - Ue)) * 1.25;
+    if H < MIN_WIN_FRAC * UMax then
+      H := MIN_WIN_FRAC * UMax;
+
+    S0 := 0.0;
+    S1 := 0.0;
+    S2 := 0.0;
+    Sy0 := 0.0;
+    Sy1 := 0.0;
+    for K := 0 to M - 1 do
+    begin
+      Dist := Abs(NodeU[K] - Ue);
+      if Dist < H then
+      begin
+        T := Dist / H;
+        OneMinus := 1.0 - T * T * T;
+        W := NodeW[K] * OneMinus * OneMinus * OneMinus;
+        Du := NodeU[K] - Ue;
+        S0 := S0 + W;
+        S1 := S1 + W * Du;
+        S2 := S2 + W * Du * Du;
+        Sy0 := Sy0 + W * NodeV[K];
+        Sy1 := Sy1 + W * Du * NodeV[K];
+      end;
+    end;
+
+    if S0 > 0.0 then
+    begin
+      Det := S0 * S2 - S1 * S1;
+      if Det > 1.0e-6 * S0 * S2 then
+        Val := (S2 * Sy0 - S1 * Sy1) / Det
+      else
+        Val := Sy0 / S0;
+    end
+    else
+      Val := NodeV[Center];
+
+    if (MinSrc >= 0.0) and (Val < 0.0) then
+      Val := 0.0;
+    EvalV[E] := Val;
+  end;
+
+  SumAfter := 0.0;
+  for Iy := 0 to ANy - 1 do
+  begin
+    Yc := -HalfWy + (Iy + 0.5) * Dy;
+    for Ix := 0 to ANx - 1 do
+    begin
+      Xc := -HalfWx + (Ix + 0.5) * Dx;
+      U := Xc * Xc + Yc * Yc;
+      Pos := EnsureRange((U / UMax) * EVAL_STEPS, 0.0, EVAL_STEPS);
+      Idx0 := Floor(Pos);
+      if Idx0 >= EVAL_STEPS then
+        Val := EvalV[EVAL_STEPS]
+      else
+      begin
+        Idx1 := Idx0 + 1;
+        Frac := Pos - Idx0;
+        Val := EvalV[Idx0] * (1.0 - Frac) + EvalV[Idx1] * Frac;
+      end;
+      AGrid[Iy * ANx + Ix] := Val;
+      SumAfter := SumAfter + Val;
+    end;
+  end;
+
+  if (MinSrc >= 0.0) and (SumBefore > 0.0) and (SumAfter > 0.0) then
+  begin
+    Scale := SumBefore / SumAfter;
+    for I := 0 to NumCells - 1 do
+      AGrid[I] := AGrid[I] * Scale;
   end;
 end;
 
