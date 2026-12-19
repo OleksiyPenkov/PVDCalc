@@ -1097,12 +1097,17 @@ procedure TfrmMain.OpenProjectFile(const AFilePath: string);
 var
   Proj: TPvdProject;
   Errors: TArray<string>;
+  HasWarnings: Boolean;
 begin
   Proj := LoadProjectFromFile(AFilePath);
-  if not ValidateProject(Proj, Errors) then
+  HasWarnings := not ValidateProject(Proj, Errors);
+  if HasWarnings then
   begin
     AppendLog('Project validation warning(s): ' + string.Join('; ', Errors));
-    stsStatus.Caption := 'Validation warning: ' + Errors[0];
+    if Length(Errors) > 0 then
+      stsStatus.Caption := 'Validation warning: ' + Errors[0]
+    else
+      stsStatus.Caption := 'Validation warning';
     if Visible then
       MessageDlg('Loaded project has validation issues:' + sLineBreak +
         string.Join(sLineBreak, Errors), mtWarning, [mbOK], 0);
@@ -1110,7 +1115,8 @@ begin
   FCurrentProjectPath := AFilePath;
   LoadProjectToUI(Proj);
   AppendLog('Opened project: ' + AFilePath);
-  stsStatus.Caption := 'Loaded ' + ExtractFileName(AFilePath);
+  if not HasWarnings then
+    stsStatus.Caption := 'Loaded ' + ExtractFileName(AFilePath);
 end;
 
 procedure TfrmMain.SaveProjectFile(const AFilePath: string);

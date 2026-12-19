@@ -39,7 +39,7 @@ function Invoke-Delphi([string]$Command, [string]$What) {
 }
 
 if (-not $SkipBuild) {
-    $started = Get-Date
+    $started = (Get-Date).AddSeconds(-2)
     Remove-Item (Join-Path $repoDir 'PVDCalc.res') -ErrorAction SilentlyContinue
     Remove-Item (Join-Path $repoDir 'PVDCalcCLI.res') -ErrorAction SilentlyContinue
     Remove-Item (Join-Path $repoDir 'PVDCalcMCP.res') -ErrorAction SilentlyContinue
@@ -79,8 +79,8 @@ function Resolve-Iscc([string]$Override) {
     if ($cmd) { return $cmd.Source }
     $candidates = @(
         $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }),
-        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+        $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe' }),
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe' })
     )
     foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
     foreach ($regPath in @(

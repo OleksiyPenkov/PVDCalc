@@ -147,11 +147,11 @@ const
   );
 var
   Proj: TPvdProject;
-  Pipe: TPvdGuiPipelineResult;
+  Pipe, NoBladePipe: TPvdGuiPipelineResult;
   Frame: TframeFluxMap;
   I, R, C: Integer;
   FoundThicknessA, FoundSpecies: Boolean;
-  MetricText, ValText, CsvPath, PngPath: string;
+  MetricText, ValText, CsvPath, MissingFieldCsvPath, PngPath: string;
   Lines, Tokens: TArray<string>;
   ParsedVal: Double;
 begin
@@ -162,6 +162,7 @@ begin
   Pipe := RunGuiForwardPipeline(Proj, '', False);
 
   CsvPath := TPath.Combine(TPath.GetTempPath, 'PVDCalcFluxMap_' + TGUID.NewGuid.ToString + '.csv');
+  MissingFieldCsvPath := TPath.Combine(TPath.GetTempPath, 'PVDCalcFluxMapMissing_' + TGUID.NewGuid.ToString + '.csv');
   PngPath := TPath.Combine(TPath.GetTempPath, 'PVDCalcFluxMap_' + TGUID.NewGuid.ToString + '.png');
   Frame := TframeFluxMap.Create(nil);
   try
@@ -213,11 +214,29 @@ begin
 
     Frame.ExportMapPng(PngPath);
     AssertPngFileValid(PngPath, 'FluxMap PNG');
+
+    NoBladePipe := Pipe;
+    NoBladePipe.HasBladeRampMap := False;
+    NoBladePipe.BladeRampThicknessAngstrom := nil;
+    Frame.BindPipelineResult(NoBladePipe);
+    Frame.SelectField(fmfBladeRampA, 0);
+    Assert.WillRaise(
+      procedure
+      begin
+        Frame.ExportMapCsv(MissingFieldCsvPath);
+      end,
+      Exception,
+      'ExportMapCsv must raise when fmfBladeRampA is selected with HasBladeRampMap = False');
+    Assert.IsFalse(TFile.Exists(MissingFieldCsvPath),
+      'ExportMapCsv must not write a CSV file when active field has no grid data');
+
     AssertDockingToFormRecreatesChildHandle(Frame, 'TframeFluxMap');
   finally
     Frame.Free;
     if TFile.Exists(CsvPath) then
       TFile.Delete(CsvPath);
+    if TFile.Exists(MissingFieldCsvPath) then
+      TFile.Delete(MissingFieldCsvPath);
     if TFile.Exists(PngPath) then
       TFile.Delete(PngPath);
   end;

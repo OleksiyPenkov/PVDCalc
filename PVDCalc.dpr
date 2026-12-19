@@ -36,9 +36,12 @@ var
   Pipe: TPvdGuiPipelineResult;
   Errors: TArray<string>;
 begin
+  if (AStartupPath <> '') and (not TFile.Exists(AStartupPath)) then
+    Exit(1);
+
   Form := TfrmMain.Create(nil);
   try
-    if (AStartupPath <> '') and TFile.Exists(AStartupPath) then
+    if AStartupPath <> '' then
       Form.OpenProjectFile(AStartupPath);
 
     if (Form.icMain.Count <> 14) or (Form.vilToolbar.Count <> 14) or (Form.vilMenu.Count <> 14) then

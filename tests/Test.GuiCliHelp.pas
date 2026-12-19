@@ -204,7 +204,7 @@ end;
 
 procedure TGuiCliHelpTests.TestHeadlessGuiExeProcessSmoke;
 var
-  GuiExePath, DefaultPvdxPath, CmdLine: string;
+  GuiExePath, DefaultPvdxPath, MissingPvdxPath, CmdLine: string;
   SI: TStartupInfoW;
   PI: TProcessInformation;
   WaitRes, ProcExitCode: DWORD;
@@ -247,6 +247,45 @@ begin
       'GetExitCodeProcess failed');
     Assert.AreEqual(DWORD(0), ProcExitCode,
       Format('PVDCalc.exe --headless-smoke exited with code %d', [ProcExitCode]));
+  finally
+    CloseHandle(PI.hThread);
+    CloseHandle(PI.hProcess);
+  end;
+
+  MissingPvdxPath := TPath.Combine(TPath.GetTempPath,
+    'PVDCalcMissingSmoke_' + TGUID.NewGuid.ToString + '.pvdx');
+  CmdLine := Format('"%s" --headless-smoke "%s"', [GuiExePath, MissingPvdxPath]);
+  UniqueString(CmdLine);
+
+  ZeroMemory(@SI, SizeOf(SI));
+  SI.cb := SizeOf(SI);
+  ZeroMemory(@PI, SizeOf(PI));
+
+  Assert.IsTrue(
+    CreateProcessW(
+      PChar(GuiExePath),
+      PChar(CmdLine),
+      nil,
+      nil,
+      False,
+      CREATE_NO_WINDOW,
+      nil,
+      PChar(ExtractFileDir(GuiExePath)),
+      SI,
+      PI),
+    Format('CreateProcessW failed for missing-file smoke test (GLE=%d)', [GetLastError]));
+  try
+    WaitRes := WaitForSingleObject(PI.hProcess, 15000);
+    if WaitRes <> WAIT_OBJECT_0 then
+    begin
+      TerminateProcess(PI.hProcess, 1);
+      Assert.Fail('PVDCalc.exe --headless-smoke <missing> timed out after 15 s');
+    end;
+    ProcExitCode := 999;
+    Assert.IsTrue(GetExitCodeProcess(PI.hProcess, ProcExitCode),
+      'GetExitCodeProcess failed for missing-file smoke test');
+    Assert.AreEqual(DWORD(1), ProcExitCode,
+      Format('PVDCalc.exe --headless-smoke with missing .pvdx must exit 1, got %d', [ProcExitCode]));
   finally
     CloseHandle(PI.hThread);
     CloseHandle(PI.hProcess);

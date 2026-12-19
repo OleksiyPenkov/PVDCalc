@@ -9,5 +9,9 @@ if not exist "%EXE%" (
     xcopy "%~dp0data" "%~dp0out\bin\data" /E /I /Y /Q >nul
     if errorlevel 1 exit /b %errorlevel%
   )
+  if exist "%~dp0Help" (
+    xcopy "%~dp0Help" "%~dp0out\bin\Help" /E /I /Y /Q >nul
+    if errorlevel 1 exit /b %errorlevel%
+  )
 )
 start "" "%EXE%" %*

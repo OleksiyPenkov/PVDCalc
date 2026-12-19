@@ -485,7 +485,8 @@ var
   Errors: TArray<string>;
   JoinedErrs: string;
   SW, JoinSW: TStopwatch;
-  TempDir, ProfilmPath: string;
+  TempDir, ProfilmPath, InvalidPvdxPath: string;
+  Enc: TUTF8Encoding;
 begin
   TempDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcGuiMainTest_' + TGUID.NewGuid.ToString);
   TDirectory.CreateDirectory(TempDir);
@@ -518,6 +519,14 @@ begin
       SubObj.RemovePair('motion').Free;
       SubObj.AddPair('motion', 'rotate');
       InvalidProj := LoadProjectFromJsonObject(JsonObj);
+
+      InvalidPvdxPath := TPath.Combine(TempDir, 'invalid_interlock.pvdx');
+      Enc := TUTF8Encoding.Create(False);
+      try
+        TFile.WriteAllText(InvalidPvdxPath, JsonObj.Format(2), Enc);
+      finally
+        Enc.Free;
+      end;
     finally
       JsonObj.Free;
     end;
@@ -526,6 +535,10 @@ begin
     JoinedErrs := string.Join(' | ', Errors);
     Assert.IsTrue(ContainsText(JoinedErrs, 'interlock') or ContainsText(JoinedErrs, 'blade'),
       'Validation error must describe blade/rotate interlock: ' + JoinedErrs);
+
+    F.OpenProjectFile(InvalidPvdxPath);
+    Assert.IsTrue(StartsText('Validation warning:', F.stsStatus.Caption),
+      'OpenProjectFile must retain Validation warning status on invalid .pvdx, got: ' + F.stsStatus.Caption);
 
     Proj := CreateDefaultAdsC310Project;
     Proj.Simulation.NumParticles := 15000;

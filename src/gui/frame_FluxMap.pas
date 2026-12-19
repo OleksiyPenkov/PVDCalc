@@ -245,12 +245,16 @@ begin
   if (Nx <= 0) or (Ny <= 0) then
     raise Exception.Create('No flux grid available to export');
 
-  ExtractActiveFieldGrid(Data, UnitStr);
+  if not ExtractActiveFieldGrid(Data, UnitStr) then
+    raise Exception.Create('Selected field has no grid data to export');
+
   InvFS := TFormatSettings.Invariant;
   SetLength(Lines, Ny);
-  RowSB := TStringBuilder.Create;
-  Enc := TUTF8Encoding.Create(False);
+  RowSB := nil;
+  Enc := nil;
   try
+    RowSB := TStringBuilder.Create;
+    Enc := TUTF8Encoding.Create(False);
     for R := 0 to Ny - 1 do
     begin
       RowSB.Clear;

@@ -1322,7 +1322,7 @@ var
   PR: TRect;
   UpX, UpV, UpTh, DnX, DnV, DnTh: TArray<Double>;
   I, Py, TickIdx: Integer;
-  XMin, XMax, VMin, VMax, ThTick: Double;
+  XMin, XMax, VMin, VMax, Span, ThTick: Double;
   GasLabel, S: string;
 begin
   Result := CreateCanvasBitmap(AWidth, AHeight);
@@ -1387,8 +1387,9 @@ begin
     else
     begin
       EnsureSpan(VMin, VMax);
-      VMin := Max(0.0, VMin - 0.08 * (VMax - VMin));
-      VMax := VMax + 0.08 * (VMax - VMin);
+      Span := VMax - VMin;
+      VMin := Max(0.0, VMin - 0.08 * Span);
+      VMax := VMax + 0.08 * Span;
     end;
     EnsureSpan(XMin, XMax);
 
@@ -1437,7 +1438,7 @@ var
   PR: TRect;
   N, I, Px, Py: Integer;
   XArr, YArr: TArray<Double>;
-  XMin, XMax, YMin, YMax: Double;
+  XMin, XMax, YMin, YMax, Span: Double;
   TitleText: string;
 begin
   Result := CreateCanvasBitmap(AWidth, AHeight);
@@ -1477,8 +1478,9 @@ begin
     end;
     EnsureSpan(XMin, XMax);
     EnsureSpan(YMin, YMax);
-    YMin := YMin - 0.1 * (YMax - YMin);
-    YMax := YMax + 0.1 * (YMax - YMin);
+    Span := YMax - YMin;
+    YMin := YMin - 0.1 * Span;
+    YMax := YMax + 0.1 * Span;
 
     DrawAxesAndGrid(Result.Canvas, PR, XMin, XMax, YMin, YMax,
       'Iteration', 'log10(Best Cost)', TitleText);
@@ -1613,5 +1615,8 @@ begin
     Png.Free;
   end;
 end;
+
+initialization
+  EnsureColorLuts;
 
 end.

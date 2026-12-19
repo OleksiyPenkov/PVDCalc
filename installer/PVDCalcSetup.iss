@@ -42,10 +42,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "pvdxassoc"; Description: "Associate .pvdx project files with PVDCalc"; GroupDescription: "File associations:"; Flags: unchecked
 
 [Registry]
-Root: HKCU; Subkey: "Software\Classes\.pvdx"; ValueType: string; ValueName: ""; ValueData: "PVDCalc.Project"; Flags: uninsdeletevalue; Tasks: pvdxassoc
-Root: HKCU; Subkey: "Software\Classes\PVDCalc.Project"; ValueType: string; ValueName: ""; ValueData: "PVDCalc Project"; Flags: uninsdeletekey; Tasks: pvdxassoc
-Root: HKCU; Subkey: "Software\Classes\PVDCalc.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\PVDCalc.exe,0"; Tasks: pvdxassoc
-Root: HKCU; Subkey: "Software\Classes\PVDCalc.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\PVDCalc.exe"" ""%1"""; Tasks: pvdxassoc
+Root: HKA; Subkey: "Software\Classes\.pvdx"; ValueType: string; ValueName: ""; ValueData: "PVDCalc.Project"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: pvdxassoc
+Root: HKA; Subkey: "Software\Classes\PVDCalc.Project"; ValueType: string; ValueName: ""; ValueData: "PVDCalc Project"; Flags: uninsdeletekey; Tasks: pvdxassoc
+Root: HKA; Subkey: "Software\Classes\PVDCalc.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\PVDCalc.exe,0"; Tasks: pvdxassoc
+Root: HKA; Subkey: "Software\Classes\PVDCalc.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\PVDCalc.exe"" ""%1"""; Tasks: pvdxassoc
 
 [Files]
 Source: "{#StageDir}\PVDCalc.exe"; DestDir: "{app}"; Flags: ignoreversion

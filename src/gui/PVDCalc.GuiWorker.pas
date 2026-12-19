@@ -120,6 +120,7 @@ type
     constructor CreateExportLammps(const AProject: TPvdProject;
       const AProjectDir, AOutDir: string; AProbeIdx, ANumImpacts: Integer;
       ASeed: UInt64; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent);
+    procedure AfterConstruction; override;
 
     procedure RequestCancel;
     function IsCancelRequested: Boolean;
@@ -532,7 +533,7 @@ constructor TPvdGuiWorkerThread.CreateForward(const AProject: TPvdProject;
   const AProjectDir: string; AForceGpu: Boolean; const AOnLog: TPvdGuiLogEvent;
   const AOnDone: TPvdGuiDoneEvent);
 begin
-  inherited Create(False);
+  inherited Create(True);
   InitBase(gwkTransportAndSheath, AProject, AOnLog, nil, AOnDone);
   FProjectDir := AProjectDir;
   UniqueString(FProjectDir);
@@ -543,7 +544,7 @@ constructor TPvdGuiWorkerThread.CreateReactiveSweep(const AProject: TPvdProject;
   AGasIsN2: Boolean; AMaxFlowSccm: Double; ASteps: Integer;
   const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent);
 begin
-  inherited Create(False);
+  inherited Create(True);
   InitBase(gwkReactiveSweep, AProject, AOnLog, nil, AOnDone);
   FGasIsN2 := AGasIsN2;
   FMaxFlowSccm := AMaxFlowSccm;
@@ -554,7 +555,7 @@ constructor TPvdGuiWorkerThread.CreateFitChamber(const AProject: TPvdProject;
   const AProjectDir: string; const AOnLog: TPvdGuiLogEvent;
   const AOnProgress: TPvdGuiProgressEvent; const AOnDone: TPvdGuiDoneEvent);
 begin
-  inherited Create(False);
+  inherited Create(True);
   InitBase(gwkFitChamber, AProject, AOnLog, AOnProgress, AOnDone);
   FProjectDir := AProjectDir;
   UniqueString(FProjectDir);
@@ -565,7 +566,7 @@ constructor TPvdGuiWorkerThread.CreateOptimizeBladeRamp(const AProject: TPvdProj
   const APrecomputedPackets: TArray<TBladePlanePacket>;
   const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent);
 begin
-  inherited Create(False);
+  inherited Create(True);
   InitBase(gwkOptimizeBladeRamp, AProject, AOnLog, nil, AOnDone);
   FBladeInput := AInput;
   FBladeInput.TargetXMm := Copy(AInput.TargetXMm);
@@ -579,7 +580,7 @@ constructor TPvdGuiWorkerThread.CreateOptimizeSetpoints(const AProject: TPvdProj
   const AOnLog: TPvdGuiLogEvent; const AOnProgress: TPvdGuiProgressEvent;
   const AOnDone: TPvdGuiDoneEvent);
 begin
-  inherited Create(False);
+  inherited Create(True);
   InitBase(gwkOptimizeSetpoints, AProject, AOnLog, AOnProgress, AOnDone);
   FControls := Copy(AControls);
   FTargets := ATargets;
@@ -589,7 +590,7 @@ constructor TPvdGuiWorkerThread.CreateExportLammps(const AProject: TPvdProject;
   const AProjectDir, AOutDir: string; AProbeIdx, ANumImpacts: Integer;
   ASeed: UInt64; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent);
 begin
-  inherited Create(False);
+  inherited Create(True);
   InitBase(gwkExportLammps, AProject, AOnLog, nil, AOnDone);
   FProjectDir := AProjectDir;
   UniqueString(FProjectDir);
@@ -598,6 +599,12 @@ begin
   FProbeIdx := AProbeIdx;
   FNumImpacts := ANumImpacts;
   FSeed := ASeed;
+end;
+
+procedure TPvdGuiWorkerThread.AfterConstruction;
+begin
+  inherited AfterConstruction;
+  Start;
 end;
 
 procedure TPvdGuiWorkerThread.RequestCancel;
