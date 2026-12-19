@@ -97,6 +97,8 @@ object frameChamber3D: TframeChamber3D
       Width = 626
       Height = 554
       Align = alClient
+      DoubleBuffered = True
+      ParentDoubleBuffered = False
       BorderOuter = fsFlatRounded
       TabOrder = 0
       Transparent = True

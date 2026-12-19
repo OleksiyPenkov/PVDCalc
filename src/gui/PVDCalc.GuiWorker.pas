@@ -67,6 +67,7 @@ type
   end;
 
   TPvdGuiLogEvent = reference to procedure(const AMessage: string);
+  TPvdGuiStatusProgressEvent = reference to procedure(APercent: Integer; const AStage: string);
   TPvdGuiProgressEvent = reference to procedure(const AInfo: TLfpsoProgressInfo);
   TPvdGuiDoneEvent = reference to procedure(const AOutcome: TPvdGuiWorkerOutcome);
 
@@ -89,19 +90,24 @@ type
     FSeed: UInt64;
     FCancelFlag: Integer;
     FOnLog: TPvdGuiLogEvent;
+    FOnStatusProgress: TPvdGuiStatusProgressEvent;
+    FLastStatusPct: Integer;
+    FLastStatusStage: string;
     FOnProgress: TPvdGuiProgressEvent;
     FOnDone: TPvdGuiDoneEvent;
     procedure InitBase(AKind: TPvdGuiWorkerKind; const AProject: TPvdProject;
       const AOnLog: TPvdGuiLogEvent; const AOnProgress: TPvdGuiProgressEvent;
       const AOnDone: TPvdGuiDoneEvent);
     procedure EmitLog(const AMessage: string);
+    procedure EmitStatusProgress(APercent: Integer; const AStage: string);
     procedure EmitProgress(const AInfo: TLfpsoProgressInfo);
     procedure EmitDone(const AOutcome: TPvdGuiWorkerOutcome);
   protected
     procedure Execute; override;
   public
     constructor CreateForward(const AProject: TPvdProject; const AProjectDir: string;
-      AForceGpu: Boolean; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent);
+      AForceGpu: Boolean; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent;
+      const AOnStatusProgress: TPvdGuiStatusProgressEvent = nil);
     constructor CreateReactiveSweep(const AProject: TPvdProject; AGasIsN2: Boolean;
       AMaxFlowSccm: Double; ASteps: Integer; const AOnLog: TPvdGuiLogEvent;
       const AOnDone: TPvdGuiDoneEvent);
@@ -119,7 +125,8 @@ type
       const AOnDone: TPvdGuiDoneEvent);
     constructor CreateExportLammps(const AProject: TPvdProject;
       const AProjectDir, AOutDir: string; AProbeIdx, ANumImpacts: Integer;
-      ASeed: UInt64; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent);
+      ASeed: UInt64; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent;
+      const AOnStatusProgress: TPvdGuiStatusProgressEvent = nil);
     procedure AfterConstruction; override;
 
     procedure RequestCancel;
@@ -129,9 +136,12 @@ type
 
 function ClonePvdProject(const ASrc: TPvdProject): TPvdProject;
 function RunGuiForwardPipeline(const AProject: TPvdProject;
-  const AProjectDir: string = ''; AForceGpu: Boolean = False): TPvdGuiPipelineResult;
+  const AProjectDir: string = ''; AForceGpu: Boolean = False;
+  const AOnProgress: TPvdGuiStatusProgressEvent = nil;
+  ACancelFlag: PInteger = nil): TPvdGuiPipelineResult;
 function RunGuiReactiveSweep(const AProject: TPvdProject; AGasIsN2: Boolean;
-  AMaxFlowSccm: Double; ASteps: Integer): TPvdGuiReactiveSweepResult;
+  AMaxFlowSccm: Double; ASteps: Integer;
+  ACancelFlag: PInteger = nil): TPvdGuiReactiveSweepResult;
 
 implementation
 
@@ -225,7 +235,9 @@ begin
 end;
 
 function RunGuiForwardPipeline(const AProject: TPvdProject;
-  const AProjectDir: string; AForceGpu: Boolean): TPvdGuiPipelineResult;
+  const AProjectDir: string; AForceGpu: Boolean;
+  const AOnProgress: TPvdGuiStatusProgressEvent;
+  ACancelFlag: PInteger): TPvdGuiPipelineResult;
 var
   Stopwatch: TStopwatch;
   Proj: TPvdProject;
@@ -268,6 +280,9 @@ begin
   finally
     MatLib.Free;
   end;
+
+  if Assigned(AOnProgress) then
+    AOnProgress(2, 'Solving Berg reactive target');
 
   SetLength(BergStates, NumSources);
   if Proj.Reactive.Enabled then
@@ -362,12 +377,25 @@ begin
   TransportCfg.MdProbes := Proj.MdProbes;
   TransportCfg.Seed := Proj.Simulation.Seed;
   TransportCfg.NumThreads := Proj.Simulation.NumThreads;
+  TransportCfg.CancelFlag := ACancelFlag;
+  if Assigned(AOnProgress) then
+    TransportCfg.OnProgress :=
+      procedure(APercent: Integer; const AStage: string)
+      begin
+        AOnProgress(5 + Round(0.80 * EnsureRange(APercent, 0, 100)), 'Transport: ' + AStage);
+      end;
 
   Result.Project := Proj;
   Result.Materials := Mats;
   Result.BergStates := BergStates;
   UseGpu := Proj.Simulation.UseGPU or AForceGpu;
   Result.Transport := RunTransportAuto(TransportCfg, UseGpu, Result.DeviceUsed, Result.GpuError);
+  if (ACancelFlag <> nil) and (TInterlocked.CompareExchange(ACancelFlag^, 0, 0) <> 0) then
+  begin
+    Stopwatch.Stop;
+    Result.ElapsedMs := Stopwatch.Elapsed.TotalMilliseconds;
+    Exit;
+  end;
   if StartsText('GPU:', Result.DeviceUsed) then
     Result.GpuShaderMode := TGpuTransportEvaluator.ShaderMode
   else
@@ -383,14 +411,20 @@ begin
   end;
 
   if Proj.Substrate.IncludeIonBiasResputtering and (NumSources > 0) then
+  begin
+    if Assigned(AOnProgress) then
+      AOnProgress(87, 'Applying ion-bias resputtering');
     ApplySheathIonResputteringToMap(Proj, Mats[0], TotalPowerW,
       PressureArPa, PressureO2Pa, PressureN2Pa, Result.Transport);
+  end;
 
   if Proj.Simulation.RecordBladePackets and
      (Length(Proj.BladeTrajectory.TimesSec) >= 2) and
      (Length(Proj.BladeTrajectory.BladePosXMm) >= 2) and
      (Length(Result.Transport.BladePackets) > 0) then
   begin
+    if Assigned(AOnProgress) then
+      AOnProgress(89, 'Evaluating blade trajectory');
     Result.BladeRampThicknessAngstrom := EvaluateBladeTrajectoryFast(
       Result.Transport.BladePackets,
       Proj.BladeTrajectory,
@@ -429,16 +463,23 @@ begin
 
   MeanMetalFlux := ComputeMeanSubstrateMetalFlux(Result.Transport);
   NumProbes := Length(Result.Transport.Probe3DEad);
+  if Assigned(AOnProgress) then
+    AOnProgress(90, 'Solving bipolar sheath');
   if NumProbes > 0 then
   begin
     SetLength(Result.SheathResults, NumProbes);
     for P := 0 to NumProbes - 1 do
     begin
+      if (ACancelFlag <> nil) and (TInterlocked.CompareExchange(ACancelFlag^, 0, 0) <> 0) then
+        Break;
+      if Assigned(AOnProgress) then
+        AOnProgress(90 + Round(9.0 * (P + 1) / NumProbes),
+          Format('Solving bipolar sheath (probe %d/%d)', [P + 1, NumProbes]));
       SheathIn.RadialOffsetMm := Hypot(
         Result.Transport.Probe3DEad[P].XMm - Proj.Sources[0].Pose.CenterXMm,
         Result.Transport.Probe3DEad[P].YMm - Proj.Sources[0].Pose.CenterYMm);
       ProbeMetalFlux := ComputeProbeMetalFlux(Result.Transport.Probe3DEad[P], MeanMetalFlux);
-      SheathSeed := TransportCfg.Seed xor (UInt64(P + 1) * UInt64($9E3779B97F4A7C15));
+      SheathSeed := DeriveStreamSeed(TransportCfg.Seed, UInt64(P + 1));
       Result.SheathResults[P] := SolveBipolarSheath(SheathIn, ProbeMetalFlux, SheathSeed);
       ApplySheathToProbeEad(Result.SheathResults[P], Result.Transport.Probe3DEad[P]);
     end;
@@ -446,6 +487,8 @@ begin
   end
   else
   begin
+    if (ACancelFlag <> nil) and (TInterlocked.CompareExchange(ACancelFlag^, 0, 0) <> 0) then
+      Exit;
     SheathIn.RadialOffsetMm := 0.0;
     Result.PrimarySheath := SolveBipolarSheath(SheathIn, MeanMetalFlux, TransportCfg.Seed);
   end;
@@ -474,12 +517,17 @@ begin
       Result.NonUniformityPct := 0.0;
   end;
 
+  if Assigned(AOnProgress) and
+     ((ACancelFlag = nil) or (TInterlocked.CompareExchange(ACancelFlag^, 0, 0) = 0)) then
+    AOnProgress(100, 'Finalizing results');
+
   Stopwatch.Stop;
   Result.ElapsedMs := Stopwatch.Elapsed.TotalMilliseconds;
 end;
 
 function RunGuiReactiveSweep(const AProject: TPvdProject; AGasIsN2: Boolean;
-  AMaxFlowSccm: Double; ASteps: Integer): TPvdGuiReactiveSweepResult;
+  AMaxFlowSccm: Double; ASteps: Integer;
+  ACancelFlag: PInteger): TPvdGuiReactiveSweepResult;
 var
   Stopwatch: TStopwatch;
   MatLib: TMaterialLibrary;
@@ -504,10 +552,10 @@ begin
   end;
 
   SafeMaxFlow := Max(0.0, AMaxFlowSccm);
-  SafeSteps := Max(1, ASteps);
+  SafeSteps := EnsureRange(ASteps, 2, 2000);
   BergIn := MakeBergInputForSource(AProject, AProject.Sources[0], MatEntry);
   RunBergHysteresisSweep(BergIn, AGasIsN2, SafeMaxFlow, SafeSteps,
-    Result.UpSweep, Result.DownSweep);
+    Result.UpSweep, Result.DownSweep, ACancelFlag);
 
   Result.GasIsN2 := AGasIsN2;
   Result.MaxFlowSccm := SafeMaxFlow;
@@ -525,19 +573,23 @@ begin
   FProject := ClonePvdProject(AProject);
   FCancelFlag := 0;
   FOnLog := AOnLog;
+  FOnStatusProgress := nil;
+  FLastStatusPct := -1;
+  FLastStatusStage := '';
   FOnProgress := AOnProgress;
   FOnDone := AOnDone;
 end;
 
 constructor TPvdGuiWorkerThread.CreateForward(const AProject: TPvdProject;
   const AProjectDir: string; AForceGpu: Boolean; const AOnLog: TPvdGuiLogEvent;
-  const AOnDone: TPvdGuiDoneEvent);
+  const AOnDone: TPvdGuiDoneEvent; const AOnStatusProgress: TPvdGuiStatusProgressEvent);
 begin
   inherited Create(True);
   InitBase(gwkTransportAndSheath, AProject, AOnLog, nil, AOnDone);
   FProjectDir := AProjectDir;
   UniqueString(FProjectDir);
   FForceGpu := AForceGpu;
+  FOnStatusProgress := AOnStatusProgress;
 end;
 
 constructor TPvdGuiWorkerThread.CreateReactiveSweep(const AProject: TPvdProject;
@@ -588,7 +640,8 @@ end;
 
 constructor TPvdGuiWorkerThread.CreateExportLammps(const AProject: TPvdProject;
   const AProjectDir, AOutDir: string; AProbeIdx, ANumImpacts: Integer;
-  ASeed: UInt64; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent);
+  ASeed: UInt64; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent;
+  const AOnStatusProgress: TPvdGuiStatusProgressEvent);
 begin
   inherited Create(True);
   InitBase(gwkExportLammps, AProject, AOnLog, nil, AOnDone);
@@ -599,6 +652,7 @@ begin
   FProbeIdx := AProbeIdx;
   FNumImpacts := ANumImpacts;
   FSeed := ASeed;
+  FOnStatusProgress := AOnStatusProgress;
 end;
 
 procedure TPvdGuiWorkerThread.AfterConstruction;
@@ -632,6 +686,29 @@ begin
     procedure
     begin
       LogCb(MsgCopy);
+    end);
+end;
+
+procedure TPvdGuiWorkerThread.EmitStatusProgress(APercent: Integer; const AStage: string);
+var
+  ProgCb: TPvdGuiStatusProgressEvent;
+  PctCopy: Integer;
+  StageCopy: string;
+begin
+  ProgCb := FOnStatusProgress;
+  if (not Assigned(ProgCb)) or IsCancelRequested then
+    Exit;
+  PctCopy := EnsureRange(APercent, 0, 100);
+  if (PctCopy = FLastStatusPct) and (AStage = FLastStatusStage) then
+    Exit;
+  FLastStatusPct := PctCopy;
+  FLastStatusStage := AStage;
+  StageCopy := AStage;
+  UniqueString(StageCopy);
+  TThread.Queue(Self,
+    procedure
+    begin
+      ProgCb(PctCopy, StageCopy);
     end);
 end;
 
@@ -673,6 +750,9 @@ var
   Outcome: TPvdGuiWorkerOutcome;
   ProgressBridge: TLfpsoProgressProc;
   SheathForProbe: TSheathResult;
+  LayerSummary: string;
+  L, C: Integer;
+  LSum: Double;
 begin
   Outcome := Default(TPvdGuiWorkerOutcome);
   Outcome.Kind := FKind;
@@ -690,20 +770,48 @@ begin
         gwkTransportAndSheath:
           begin
             EmitLog('Starting forward transport and bipolar sheath simulation...');
-            Outcome.Pipeline := RunGuiForwardPipeline(FProject, FProjectDir, FForceGpu);
-            EmitLog(Format('Forward simulation finished on %s in %.1f ms (mean %.2f A).',
-              [Outcome.Pipeline.DeviceUsed, Outcome.Pipeline.ElapsedMs,
-               Outcome.Pipeline.MeanThicknessA], TFormatSettings.Invariant));
+            Outcome.Pipeline := RunGuiForwardPipeline(FProject, FProjectDir, FForceGpu,
+              EmitStatusProgress, @FCancelFlag);
+            if not IsCancelRequested then
+            begin
+              EmitLog(Format('Forward simulation finished on %s in %.1f ms (mean %.2f A).',
+                [Outcome.Pipeline.DeviceUsed, Outcome.Pipeline.ElapsedMs,
+                 Outcome.Pipeline.MeanThicknessA], TFormatSettings.Invariant));
+              if Length(Outcome.Pipeline.Transport.SourceThicknessAngstrom) > 1 then
+              begin
+                LayerSummary := '';
+                for L := 0 to High(Outcome.Pipeline.Transport.SourceThicknessAngstrom) do
+                begin
+                  LSum := 0.0;
+                  for C := 0 to High(Outcome.Pipeline.Transport.SourceThicknessAngstrom[L]) do
+                    LSum := LSum + Outcome.Pipeline.Transport.SourceThicknessAngstrom[L][C];
+                  if LayerSummary <> '' then
+                    LayerSummary := LayerSummary + ', ';
+                  if Length(Outcome.Pipeline.Transport.SourceThicknessAngstrom[L]) > 0 then
+                    LSum := LSum / Length(Outcome.Pipeline.Transport.SourceThicknessAngstrom[L]);
+                  if L <= High(Outcome.Pipeline.Project.Sources) then
+                    LayerSummary := LayerSummary + Format('%s (%s): %.2f A',
+                      [Outcome.Pipeline.Project.Sources[L].Name,
+                       Outcome.Pipeline.Project.Sources[L].MaterialSymbol, LSum],
+                      TFormatSettings.Invariant)
+                  else
+                    LayerSummary := LayerSummary + Format('Layer %d: %.2f A',
+                      [L, LSum], TFormatSettings.Invariant);
+                end;
+                EmitLog('Per-layer mean thickness: ' + LayerSummary);
+              end;
+            end;
           end;
 
         gwkReactiveSweep:
           begin
             EmitLog('Starting reactive Berg hysteresis sweep...');
-            Outcome.ReactiveSweep := RunGuiReactiveSweep(FProject, FGasIsN2, FMaxFlowSccm, FSteps);
-            EmitLog(Format('Reactive sweep finished in %.1f ms (%d up / %d down points).',
-              [Outcome.ReactiveSweep.ElapsedMs,
-               Length(Outcome.ReactiveSweep.UpSweep),
-               Length(Outcome.ReactiveSweep.DownSweep)], TFormatSettings.Invariant));
+            Outcome.ReactiveSweep := RunGuiReactiveSweep(FProject, FGasIsN2, FMaxFlowSccm, FSteps, @FCancelFlag);
+            if not IsCancelRequested then
+              EmitLog(Format('Reactive sweep finished in %.1f ms (%d up / %d down points).',
+                [Outcome.ReactiveSweep.ElapsedMs,
+                 Length(Outcome.ReactiveSweep.UpSweep),
+                 Length(Outcome.ReactiveSweep.DownSweep)], TFormatSettings.Invariant));
           end;
 
         gwkFitChamber:
@@ -721,10 +829,11 @@ begin
           begin
             EmitLog('Starting NNLS blade ramp optimization...');
             Outcome.BladeOptResult := OptimizeBladeRampNNLS(FProject, FBladeInput,
-              FPrecomputedPackets);
-            EmitLog(Format('Blade ramp optimization finished in %.1f ms (RMSE = %.2f A).',
-              [Outcome.BladeOptResult.ElapsedMs, Outcome.BladeOptResult.RmseAngstrom],
-              TFormatSettings.Invariant));
+              FPrecomputedPackets, '', @FCancelFlag);
+            if not IsCancelRequested then
+              EmitLog(Format('Blade ramp optimization finished in %.1f ms (RMSE = %.2f A).',
+                [Outcome.BladeOptResult.ElapsedMs, Outcome.BladeOptResult.RmseAngstrom],
+                TFormatSettings.Invariant));
           end;
 
         gwkOptimizeSetpoints:
@@ -741,7 +850,8 @@ begin
         gwkExportLammps:
           begin
             EmitLog('Running forward transport and exporting LAMMPS bundle...');
-            Outcome.Pipeline := RunGuiForwardPipeline(FProject, FProjectDir, False);
+            Outcome.Pipeline := RunGuiForwardPipeline(FProject, FProjectDir, False,
+              EmitStatusProgress, @FCancelFlag);
             if not IsCancelRequested then
             begin
               if (FProbeIdx < 0) or (FProbeIdx >= Length(Outcome.Pipeline.Transport.Probe3DEad)) then
@@ -764,10 +874,7 @@ begin
     on E: Exception do
     begin
       if not IsCancelRequested then
-      begin
         Outcome.ErrorMessage := E.Message;
-        EmitLog('Error: ' + E.Message);
-      end;
     end;
   end;
 

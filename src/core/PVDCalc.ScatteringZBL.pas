@@ -196,15 +196,23 @@ begin
     RLo := Min(1.0 / AParams.InvScreenLengthA, 0.1 * AParams.CoulombFactorEvA * InvE);
     if RLo <= 0.0 then
       RLo := 1.0e-6;
-    while (1.0 - EvalPotentialEv(AParams, RLo) * InvE) >= 0.0 do
+    Iter := 0;
+    while (Iter < 200) and (RLo > 1.0e-300) and ((1.0 - EvalPotentialEv(AParams, RLo) * InvE) >= 0.0) do
+    begin
       RLo := RLo * 0.5;
+      Inc(Iter);
+    end;
   end;
 
   RHi := Max(ABAngstrom * 1.05, RLo * 2.0);
   if RHi < 1.0e-6 then
     RHi := 1.0e-6;
-  while (1.0 - EvalPotentialEv(AParams, RHi) * InvE - B2 / (RHi * RHi)) <= 0.0 do
+  Iter := 0;
+  while (Iter < 200) and (RHi < 1.0e300) and ((1.0 - EvalPotentialEv(AParams, RHi) * InvE - B2 / (RHi * RHi)) <= 0.0) do
+  begin
     RHi := RHi * 2.0;
+    Inc(Iter);
+  end;
 
   R := 0.5 * (RLo + RHi);
   for Iter := 1 to 80 do
@@ -306,11 +314,11 @@ begin
   if Length(BMaxAngstrom) = 0 then
     Exit(0.0);
 
-  if AEcmEv <= 0.0 then
+  if (AEcmEv <= 0.0) or IsNan(AEcmEv) or IsInfinite(AEcmEv) then
     Exit(BMaxAngstrom[0]);
 
   FE := ((Ln(AEcmEv) - LogEcmMin) / (LogEcmMax - LogEcmMin)) * (ZBL_LUT_ENERGY_BINS - 1);
-  if FE <= 0.0 then
+  if (not (FE > 0.0)) then
     Exit(BMaxAngstrom[0]);
   if FE >= ZBL_LUT_ENERGY_BINS - 1 then
     Exit(BMaxAngstrom[ZBL_LUT_ENERGY_BINS - 1]);
@@ -338,12 +346,12 @@ begin
   if Length(GridChi) = 0 then
     Exit(0.0);
 
-  if AEcmEv <= 0.0 then
+  if (AEcmEv <= 0.0) or IsNan(AEcmEv) or IsInfinite(AEcmEv) then
     FE := 0.0
   else
   begin
     FE := ((Ln(AEcmEv) - LogEcmMin) / (LogEcmMax - LogEcmMin)) * (ZBL_LUT_ENERGY_BINS - 1);
-    if FE < 0.0 then
+    if (not (FE >= 0.0)) then
       FE := 0.0
     else if FE > ZBL_LUT_ENERGY_BINS - 1 then
       FE := ZBL_LUT_ENERGY_BINS - 1;
@@ -362,7 +370,10 @@ begin
     TE := FE - IE0;
   end;
 
-  BNorm := EnsureRange(ABNorm, 0.0, 1.0);
+  if IsNan(ABNorm) or IsInfinite(ABNorm) then
+    BNorm := 0.0
+  else
+    BNorm := EnsureRange(ABNorm, 0.0, 1.0);
   FB := (BNorm * BNorm) * (ZBL_LUT_B_BINS - 1);
   IB0 := Trunc(FB);
   if IB0 >= ZBL_LUT_B_BINS - 1 then

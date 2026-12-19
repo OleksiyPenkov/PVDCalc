@@ -149,7 +149,7 @@ begin
   Assert.AreEqual<Integer>(0, Length(Errors));
 
   TempPath := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_lfpso_schema_%d.pvdx', [Random(1000000)]));
+    'pvdcalc_lfpso_schema_' + TGUID.NewGuid.ToString + '.pvdx');
   try
     SaveProjectToFile(Proj, TempPath);
     Reloaded := LoadProjectFromFile(TempPath);
@@ -295,7 +295,7 @@ begin
   Assert.IsTrue(ValidateProject(Proj, Errors), 'Negative BiasVOverride with HasBiasVOverride=True must pass ValidateProject');
 
   TempPath := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_neg_bias_%d.pvdx', [Random(1000000)]));
+    'pvdcalc_neg_bias_' + TGUID.NewGuid.ToString + '.pvdx');
   try
     SaveProjectToFile(Proj, TempPath);
     Reloaded := LoadProjectFromFile(TempPath);

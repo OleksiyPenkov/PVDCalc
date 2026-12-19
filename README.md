@@ -56,6 +56,7 @@ pwsh -NoProfile -File smoke\session.ps1
 - **Bipolar Sheath & Reactive (`Sheath, EAD & Reactive`):** Bipolar **substrate** sheath IED/EAD plots, stress proxies ($E_{\text{dep}}$, $P^*$), and Berg `O2`/`N2` hysteresis curves.
 - **LFPSO Fit & Optimization (`Fit & Optimize`):** Inverse chamber calibration (`fit`), linear-blade trajectory and process setpoint optimization (`optimize`), and **LAMMPS**/`LEdit` arrival package export.
 - **Offline HTML Manual (`F1`):** Opens `Help\index.html` in the default browser (covering getting started, reactive target physics, 3D transport and moving blades, bipolar sheaths, calibration/**LAMMPS** export, and verification references).
+- **Curated Demo Projects (`File > Demo Projects`):** Ships 5 validated `.pvdx` demos in `data\demos\` (`SiO2` LVF moving blade, `TiN` reactive pulsed-DC bias, `W/B4C` sequential planar DC X-ray mirror on floating glass, `Cu` RF-biased glass **substrate**, and `TiAlN` dual-source confocal reactive co-sputter). On install and first GUI launch they are copied to the visible `Documents\PVDCalc\Demos` folder without overwriting user edits, and `File > Open Demo Projects Folder...` opens that directory in Explorer.
 
 ## CLI Usage
 

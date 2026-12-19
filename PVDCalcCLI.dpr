@@ -3,6 +3,7 @@ program PVDCalcCLI;
 {$APPTYPE CONSOLE}
 
 uses
+  Winapi.Windows,
   System.SysUtils,
   System.Classes,
   PVDCalc.Types in 'src\core\PVDCalc.Types.pas',
@@ -20,16 +21,33 @@ uses
   PVDCalc.LammpsExport in 'src\core\PVDCalc.LammpsExport.pas',
   PVDCalc.CliRunner in 'src\cli\PVDCalc.CliRunner.pas';
 
-procedure FlushStreamToText(AMem: TMemoryStream; var ADest: TextFile);
+{$R *.res}
+
+procedure FlushStreamToHandle(AMem: TMemoryStream; AStdHandleId: DWORD);
 var
-  Bytes: TBytes;
+  H: THandle;
+  Ptr: PByte;
+  Remaining, Written: DWORD;
 begin
   if AMem.Size <= 0 then
     Exit;
-  SetLength(Bytes, AMem.Size);
-  AMem.Position := 0;
-  AMem.ReadBuffer(Bytes[0], AMem.Size);
-  Write(ADest, TEncoding.UTF8.GetString(Bytes));
+  H := GetStdHandle(AStdHandleId);
+  if (H = 0) or (H = INVALID_HANDLE_VALUE) then
+    Exit;
+  try
+    Ptr := AMem.Memory;
+    Remaining := DWORD(AMem.Size);
+    while Remaining > 0 do
+    begin
+      Written := 0;
+      if (not WriteFile(H, Ptr^, Remaining, Written, nil)) or (Written = 0) then
+        Break;
+      Inc(Ptr, Written);
+      Dec(Remaining, Written);
+    end;
+  except
+    on Exception do ;
+  end;
 end;
 
 var
@@ -48,8 +66,8 @@ begin
   ErrMem := TMemoryStream.Create;
   try
     ExitCode := RunCli(Args, OutMem, ErrMem);
-    FlushStreamToText(OutMem, Output);
-    FlushStreamToText(ErrMem, ErrOutput);
+    FlushStreamToHandle(OutMem, STD_OUTPUT_HANDLE);
+    FlushStreamToHandle(ErrMem, STD_ERROR_HANDLE);
   finally
     ErrMem.Free;
     OutMem.Free;

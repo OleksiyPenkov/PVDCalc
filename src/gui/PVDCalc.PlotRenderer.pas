@@ -3,7 +3,7 @@ unit PVDCalc.PlotRenderer;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Math, System.Types,
+  Winapi.Windows, System.SysUtils, System.Classes, System.Math, System.Types,
   Vcl.Graphics,
   PVDCalc.Types,
   PVDCalc.Geometry,
@@ -32,11 +32,13 @@ function RenderChamber3DBitmap(const AProject: TPvdProject;
 
 function RenderFluxMapBitmap(const APipe: TPvdGuiPipelineResult;
   AField: TFluxMapField; ASpeciesIdx: Integer = 0;
-  AWidth: Integer = 860; AHeight: Integer = 600): TBitmap;
+  AWidth: Integer = 860; AHeight: Integer = 600;
+  ALayerIdx: Integer = 0): TBitmap;
 
 function RenderLinecutBitmap(const APipe: TPvdGuiPipelineResult;
   AField: TFluxMapField; ASpeciesIdx: Integer = 0;
-  AWidth: Integer = 860; AHeight: Integer = 340): TBitmap;
+  AWidth: Integer = 860; AHeight: Integer = 340;
+  ALayerIdx: Integer = 0): TBitmap;
 
 function RenderSheathIedBitmap(const ASheath: TSheathResult;
   AWidth: Integer = 820; AHeight: Integer = 420): TBitmap;
@@ -122,11 +124,25 @@ begin
 end;
 
 procedure EnsureSpan(var AMin, AMax: Double); inline;
+var
+  Pad: Double;
 begin
   AMin := SafeFinite(AMin);
   AMax := SafeFinite(AMax);
   if AMax <= AMin then
-    AMax := AMin + 1.0;
+  begin
+    Pad := Max(1.0, Abs(AMin) * 1.0e-3);
+    AMax := AMin + Pad;
+  end;
+end;
+
+function CeilDouble(AVal: Double): Double; inline;
+begin
+  if IsNan(AVal) or IsInfinite(AVal) then
+    Exit(0.0);
+  Result := Int(AVal);
+  if (AVal > 0.0) and (Frac(AVal) > 0.0) then
+    Result := Result + 1.0;
 end;
 
 procedure EnsureColorLuts;
@@ -271,7 +287,7 @@ begin
   ACanvas.Font.Size := 8;
   ACanvas.Brush.Style := bsClear;
 
-  StartV := Ceil(XMin / StepX - 1e-9) * StepX;
+  StartV := CeilDouble(XMin / StepX - 1e-9) * StepX;
   V := StartV;
   TickCount := 0;
   while (V <= XMax + 1e-9 * StepX) and (TickCount < 40) do
@@ -292,7 +308,7 @@ begin
     Inc(TickCount);
   end;
 
-  StartV := Ceil(YMin / StepY - 1e-9) * StepY;
+  StartV := CeilDouble(YMin / StepY - 1e-9) * StepY;
   V := StartV;
   TickCount := 0;
   while (V <= YMax + 1e-9 * StepY) and (TickCount < 40) do
@@ -337,7 +353,7 @@ begin
   end;
 
   if AYTitle <> '' then
-    ACanvas.TextOut(8, Max(2, PR.Top - 16), AYTitle);
+    ACanvas.TextOut(Max(8, PR.Left - 54), Max(2, PR.Top - 16), AYTitle);
 end;
 
 procedure DrawPolylineInRect(ACanvas: TCanvas; const PR: TRect;
@@ -471,11 +487,11 @@ begin
 end;
 
 function ExtractFluxFieldData(const APipe: TPvdGuiPipelineResult;
-  AField: TFluxMapField; ASpeciesIdx: Integer;
+  AField: TFluxMapField; ASpeciesIdx, ALayerIdx: Integer;
   out AData: TArray<Double>; out ATitle, AUnit: string): Boolean;
 var
-  I, N, Expected: Integer;
-  SpecName: string;
+  I, N, Expected, SrcIdx: Integer;
+  SpecName, SrcName, MatSym: string;
 begin
   AData := nil;
   Expected := APipe.Transport.GridNx * APipe.Transport.GridNy;
@@ -483,8 +499,29 @@ begin
   case AField of
     fmfThicknessA:
       begin
-        AData := APipe.Transport.ThicknessAngstrom;
-        ATitle := 'Film Thickness Map';
+        if (ALayerIdx > 0) and ((ALayerIdx - 1) <= High(APipe.Transport.SourceThicknessAngstrom)) then
+        begin
+          SrcIdx := ALayerIdx - 1;
+          AData := APipe.Transport.SourceThicknessAngstrom[SrcIdx];
+          if SrcIdx <= High(APipe.Project.Sources) then
+          begin
+            SrcName := APipe.Project.Sources[SrcIdx].Name;
+            MatSym := APipe.Project.Sources[SrcIdx].MaterialSymbol;
+            ATitle := Format('Layer %d Thickness: %s (%s)', [SrcIdx, SrcName, MatSym]);
+          end
+          else if SrcIdx <= High(APipe.Transport.SourceNames) then
+            ATitle := Format('Layer %d Thickness (%s)', [SrcIdx, APipe.Transport.SourceNames[SrcIdx]])
+          else
+            ATitle := Format('Layer %d Thickness', [SrcIdx]);
+        end
+        else
+        begin
+          AData := APipe.Transport.ThicknessAngstrom;
+          if Length(APipe.Transport.SourceThicknessAngstrom) > 1 then
+            ATitle := 'Total Thickness Map (All Layers)'
+          else
+            ATitle := 'Film Thickness Map';
+        end;
         AUnit := 'A';
       end;
     fmfBladeRampA:
@@ -597,14 +634,16 @@ var
 
   function Proj3DSafe(const V: TVec3): TPoint;
   var
-    Xr, Yr, Zr, Zc: Double;
+    Xr, Yr, Zr, Zc, PxF, PyF: Double;
   begin
-    Zc := V.Z - HalfZ;
-    Xr := V.X * CosAz - V.Y * SinAz;
-    Yr := V.X * SinAz + V.Y * CosAz;
+    Zc := SafeFinite(V.Z) - HalfZ;
+    Xr := SafeFinite(V.X) * CosAz - SafeFinite(V.Y) * SinAz;
+    Yr := SafeFinite(V.X) * SinAz + SafeFinite(V.Y) * CosAz;
     Zr := Zc * CosEl + Yr * SinEl;
-    Result.X := Round(CenterPx + Xr * Scale);
-    Result.Y := Round(CenterPy - Zr * Scale);
+    PxF := SafeFinite(CenterPx + Xr * Scale);
+    PyF := SafeFinite(CenterPy - Zr * Scale);
+    Result.X := Round(EnsureRange(PxF, -16384.0, 16384.0));
+    Result.Y := Round(EnsureRange(PyF, -16384.0, 16384.0));
   end;
 
 begin
@@ -924,23 +963,23 @@ end;
 
 function RenderFluxMapBitmap(const APipe: TPvdGuiPipelineResult;
   AField: TFluxMapField; ASpeciesIdx: Integer;
-  AWidth, AHeight: Integer): TBitmap;
+  AWidth, AHeight: Integer; ALayerIdx: Integer): TBitmap;
 var
-  PR, CB: TRect;
+  AvailPR, PR, CB: TRect;
   Data: TArray<Double>;
   Title, UnitStr: string;
   HasData: Boolean;
   Nx, Ny, I, Px, Py, LutIdx, ProbePx, ProbePy, ProbeRx, ProbeRy: Integer;
-  Wx, Wy, VMin, VMax, V, T, Fx, Fy: Double;
+  PlotW, PlotH, PlotLeft, PlotTop: Integer;
+  Wx, Wy, Scale, VMin, VMax, Span, V, T, Fx, Fy: Double;
+  SavedDc: Integer;
   RowPtr: PByteArray;
   C: TRgbTriple;
 begin
   EnsureColorLuts;
   Result := CreateCanvasBitmap(AWidth, AHeight);
   try
-    PR := SafePlotRect(66, 44, Result.Width - 104, Result.Height - 48, Result.Width, Result.Height);
-    CB := Rect(Min(Result.Width - 36, PR.Right + 14), PR.Top,
-               Min(Result.Width - 20, PR.Right + 30), PR.Bottom);
+    AvailPR := SafePlotRect(66, 44, Result.Width - 104, Result.Height - 48, Result.Width, Result.Height);
 
     Wx := SafeFinite(APipe.Project.Substrate.WidthXMm);
     if Wx <= 0.0 then
@@ -953,11 +992,20 @@ begin
     if Wy <= 0.0 then
       Wy := 36.0;
 
-    HasData := ExtractFluxFieldData(APipe, AField, ASpeciesIdx, Data, Title, UnitStr);
+    Scale := Min(AvailPR.Width / Max(1.0e-6, Wx), AvailPR.Height / Max(1.0e-6, Wy));
+    PlotW := Max(24, Round(Wx * Scale));
+    PlotH := Max(24, Round(Wy * Scale));
+    PlotLeft := AvailPR.Left + (AvailPR.Width - PlotW) div 2;
+    PlotTop := AvailPR.Top + (AvailPR.Height - PlotH) div 2;
+    PR := Rect(PlotLeft, PlotTop, PlotLeft + PlotW, PlotTop + PlotH);
+    CB := Rect(Min(Result.Width - 78, PR.Right + 14), PR.Top,
+               Min(Result.Width - 62, PR.Right + 30), PR.Bottom);
+
+    HasData := ExtractFluxFieldData(APipe, AField, ASpeciesIdx, ALayerIdx, Data, Title, UnitStr);
     if not HasData then
     begin
       DrawAxesAndGrid(Result.Canvas, PR, -0.5 * Wx, 0.5 * Wx, -0.5 * Wy, 0.5 * Wy,
-        'X (mm)', 'Y (mm)', Title + ' (no data)');
+        'X (mm)', 'Y (mm)', Format('%s (%.4g x %.4g mm, no data)', [Title, Wx, Wy], TFormatSettings.Invariant));
       Exit;
     end;
 
@@ -974,8 +1022,11 @@ begin
     EnsureSpan(VMin, VMax);
 
     DrawAxesAndGrid(Result.Canvas, PR, -0.5 * Wx, 0.5 * Wx, -0.5 * Wy, 0.5 * Wy,
-      'X (mm)', 'Y (mm)', Format('%s (%s)', [Title, UnitStr]));
+      'X (mm)', 'Y (mm)', Format('%s (%s, %.4g x %.4g mm)', [Title, UnitStr, Wx, Wy], TFormatSettings.Invariant));
 
+    Span := VMax - VMin;
+    if (not (Span > 0.0)) or IsNan(Span) or IsInfinite(Span) then
+      Span := 1.0;
     for Py := Max(1, PR.Top + 1) to Min(Result.Height - 2, PR.Bottom - 1) do
     begin
       if PR.Height > 0 then
@@ -990,7 +1041,7 @@ begin
         else
           Fx := 0.0;
         V := SampleRegularGridBilinear(Data, Nx, Ny, Fx, Fy);
-        T := EnsureRange((V - VMin) / (VMax - VMin), 0.0, 1.0);
+        T := EnsureRange((SafeFinite(V) - VMin) / Span, 0.0, 1.0);
         LutIdx := EnsureRange(Round(T * 255.0), 0, 255);
         C := ViridisLUT[LutIdx];
         RowPtr[3 * Px] := C.B;
@@ -999,22 +1050,31 @@ begin
       end;
     end;
 
-    for I := 0 to High(APipe.Project.MdProbes) do
+    if Length(APipe.Project.MdProbes) > 0 then
     begin
-      ProbePx := MapX(APipe.Project.MdProbes[I].XMm, -0.5 * Wx, 0.5 * Wx, PR);
-      ProbePy := MapY(APipe.Project.MdProbes[I].YMm, -0.5 * Wy, 0.5 * Wy, PR);
-      ProbeRx := Max(3, Round((APipe.Project.MdProbes[I].RadiusMm / Wx) * PR.Width));
-      ProbeRy := Max(3, Round((APipe.Project.MdProbes[I].RadiusMm / Wy) * PR.Height));
-      Result.Canvas.Brush.Style := bsClear;
-      Result.Canvas.Pen.Color := clBlack;
-      Result.Canvas.Pen.Style := psSolid;
-      Result.Canvas.Pen.Width := 3;
-      Result.Canvas.Ellipse(ProbePx - ProbeRx, ProbePy - ProbeRy,
-                            ProbePx + ProbeRx, ProbePy + ProbeRy);
-      Result.Canvas.Pen.Color := clWhite;
-      Result.Canvas.Pen.Width := 1;
-      Result.Canvas.Ellipse(ProbePx - ProbeRx, ProbePy - ProbeRy,
-                            ProbePx + ProbeRx, ProbePy + ProbeRy);
+      SavedDc := SaveDC(Result.Canvas.Handle);
+      try
+        IntersectClipRect(Result.Canvas.Handle, PR.Left, PR.Top, PR.Right + 1, PR.Bottom + 1);
+        for I := 0 to High(APipe.Project.MdProbes) do
+        begin
+          ProbePx := MapX(APipe.Project.MdProbes[I].XMm, -0.5 * Wx, 0.5 * Wx, PR);
+          ProbePy := MapY(APipe.Project.MdProbes[I].YMm, -0.5 * Wy, 0.5 * Wy, PR);
+          ProbeRx := Round(EnsureRange(SafeFinite((APipe.Project.MdProbes[I].RadiusMm / Wx) * PR.Width), 2.0, 4096.0));
+          ProbeRy := Round(EnsureRange(SafeFinite((APipe.Project.MdProbes[I].RadiusMm / Wy) * PR.Height), 2.0, 4096.0));
+          Result.Canvas.Brush.Style := bsClear;
+          Result.Canvas.Pen.Color := clBlack;
+          Result.Canvas.Pen.Style := psSolid;
+          Result.Canvas.Pen.Width := 3;
+          Result.Canvas.Ellipse(ProbePx - ProbeRx, ProbePy - ProbeRy,
+                                ProbePx + ProbeRx, ProbePy + ProbeRy);
+          Result.Canvas.Pen.Color := clWhite;
+          Result.Canvas.Pen.Width := 1;
+          Result.Canvas.Ellipse(ProbePx - ProbeRx, ProbePy - ProbeRy,
+                                ProbePx + ProbeRx, ProbePy + ProbeRy);
+        end;
+      finally
+        RestoreDC(Result.Canvas.Handle, SavedDc);
+      end;
     end;
 
     Result.Canvas.Pen.Color := ColAxis;
@@ -1032,7 +1092,7 @@ end;
 
 function RenderLinecutBitmap(const APipe: TPvdGuiPipelineResult;
   AField: TFluxMapField; ASpeciesIdx: Integer;
-  AWidth, AHeight: Integer): TBitmap;
+  AWidth, AHeight: Integer; ALayerIdx: Integer): TBitmap;
 var
   PR: TRect;
   Data, XPos, XVal, YPos, YVal: TArray<Double>;
@@ -1056,7 +1116,7 @@ begin
     if Wy <= 0.0 then
       Wy := 36.0;
 
-    HasData := ExtractFluxFieldData(APipe, AField, ASpeciesIdx, Data, Title, UnitStr);
+    HasData := ExtractFluxFieldData(APipe, AField, ASpeciesIdx, ALayerIdx, Data, Title, UnitStr);
     if not HasData then
     begin
       DrawAxesAndGrid(Result.Canvas, PR, -0.5 * Wx, 0.5 * Wx, 0.0, 1.0,

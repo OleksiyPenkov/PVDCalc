@@ -25,7 +25,7 @@ object frameFluxMap: TframeFluxMap
     object cmbField: TRzComboBox
       Left = 46
       Top = 10
-      Width = 225
+      Width = 205
       Height = 23
       Style = csDropDownList
       TabOrder = 0
@@ -42,8 +42,26 @@ object frameFluxMap: TframeFluxMap
         'Species Flux (mm^-2 s^-1)')
       ItemIndex = 0
     end
+    object lblLayer: TRzLabel
+      Left = 262
+      Top = 14
+      Width = 34
+      Height = 15
+      Caption = 'Layer:'
+      Transparent = True
+    end
+    object cmbLayer: TRzComboBox
+      Left = 300
+      Top = 10
+      Width = 170
+      Height = 23
+      Style = csDropDownList
+      Enabled = False
+      TabOrder = 1
+      OnChange = cmbLayerChange
+    end
     object lblSpecies: TRzLabel
-      Left = 285
+      Left = 480
       Top = 14
       Width = 44
       Height = 15
@@ -51,31 +69,31 @@ object frameFluxMap: TframeFluxMap
       Transparent = True
     end
     object cmbSpecies: TRzComboBox
-      Left = 335
+      Left = 528
       Top = 10
-      Width = 140
+      Width = 110
       Height = 23
       Style = csDropDownList
       Enabled = False
-      TabOrder = 1
+      TabOrder = 2
       OnChange = cmbSpeciesChange
     end
     object btnExportCsv: TRzButton
-      Left = 492
+      Left = 650
       Top = 9
-      Width = 105
+      Width = 100
       Height = 25
       Caption = 'Export CSV...'
-      TabOrder = 2
+      TabOrder = 3
       OnClick = btnExportCsvClick
     end
     object btnExportPng: TRzButton
-      Left = 607
+      Left = 758
       Top = 9
-      Width = 105
+      Width = 100
       Height = 25
       Caption = 'Export PNG...'
-      TabOrder = 3
+      TabOrder = 4
       OnClick = btnExportPngClick
     end
   end
@@ -106,6 +124,8 @@ object frameFluxMap: TframeFluxMap
         Width = 630
         Height = 353
         Align = alClient
+        DoubleBuffered = True
+        ParentDoubleBuffered = False
         BorderOuter = fsFlatRounded
         TabOrder = 0
         Transparent = True
@@ -136,6 +156,8 @@ object frameFluxMap: TframeFluxMap
         Width = 630
         Height = 194
         Align = alBottom
+        DoubleBuffered = True
+        ParentDoubleBuffered = False
         BorderOuter = fsFlatRounded
         TabOrder = 1
         Transparent = True
@@ -176,7 +198,7 @@ object frameFluxMap: TframeFluxMap
         Width = 297
         Height = 18
         Align = alTop
-        Caption = 'Flux & Thickness Statistics'
+        Caption = 'Flux && Thickness Statistics'
         Font.Charset = DEFAULT_CHARSET
         Font.Height = -12
         Font.Name = 'Segoe UI'

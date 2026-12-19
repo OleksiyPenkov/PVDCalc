@@ -443,7 +443,7 @@ const
 
     void AtomicAddScaledFloat(uint slotIndex, float value, float uRand)
     {
-        if (!(value > 0.0f)) return;
+        if (!(value > 0.0f) || isinf(value)) return;
         float scaled = value * 1048576.0f + uRand;
         float fHi = floor(scaled * 2.3283064365386963e-10f);
         uint addHi = (uint)fHi;
@@ -491,7 +491,7 @@ const
         uint base = slot * 256u;
         if (ecmEv <= 0.0f) return BMaxBuf[base];
         float fe = (log(ecmEv) - LogEcmMin) * InvLogEcmSpan255;
-        if (fe <= 0.0f) return BMaxBuf[base];
+        if (!(fe > 0.0f)) return BMaxBuf[base];
         if (fe >= 255.0f) return BMaxBuf[base + 255u];
         uint i0 = (uint)fe;
         uint i1 = i0 + 1u;
@@ -2266,7 +2266,7 @@ var
   SlotBase, SumSlotBase: Integer;
   BatchMetalTot, DemandO, DemandN, AlphaO, AlphaN, GrossMetal: Double;
   BatchOFlux, BatchNFlux, SupplyO, SupplyN, RatioO, RatioN, ScaleNet, NetBatchMetal: Double;
-  BatchResput, VmEff, AtomVolEff, DeltaH: Double;
+  BatchResput, VmEff, AtomVolEff, DeltaH, LayerDeltaH: Double;
   CellHasFactor: TArray<Boolean>;
   CellThetaM, CellThetaO, CellThetaN, CellScaleNet: TArray<Double>;
   SpecVmM, SpecVmO, SpecVmN: TArray<Double>;
@@ -2277,25 +2277,42 @@ var
   GapZ, VzAbs, DtGap, XSub, YSub: Double;
   GpuPkt: TGpuBladePacketRec;
   CpuPkt: TBladePlanePacket;
+  BatchStartPct, BatchEndPct, Pass1EndPct, Pass2StartPct: Integer;
+  BatchLabel: string;
+  Cancelled: Boolean;
 
-  procedure DispatchSources(AParticleCount: Int64);
+  procedure DispatchSources(AParticleCount: Int64; AStartPct, AEndPct: Integer;
+    const AStage: string);
   var
-    SrcI: Integer;
-    POff, PCnt: Int64;
+    SrcI, LastPct, Pct: Integer;
+    POff, PCnt, TotalWork, DoneWork: Int64;
   begin
     FCtx.CSSetShader(FShader, NoCI, 0);
     FCtx.CSSetConstantBuffers(0, 1, CBBuf);
     FCtx.CSSetShaderResources(0, Length(SRVs), SRVs[0]);
     FCtx.CSSetUnorderedAccessViews(0, Length(UAVs), UAVs[0], nil);
 
+    TotalWork := Int64(NumBatchSrc) * AParticleCount;
+    DoneWork := 0;
+    LastPct := AStartPct;
+    if Assigned(AConfig.OnProgress) then
+      AConfig.OnProgress(LastPct, AStage);
+
     for SrcI := 0 to NumBatchSrc - 1 do
     begin
+      if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+        Exit;
       if (Length(BatchSources[SrcI].Channels) = 0) or (BatchSources[SrcI].TotalRatePerS <= 0.0) then
+      begin
+        Inc(DoneWork, AParticleCount);
         Continue;
+      end;
       ParamsCB.SrcIdx := UINT(SrcI);
       POff := 0;
       while POff < AParticleCount do
       begin
+        if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+          Exit;
         PCnt := AParticleCount - POff;
         if PCnt > ChunkSize then
           PCnt := ChunkSize;
@@ -2305,12 +2322,26 @@ var
         FCtx.Dispatch(UINT((PCnt + THREADS_X - 1) div THREADS_X), 1, 1);
         FCtx.Flush;
         Inc(POff, PCnt);
+        Inc(DoneWork, PCnt);
+        if Assigned(AConfig.OnProgress) and (TotalWork > 0) then
+        begin
+          Pct := AStartPct + Round(EnsureRange(DoneWork / TotalWork, 0.0, 1.0) * (AEndPct - AStartPct));
+          if Pct > LastPct then
+          begin
+            LastPct := Pct;
+            AConfig.OnProgress(Pct, AStage);
+          end;
+        end;
       end;
     end;
+    if Assigned(AConfig.OnProgress) and (AEndPct > LastPct) and
+       ((AConfig.CancelFlag = nil) or (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) = 0)) then
+      AConfig.OnProgress(AEndPct, AStage);
   end;
 begin
   Stopwatch := TStopwatch.StartNew;
   Result := Default(TTransportResult);
+  Cancelled := False;
 
   if AConfig.Geometry.BladeEnabled and (AConfig.SubstrateMotion = smRotate) then
     raise EArgumentException.Create('Moving blade and substrate rotation are mutually interlocked');
@@ -2326,8 +2357,7 @@ begin
 
   if (FFailAfter > 0) and (not FInSelfCheck) then
   begin
-    Dec(FFailAfter);
-    if FFailAfter = 0 then
+    if TInterlocked.Decrement(FFailAfter) = 0 then
       raise EGpuTransportError.Create('injected GPU failure (TGpuTransportEvaluator.FailAfter)');
   end;
 
@@ -2422,6 +2452,13 @@ begin
   end;
 
   SetLength(Result.ThicknessAngstrom, NumCells);
+  SetLength(Result.SourceNames, Length(AConfig.Sources));
+  SetLength(Result.SourceThicknessAngstrom, Length(AConfig.Sources));
+  for I := 0 to High(AConfig.Sources) do
+  begin
+    Result.SourceNames[I] := AConfig.Sources[I].Material.Symbol;
+    SetLength(Result.SourceThicknessAngstrom[I], NumCells);
+  end;
   SetLength(Result.MeanEnergyEv, NumCells);
   SetLength(Result.MeanPolarRad, NumCells);
   SetLength(Result.DepEnergyPerAtomEv, NumCells);
@@ -2434,7 +2471,9 @@ begin
 
   if AConfig.NumParticles <= 0 then
   begin
-    Stopwatch.Stop;
+    if (not Cancelled) and Assigned(AConfig.OnProgress) then
+    AConfig.OnProgress(100, 'GPU transport complete');
+  Stopwatch.Stop;
     Result.ElapsedMs := Stopwatch.Elapsed.TotalMilliseconds;
     Exit;
   end;
@@ -2547,15 +2586,26 @@ begin
 
   for BatchIdx := 0 to NumBatches - 1 do
   begin
+    if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+    begin
+      Cancelled := True;
+      Break;
+    end;
+
+    BatchStartPct := (BatchIdx * 100) div Max(1, NumBatches);
+    BatchEndPct := ((BatchIdx + 1) * 100) div Max(1, NumBatches);
     if AConfig.SourceMode = srmCosputter then
     begin
       BatchStart := 0;
       BatchEnd := High(AllPrepared);
+      BatchLabel := 'GPU Co-sputter';
     end
     else
     begin
       BatchStart := BatchIdx;
       BatchEnd := BatchIdx;
+      BatchLabel := Format('GPU Layer %d/%d (%s)',
+        [BatchIdx + 1, NumBatches, AllPrepared[BatchIdx].Config.Material.Symbol]);
     end;
 
     NumBatchSrc := BatchEnd - BatchStart + 1;
@@ -2764,8 +2814,10 @@ begin
     GridAccumStage := CreateStagingBuffer(UINT(GridAccumBytes64));
     Check(FDev.CreateUnorderedAccessView(GridAccumBuf, nil, GridAccumUAV), 'UAV(gridaccum)');
 
-    if AConfig.RecordBladePackets then
+    if AConfig.RecordBladePackets and AConfig.Geometry.BladeEnabled then
     begin
+      if Int64(NumBatchSrc) * AConfig.NumParticles > Int64(High(UINT)) then
+        raise EGpuTransportError.Create('GPU total blade-packet dispatch count exceeds 32-bit UINT counter limit');
       MaxBladePackets := Min(Int64(NumBatchSrc) * AConfig.NumParticles, Int64(MAX_BLADE_PACKETS));
       if MaxBladePackets * SizeOf(TGpuBladePacketRec) > MAX_BUFFER_BYTES then
         MaxBladePackets := MAX_BUFFER_BYTES div SizeOf(TGpuBladePacketRec);
@@ -2795,7 +2847,7 @@ begin
     ParamsCB.NumCells := UINT(NumCells);
     ParamsCB.NumSpecies := UINT(NumSpecies);
     ParamsCB.NumBatchSrc := UINT(NumBatchSrc);
-    SeedBatch := AConfig.Seed + UInt64(BatchIdx) * UInt64($9E3779B97F4A7C15);
+    SeedBatch := DeriveStreamSeed(AConfig.Seed, UInt64(BatchIdx));
     ParamsCB.SeedLo := UINT(SeedBatch and $FFFFFFFF);
     ParamsCB.SeedHi := UINT(SeedBatch shr 32);
     ParamsCB.HasGas := UINT(Ord(HasGas));
@@ -2860,6 +2912,7 @@ begin
     SRVs[7] := GasSlicesSRV;
     UAVs[0] := GridAccumUAV;
     UAVs[1] := BladePacketsUAV;
+    try
 
     NoCI := nil;
     if not HasGas then
@@ -2869,14 +2922,22 @@ begin
     else
       ChunkSize := CHUNK_GAS_LOW;
 
+    Pass2StartPct := BatchStartPct;
     if HasGas and (AConfig.RarefactionAlpha > 0.0) then
     begin
+      Pass1EndPct := BatchStartPct + Round(0.15 * (BatchEndPct - BatchStartPct));
+      Pass2StartPct := Pass1EndPct;
       Pass1Particles := Min(AConfig.NumParticles, Int64(PASS1_MAX_PARTICLES));
       SeedBatch := AConfig.Seed xor (UInt64($A5A55A5A00000001) + UInt64(BatchIdx));
       ParamsCB.SeedLo := UINT(SeedBatch and $FFFFFFFF);
       ParamsCB.SeedHi := UINT(SeedBatch shr 32);
       ParamsCB.IsPass1 := 1;
-      DispatchSources(Pass1Particles);
+      DispatchSources(Pass1Particles, BatchStartPct, Pass1EndPct, BatchLabel + ' (rarefaction)');
+      if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+      begin
+        Cancelled := True;
+        Break;
+      end;
 
       FCtx.ClearState;
       FCtx.CopyResource(GridAccumStage, GridAccumBuf);
@@ -2915,11 +2976,16 @@ begin
         Result.GasTempProfileK[I] := GasTempK;
     end;
 
-    SeedBatch := AConfig.Seed + UInt64(BatchIdx) * UInt64($9E3779B97F4A7C15);
+    SeedBatch := DeriveStreamSeed(AConfig.Seed, UInt64(BatchIdx));
     ParamsCB.SeedLo := UINT(SeedBatch and $FFFFFFFF);
     ParamsCB.SeedHi := UINT(SeedBatch shr 32);
     ParamsCB.IsPass1 := 0;
-    DispatchSources(AConfig.NumParticles);
+    DispatchSources(AConfig.NumParticles, Pass2StartPct, BatchEndPct, BatchLabel);
+    if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+    begin
+      Cancelled := True;
+      Break;
+    end;
 
     FCtx.ClearState;
 
@@ -3088,7 +3154,10 @@ begin
               ThetaO * BatchSources[J].VmOxideCm3Mol +
               ThetaN * BatchSources[J].VmNitrideCm3Mol;
             AtomVolEff := (VmEff / AVOGADRO) * 1.0e10;
-            DeltaH := DeltaH + (GrossMetal * ScaleNet) * DepTimeSec * AtomVolEff;
+            LayerDeltaH := (GrossMetal * ScaleNet) * DepTimeSec * AtomVolEff;
+            DeltaH := DeltaH + LayerDeltaH;
+            Result.SourceThicknessAngstrom[BatchStart + J][I] :=
+              Result.SourceThicknessAngstrom[BatchStart + J][I] + LayerDeltaH;
           end;
         end;
 
@@ -3113,7 +3182,7 @@ begin
       end;
     end;
 
-    if AConfig.RecordBladePackets then
+    if AConfig.RecordBladePackets and AConfig.Geometry.BladeEnabled then
     begin
       if UInt64(AccumHost[PacketCounterSlot]) > UInt64(MaxBladePackets) then
         raise EGpuTransportError.CreateFmt('Blade packet buffer overflow (%u > %d)',
@@ -3232,18 +3301,25 @@ begin
       end;
     end;
 
-    SourcesSRV := nil;
-    ChannelsSRV := nil;
-    RacetrackSRV := nil;
-    SourcesBuf := nil;
-    ChannelsBuf := nil;
-    RacetrackBuf := nil;
-    GridAccumUAV := nil;
-    BladePacketsUAV := nil;
-    GridAccumBuf := nil;
-    GridAccumStage := nil;
-    BladePacketsBuf := nil;
-    BladePacketsStage := nil;
+    finally
+      FCtx.ClearState;
+      for I := 0 to High(SRVs) do
+        SRVs[I] := nil;
+      for I := 0 to High(UAVs) do
+        UAVs[I] := nil;
+      SourcesSRV := nil;
+      ChannelsSRV := nil;
+      RacetrackSRV := nil;
+      SourcesBuf := nil;
+      ChannelsBuf := nil;
+      RacetrackBuf := nil;
+      GridAccumUAV := nil;
+      BladePacketsUAV := nil;
+      GridAccumBuf := nil;
+      GridAccumStage := nil;
+      BladePacketsBuf := nil;
+      BladePacketsStage := nil;
+    end;
   end;
 
   for I := 0 to NumCells - 1 do
@@ -3269,6 +3345,8 @@ begin
     end;
   end;
 
+  if (not Cancelled) and Assigned(AConfig.OnProgress) then
+    AConfig.OnProgress(100, 'GPU transport complete');
   Stopwatch.Stop;
   Result.ElapsedMs := Stopwatch.Elapsed.TotalMilliseconds;
 end;
@@ -3317,6 +3395,14 @@ begin
   except
     on E: EGpuTransportError do
     begin
+      TGpuTransportEvaluator.FLock.Enter;
+      try
+        TGpuTransportEvaluator.FProbeOK := False;
+        TGpuTransportEvaluator.FProbeError := E.Message;
+        TGpuTransportEvaluator.FProbeTick := GetTickCount64;
+      finally
+        TGpuTransportEvaluator.FLock.Leave;
+      end;
       ADeviceUsed := 'CPU';
       AGpuError := E.Message;
       Result := RunTransportMC(AConfig);

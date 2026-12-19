@@ -55,11 +55,15 @@ Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\data\materials.json"; DestDir: "{app}\data"; Flags: ignoreversion
 Source: "{#StageDir}\data\default_ads_c310.pvdx"; DestDir: "{app}\data"; Flags: ignoreversion
+Source: "{#StageDir}\data\demos\*.pvdx"; DestDir: "{app}\data\demos"; Flags: ignoreversion
+Source: "{#StageDir}\data\demos\*.pvdx"; DestDir: "{userdocs}\PVDCalc\Demos"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall; Check: not IsAdminInstallMode
 Source: "{#StageDir}\Help\*"; DestDir: "{app}\Help"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\PVDCalc"; Filename: "{app}\PVDCalc.exe"; WorkingDir: "{app}"
 Name: "{group}\PVDCalc User Manual"; Filename: "{app}\Help\index.html"; WorkingDir: "{app}\Help"
+Name: "{group}\PVDCalc Demo Projects"; Filename: "{userdocs}\PVDCalc\Demos"; Check: not IsAdminInstallMode
+Name: "{group}\PVDCalc Demo Projects"; Filename: "{app}\data\demos"; Check: IsAdminInstallMode
 Name: "{group}\Uninstall PVDCalc"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\PVDCalc"; Filename: "{app}\PVDCalc.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 

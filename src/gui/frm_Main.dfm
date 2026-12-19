@@ -193,10 +193,21 @@ object frmMain: TfrmMain
       AlignWithMargins = True
       Left = 269
       Top = 3
-      Width = 796
+      Width = 620
       Height = 18
       Align = alClient
       Caption = 'Ready'
+    end
+    object stsProgress: TRzProgressStatus
+      AlignWithMargins = True
+      Left = 895
+      Top = 3
+      Width = 170
+      Height = 18
+      Align = alRight
+      Percent = 0
+      ShowPercent = True
+      Visible = False
     end
     object stsGpu: TRzStatusPane
       AlignWithMargins = True
@@ -288,7 +299,7 @@ object frmMain: TfrmMain
               Height = 260
               Align = alTop
               BorderOuter = fsFlatRounded
-              Caption = 'Chamber, Chimney & Shutter'
+              Caption = 'Chamber, Chimney && Shutter'
               TabOrder = 1
               Transparent = True
               object lblChamberRadius: TRzLabel
@@ -478,7 +489,7 @@ object frmMain: TfrmMain
                 Left = 10
                 Top = 108
                 Width = 324
-                Height = 26
+                Height = 34
                 AutoSize = False
                 Caption = 'Hardware interlock: substrate rotation is disabled while LVF blade is active.'
                 Transparent = True
@@ -573,7 +584,7 @@ object frmMain: TfrmMain
               Height = 274
               Align = alTop
               BorderOuter = fsFlatRounded
-              Caption = 'Selected Source Geometry & Target'
+              Caption = 'Selected Source Geometry && Target'
               TabOrder = 1
               Transparent = True
               object lblSrcName: TRzLabel
@@ -742,7 +753,7 @@ object frmMain: TfrmMain
               Height = 228
               Align = alTop
               BorderOuter = fsFlatRounded
-              Caption = 'Racetrack & Discharge'
+              Caption = 'Racetrack && Discharge'
               TabOrder = 2
               Transparent = True
               object chkSrcUseBField: TRzCheckBox
@@ -861,7 +872,7 @@ object frmMain: TfrmMain
           end
         end
         object tsGasReactive: TRzTabSheet
-          Caption = 'Gas & Reactive'
+          Caption = 'Gas && Reactive'
           object sbGasReactive: TScrollBox
             AlignWithMargins = True
             Left = 3
@@ -879,7 +890,7 @@ object frmMain: TfrmMain
               Height = 278
               Align = alTop
               BorderOuter = fsFlatRounded
-              Caption = 'Process Gas & Pumping'
+              Caption = 'Process Gas && Pumping'
               TabOrder = 0
               Transparent = True
               object lblPressureAr: TRzLabel
@@ -1048,6 +1059,7 @@ object frmMain: TfrmMain
                 State = cbChecked
                 TabOrder = 0
                 Transparent = True
+                OnClick = chkReactiveEnabledClick
               end
               object lblInitThetaO: TRzLabel
                 Left = 10
@@ -1181,7 +1193,7 @@ object frmMain: TfrmMain
           end
         end
         object tsSubstratePlasma: TRzTabSheet
-          Caption = 'Substrate & Plasma'
+          Caption = 'Substrate && Plasma'
           object sbSubstratePlasma: TScrollBox
             AlignWithMargins = True
             Left = 3
@@ -1191,15 +1203,15 @@ object frmMain: TfrmMain
             Align = alClient
             BorderStyle = bsNone
             TabOrder = 0
-            object grpSubstrate: TRzGroupBox
+            object grpSubstrateGeom: TRzGroupBox
               AlignWithMargins = True
               Left = 3
               Top = 3
               Width = 346
-              Height = 396
+              Height = 224
               Align = alTop
               BorderOuter = fsFlatRounded
-              Caption = 'Substrate & Bipolar Bias'
+              Caption = 'Substrate Geometry'
               TabOrder = 0
               Transparent = True
               object lblSubWidthX: TRzLabel
@@ -1316,9 +1328,21 @@ object frmMain: TfrmMain
                 Text = '4.6'
                 TabOrder = 6
               end
+            end
+            object grpSubstrate: TRzGroupBox
+              AlignWithMargins = True
+              Left = 3
+              Top = 233
+              Width = 346
+              Height = 210
+              Align = alTop
+              BorderOuter = fsFlatRounded
+              Caption = 'Bipolar Bias && Resputtering'
+              TabOrder = 1
+              Transparent = True
               object lblBiasMode: TRzLabel
                 Left = 10
-                Top = 220
+                Top = 26
                 Width = 72
                 Height = 15
                 Caption = 'Bias Mode:'
@@ -1326,11 +1350,12 @@ object frmMain: TfrmMain
               end
               object cmbBiasMode: TRzComboBox
                 Left = 186
-                Top = 216
+                Top = 22
                 Width = 148
                 Height = 23
                 Style = csDropDownList
-                TabOrder = 7
+                TabOrder = 0
+                OnChange = cmbBiasModeChange
                 Items.Strings = (
                   'Floating'
                   'DC'
@@ -1340,7 +1365,7 @@ object frmMain: TfrmMain
               end
               object lblBiasV: TRzLabel
                 Left = 10
-                Top = 248
+                Top = 54
                 Width = 88
                 Height = 15
                 Caption = 'Bias Voltage (V):'
@@ -1348,15 +1373,15 @@ object frmMain: TfrmMain
               end
               object edtBiasV: TRzEdit
                 Left = 186
-                Top = 244
+                Top = 50
                 Width = 148
                 Height = 23
                 Text = '0'
-                TabOrder = 8
+                TabOrder = 1
               end
               object lblBiasOffV: TRzLabel
                 Left = 10
-                Top = 276
+                Top = 82
                 Width = 98
                 Height = 15
                 Caption = 'Bias Off Voltage (V):'
@@ -1364,15 +1389,15 @@ object frmMain: TfrmMain
               end
               object edtBiasOffV: TRzEdit
                 Left = 186
-                Top = 272
+                Top = 78
                 Width = 148
                 Height = 23
                 Text = '0'
-                TabOrder = 9
+                TabOrder = 2
               end
               object lblBiasFreqKHz: TRzLabel
                 Left = 10
-                Top = 304
+                Top = 110
                 Width = 98
                 Height = 15
                 Caption = 'Bias Freq (kHz):'
@@ -1380,15 +1405,15 @@ object frmMain: TfrmMain
               end
               object edtBiasFreqKHz: TRzEdit
                 Left = 186
-                Top = 300
+                Top = 106
                 Width = 148
                 Height = 23
                 Text = '40'
-                TabOrder = 10
+                TabOrder = 3
               end
               object lblBiasDuty: TRzLabel
                 Left = 10
-                Top = 332
+                Top = 138
                 Width = 98
                 Height = 15
                 Caption = 'Bias Duty [0..1]:'
@@ -1396,44 +1421,44 @@ object frmMain: TfrmMain
               end
               object edtBiasDuty: TRzEdit
                 Left = 186
-                Top = 328
+                Top = 134
                 Width = 148
                 Height = 23
                 Text = '0.5'
-                TabOrder = 11
+                TabOrder = 4
               end
               object chkIncludeResputter: TRzCheckBox
                 Left = 10
-                Top = 356
+                Top = 162
                 Width = 160
                 Height = 17
                 Caption = 'Include Resputtering'
                 Checked = True
                 State = cbChecked
-                TabOrder = 12
+                TabOrder = 5
                 Transparent = True
               end
               object chkIncludeIonBiasResputter: TRzCheckBox
                 Left = 10
-                Top = 375
+                Top = 184
                 Width = 220
                 Height = 17
                 Caption = 'Include Ion-Bias Resputtering'
                 State = cbUnchecked
-                TabOrder = 13
+                TabOrder = 6
                 Transparent = True
               end
             end
             object grpPlasma: TRzGroupBox
               AlignWithMargins = True
               Left = 3
-              Top = 405
+              Top = 435
               Width = 346
               Height = 196
               Align = alTop
               BorderOuter = fsFlatRounded
               Caption = 'Plasma Parameters'
-              TabOrder = 1
+              TabOrder = 2
               Transparent = True
               object lblPlasmaVp0: TRzLabel
                 Left = 10
@@ -1535,7 +1560,7 @@ object frmMain: TfrmMain
           end
         end
         object tsProbesSolver: TRzTabSheet
-          Caption = 'Probes & Solver'
+          Caption = 'Probes && Solver'
           object sbProbesSolver: TScrollBox
             AlignWithMargins = True
             Left = 3
@@ -1898,7 +1923,7 @@ object frmMain: TfrmMain
             end
           end
           object tsFluxMap: TRzTabSheet
-            Caption = 'Flux & Thickness Maps'
+            Caption = 'Flux && Thickness Maps'
             inline fraFluxMap: TframeFluxMap
               AlignWithMargins = True
               Left = 3
@@ -1910,7 +1935,7 @@ object frmMain: TfrmMain
             end
           end
           object tsSheathView: TRzTabSheet
-            Caption = 'Sheath, EAD & Reactive'
+            Caption = 'Sheath, EAD && Reactive'
             inline fraSheathView: TframeSheathView
               AlignWithMargins = True
               Left = 3
@@ -1922,7 +1947,7 @@ object frmMain: TfrmMain
             end
           end
           object tsFitView: TRzTabSheet
-            Caption = 'Fit & Optimize'
+            Caption = 'Fit && Optimize'
             inline fraFitView: TframeFitView
               AlignWithMargins = True
               Left = 3
@@ -1961,7 +1986,7 @@ object frmMain: TfrmMain
           Width = 977
           Height = 16
           Align = alTop
-          Caption = 'Activity & Solver Log'
+          Caption = 'Activity && Solver Log'
           Font.Charset = DEFAULT_CHARSET
           Font.Height = -12
           Font.Name = 'Segoe UI'
@@ -1989,8 +2014,19 @@ object frmMain: TfrmMain
     Top = 24
     object mniFile: TMenuItem
       Caption = '&File'
+      OnClick = mniFileClick
       object mniNewPreset: TMenuItem
         Action = actNewPreset
+      end
+      object mniDemoProjects: TMenuItem
+        Caption = 'Demo &Projects'
+        ImageIndex = 1
+      end
+      object mniOpenDemosFolder: TMenuItem
+        Action = actOpenDemosFolder
+      end
+      object mniSepDemos: TMenuItem
+        Caption = '-'
       end
       object mniOpenProject: TMenuItem
         Action = actOpenProject
@@ -2070,6 +2106,13 @@ object frmMain: TfrmMain
       ShortCut = 16462
       OnExecute = actNewPresetExecute
     end
+    object actOpenDemosFolder: TAction
+      Category = 'File'
+      Caption = 'Open Demo Projects &Folder...'
+      Hint = 'Open the visible Documents\PVDCalc\Demos folder in Explorer'
+      ImageIndex = 1
+      OnExecute = actOpenDemosFolderExecute
+    end
     object actOpenProject: TAction
       Category = 'File'
       Caption = '&Open Project...'
@@ -2130,9 +2173,9 @@ object frmMain: TfrmMain
       Category = 'Simulation'
       Caption = '&Cancel Job'
       Enabled = False
-      Hint = 'Cancel active background simulation (Esc)'
+      Hint = 'Cancel active background simulation (Shift+Esc)'
       ImageIndex = 8
-      ShortCut = 27
+      ShortCut = 16411
       OnExecute = actCancelExecute
     end
     object actExportLammps: TAction

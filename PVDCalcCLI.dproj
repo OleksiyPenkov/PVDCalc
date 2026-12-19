@@ -53,11 +53,13 @@
         <DCC_K>false</DCC_K>
         <DCC_N>true</DCC_N>
         <DCC_S>false</DCC_S>
-        <VerInfo_IncludeVerInfo>false</VerInfo_IncludeVerInfo>
+        <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
+        <VerInfo_Locale>1033</VerInfo_Locale>
+        <VerInfo_Keys>CompanyName=MultilayerLab;FileDescription=PVDCalc Command-Line Simulator;FileVersion=1.0.0.0;InternalName=PVDCalcCLI;LegalCopyright=Copyright (C) 2026 Oleksiy Penkov / MultilayerLab;OriginalFilename=PVDCalcCLI.exe;ProductName=PVDCalc;ProductVersion=1.0.0</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win64)'!=''">
-        <DCC_DcuOutput>out\dcu_cli</DCC_DcuOutput>
-        <DCC_ExeOutput>out\bin</DCC_ExeOutput>
+        <DCC_DcuOutput>out\dcu_cli\$(Platform)\$(Config)</DCC_DcuOutput>
+        <DCC_ExeOutput>out\bin\$(Platform)\$(Config)</DCC_ExeOutput>
         <DCC_UnitSearchPath>src\core;src\cli;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DCC_Namespace>Winapi;System.Win;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;$(DCC_Namespace)</DCC_Namespace>
     </PropertyGroup>
@@ -69,6 +71,7 @@
         <DCC_DebugInfoInExe>true</DCC_DebugInfoInExe>
         <DCC_RemoteDebug>false</DCC_RemoteDebug>
         <DCC_RangeChecking>true</DCC_RangeChecking>
+        <DCC_IntegerOverflowCheck>true</DCC_IntegerOverflowCheck>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_1_Win64)'!=''">
         <VerInfo_Debug>true</VerInfo_Debug>

@@ -37,6 +37,7 @@ type
     procedure TearDown;
 
     [Test]
+    [Category('Benchmark')]
     procedure TestV7SyntheticMultiLiftParameterRecovery;
     [Test]
     procedure TestFitChamberBergHysteresis3051Window;
@@ -54,6 +55,8 @@ type
     procedure TestRotateSheathAxisymmetricAndReactiveFluxExclusion;
     [Test]
     procedure TestCalibrationGasPrecedenceAndCosputterSourceIndex;
+    [Test]
+    procedure TestOptimizeProcessSetpointsPowerCurrentCouplingAndSequentialWB4C;
   end;
 
 implementation
@@ -263,7 +266,7 @@ var
   FoundR0, FoundAlpha: Boolean;
 begin
   Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
-  TempDir := TPath.Combine(TPath.GetTempPath, Format('pvdcalc_v7_%d', [Random(1000000)]));
+  TempDir := TPath.Combine(TPath.GetTempPath, 'pvdcalc_v7_' + TGUID.NewGuid.ToString);
   TDirectory.CreateDirectory(TempDir);
   try
     TruthProj := MakeBaseWProject(24, 24, 100.0);
@@ -430,7 +433,7 @@ var
   TrueQUp, TrueQDown, FitQUp, FitQDown: Double;
 begin
   Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
-  TempDir := TPath.Combine(TPath.GetTempPath, Format('pvdcalc_hyst_%d', [Random(1000000)]));
+  TempDir := TPath.Combine(TPath.GetTempPath, 'pvdcalc_hyst_' + TGUID.NewGuid.ToString);
   TDirectory.CreateDirectory(TempDir);
   InvFS := TFormatSettings.Invariant;
   Utf8NoBom := TUTF8Encoding.Create(False);
@@ -591,7 +594,7 @@ var
   FitRes, RescoreRes, HugeRes, TermRes: TFitChamberResult;
 begin
   Assert.IsTrue(FLib.FindBySymbol('W', WMat));
-  TempDir := TPath.Combine(TPath.GetTempPath, Format('pvdcalc_gpufb_%d', [Random(1000000)]));
+  TempDir := TPath.Combine(TPath.GetTempPath, 'pvdcalc_gpufb_' + TGUID.NewGuid.ToString);
   TDirectory.CreateDirectory(TempDir);
   try
     Proj := MakeBaseWProject(25, 25, 80.0);
@@ -1158,7 +1161,7 @@ begin
   Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
   Assert.IsTrue(FLib.FindBySymbol('W', WMat));
 
-  TempDir := TPath.Combine(TPath.GetTempPath, Format('pvdcalc_gas_cosput_%d', [Random(1000000)]));
+  TempDir := TPath.Combine(TPath.GetTempPath, 'pvdcalc_gas_cosput_' + TGUID.NewGuid.ToString);
   TDirectory.CreateDirectory(TempDir);
   InvFS := TFormatSettings.Invariant;
   Utf8NoBom := TUTF8Encoding.Create(False);
@@ -1332,6 +1335,140 @@ begin
     if TDirectory.Exists(TempDir) then
       TDirectory.Delete(TempDir, True);
   end;
+end;
+
+procedure TLfpsoBenchmarkV7Tests.TestOptimizeProcessSetpointsPowerCurrentCouplingAndSequentialWB4C;
+var
+  Proj, InitProj: TPvdProject;
+  Controls: TArray<TSetpointControlBound>;
+  Targets: TProcessSetpointTargets;
+  OptInit, OptRes: TProcessSetpointsOptimizeResult;
+  VeffW, VeffB4C, RatioW, RatioB4C: Double;
+begin
+  Proj := LoadProjectFromFile(TPath.Combine(ResolveDataDemosDir, '03_w_b4c_xray_mirror_sequential.pvdx'));
+  VeffW := Proj.Sources[0].DischargePowerW / Proj.Sources[0].IonCurrentA;
+  VeffB4C := Proj.Sources[1].DischargePowerW / Proj.Sources[1].IonCurrentA;
+
+  Proj.Lfpso.Population := 10;
+  Proj.Lfpso.MaxIterations := 6;
+  Proj.Lfpso.FitParticles := 15000;
+  Proj.Simulation.NumThreads := 1;
+
+  Targets := Default(TProcessSetpointTargets);
+  Targets.HasTargetRate := True;
+  Targets.TargetRateAngstromPerS := 3.0;
+  Targets.RateWeight := 1.0;
+  Targets.HasMaxNonUniformity := True;
+  Targets.MaxNonUniformityPct := 10.0;
+  Targets.UniformityWeight := 0.5;
+
+  SetLength(Controls, 2);
+  Controls[0].Control := scDischargePowerW;
+  Controls[0].SourceIndex := 0;
+  Controls[0].MinVal := 36.0;
+  Controls[0].MaxVal := 225.0;
+  Controls[0].InitVal := Proj.Sources[0].DischargePowerW;
+
+  Controls[1].Control := scDischargePowerW;
+  Controls[1].SourceIndex := 1;
+  Controls[1].MinVal := 120.0;
+  Controls[1].MaxVal := 750.0;
+  Controls[1].InitVal := Proj.Sources[1].DischargePowerW;
+
+  InitProj := Proj;
+  InitProj.Lfpso.Population := 1;
+  InitProj.Lfpso.MaxIterations := 0;
+  OptInit := OptimizeProcessSetpoints(InitProj, Controls, Targets);
+  OptRes := OptimizeProcessSetpoints(Proj, Controls, Targets);
+
+  Assert.IsTrue(OptRes.BestCost < OptInit.BestCost,
+    Format('Power-controlled W/B4C BestCost (%.5f) must beat initial (%.5f)',
+      [OptRes.BestCost, OptInit.BestCost]));
+  RatioW := OptRes.OptimizedProject.Sources[0].DischargePowerW /
+    OptRes.OptimizedProject.Sources[0].IonCurrentA;
+  RatioB4C := OptRes.OptimizedProject.Sources[1].DischargePowerW /
+    OptRes.OptimizedProject.Sources[1].IonCurrentA;
+  Assert.IsTrue(Abs(RatioW - VeffW) <= 1.0,
+    Format('W P/I (%.2f V) must match base Veff (%.2f V)', [RatioW, VeffW]));
+  Assert.IsTrue(Abs(RatioB4C - VeffB4C) <= 1.0,
+    Format('B4C P/I (%.2f V) must match base Veff (%.2f V)', [RatioB4C, VeffB4C]));
+  Assert.IsTrue(Abs(OptRes.OptimizedProject.Sources[0].IonCurrentA - Proj.Sources[0].IonCurrentA) > 1.0e-3,
+    'W IonCurrentA must change when discharge_power_W is optimized');
+  Assert.IsTrue(Abs(OptRes.OptimizedProject.Sources[1].IonCurrentA - Proj.Sources[1].IonCurrentA) > 1.0e-3,
+    'B4C IonCurrentA must change when discharge_power_W is optimized');
+
+  Targets.HasMaxNonUniformity := False;
+  Controls[0].Control := scIonCurrentA;
+  Controls[0].SourceIndex := 0;
+  Controls[0].MinVal := 0.08;
+  Controls[0].MaxVal := 0.50;
+  Controls[0].InitVal := Proj.Sources[0].IonCurrentA;
+
+  Controls[1].Control := scIonCurrentA;
+  Controls[1].SourceIndex := 1;
+  Controls[1].MinVal := 0.22;
+  Controls[1].MaxVal := 1.38;
+  Controls[1].InitVal := Proj.Sources[1].IonCurrentA;
+
+  OptRes := OptimizeProcessSetpoints(Proj, Controls, Targets);
+  RatioW := OptRes.OptimizedProject.Sources[0].DischargePowerW /
+    OptRes.OptimizedProject.Sources[0].IonCurrentA;
+  RatioB4C := OptRes.OptimizedProject.Sources[1].DischargePowerW /
+    OptRes.OptimizedProject.Sources[1].IonCurrentA;
+  Assert.IsTrue(Abs(RatioW - VeffW) <= 1.0,
+    Format('Current-controlled W P/I (%.2f V) must match base Veff (%.2f V)', [RatioW, VeffW]));
+  Assert.IsTrue(Abs(RatioB4C - VeffB4C) <= 1.0,
+    Format('Current-controlled B4C P/I (%.2f V) must match base Veff (%.2f V)', [RatioB4C, VeffB4C]));
+  Assert.IsTrue(Abs(OptRes.OptimizedProject.Sources[0].DischargePowerW - Proj.Sources[0].DischargePowerW) > 0.5,
+    'W DischargePowerW must change when ion_current_A is optimized');
+  Assert.IsTrue(Abs(OptRes.OptimizedProject.Sources[1].DischargePowerW - Proj.Sources[1].DischargePowerW) > 0.5,
+    'B4C DischargePowerW must change when ion_current_A is optimized');
+
+  Targets.HasTargetSource := False;
+  Targets.TargetSourceIndex := -1;
+  SetLength(Controls, 1);
+  Controls[0].Control := scLiftZMm;
+  Controls[0].SourceIndex := -1;
+  Controls[0].MinVal := 65.0;
+  Controls[0].MaxVal := 180.0;
+  Controls[0].InitVal := 100.0;
+
+  OptRes := OptimizeProcessSetpoints(Proj, Controls, Targets);
+  Assert.IsTrue(Abs(OptRes.OptimizedProject.Sources[0].Pose.LiftZMm -
+                    OptRes.OptimizedProject.Sources[1].Pose.LiftZMm) < 1.0e-9,
+    'Shared lift_z_mm (SourceIndex=-1) must apply the same distance to all sources');
+  Assert.IsTrue((OptRes.OptimizedProject.Sources[0].Pose.LiftZMm >= 65.0) and
+                (OptRes.OptimizedProject.Sources[0].Pose.LiftZMm <= 180.0),
+    'Shared lift_z_mm must stay within bounds');
+
+  Targets.HasTargetSource := True;
+  Targets.TargetSourceIndex := 1;
+  SetLength(Controls, 2);
+  Controls[0].Control := scLiftZMm;
+  Controls[0].SourceIndex := 1;
+  Controls[0].MinVal := 65.0;
+  Controls[0].MaxVal := 180.0;
+  Controls[0].InitVal := Proj.Sources[1].Pose.LiftZMm;
+  Controls[1].Control := scDischargePowerW;
+  Controls[1].SourceIndex := 1;
+  Controls[1].MinVal := 120.0;
+  Controls[1].MaxVal := 750.0;
+  Controls[1].InitVal := Proj.Sources[1].DischargePowerW;
+
+  OptRes := OptimizeProcessSetpoints(Proj, Controls, Targets);
+  Assert.AreEqual(Proj.Sources[0].Pose.LiftZMm, OptRes.OptimizedProject.Sources[0].Pose.LiftZMm, 1.0e-12,
+    'Single-target B4C optimization must leave W LiftZMm unchanged');
+  Assert.AreEqual(Proj.Sources[0].DischargePowerW, OptRes.OptimizedProject.Sources[0].DischargePowerW, 1.0e-12,
+    'Single-target B4C optimization must leave W DischargePowerW unchanged');
+  Assert.AreEqual(Proj.Sources[0].IonCurrentA, OptRes.OptimizedProject.Sources[0].IonCurrentA, 1.0e-12,
+    'Single-target B4C optimization must leave W IonCurrentA unchanged');
+  RatioB4C := OptRes.OptimizedProject.Sources[1].DischargePowerW /
+    OptRes.OptimizedProject.Sources[1].IonCurrentA;
+  Assert.IsTrue(Abs(RatioB4C - VeffB4C) <= 1.0,
+    Format('Single-target B4C P/I (%.2f V) must match base Veff (%.2f V)', [RatioB4C, VeffB4C]));
+  Assert.IsTrue((Abs(OptRes.OptimizedProject.Sources[1].Pose.LiftZMm - Proj.Sources[1].Pose.LiftZMm) > 1.0e-3) or
+                (Abs(OptRes.OptimizedProject.Sources[1].DischargePowerW - Proj.Sources[1].DischargePowerW) > 0.5),
+    'Single-target B4C optimization must adjust B4C setpoints');
 end;
 
 initialization

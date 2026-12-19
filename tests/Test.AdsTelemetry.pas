@@ -27,6 +27,8 @@ type
     procedure TestRejectBinaryFibpsAndLegacyV2BinXrcx;
     [Test]
     procedure TestLiveLabC310Log3051AndXrcx260201B;
+    [Test]
+    procedure TestP0TelemetryFilterUnitsAndHmsRollover;
   end;
 
 implementation
@@ -584,9 +586,12 @@ var
   XrcxSum: TXrcxSummary;
   WThick, B4CThick: Double;
   ErrMsg: string;
+  CheckedAny: Boolean;
 begin
+  CheckedAny := False;
   if TFile.Exists(LIVE_LOG_3051) and TFile.Exists(LIVE_DSC_3050) then
   begin
+    CheckedAny := True;
     Recipe := LoadAdsRecipeAuto(LIVE_DSC_3050);
     Assert.AreEqual('.dsc', Recipe.Format);
     Assert.AreEqual(600.0, Recipe.WarmUpTimeSec, 1.0e-6);
@@ -607,6 +612,7 @@ begin
 
   if TFile.Exists(LIVE_LOG_3049) then
   begin
+    CheckedAny := True;
     LogData := LoadAdsTelemetryFile(LIVE_LOG_3049, gcrAuto, gcrAuto, 0.0, 'auto');
     Assert.AreEqual('L3_36', LogData.Schema);
     Assert.IsTrue(LogData.G3fC.Active);
@@ -615,6 +621,7 @@ begin
 
   if TFile.Exists(LIVE_TSV) and TFile.Exists(LIVE_RCPX) then
   begin
+    CheckedAny := True;
     Recipe := LoadAdsRecipeAuto(LIVE_RCPX);
     Assert.AreEqual('.rcpx', Recipe.Format);
     Assert.AreEqual(2.0, Recipe.PressureMTorr, 1.0e-6);
@@ -628,6 +635,7 @@ begin
 
   if TFile.Exists(LIVE_XRCX_260201B) then
   begin
+    CheckedAny := True;
     XrcxSum := LoadXrcxThicknessSummary(LIVE_XRCX_260201B);
     Assert.AreEqual('v3_json', XrcxSum.ParseFormat);
     Assert.AreEqual(30, XrcxSum.BilayersN);
@@ -642,6 +650,7 @@ begin
 
   if TFile.Exists(LIVE_XRCX_MOSI) then
   begin
+    CheckedAny := True;
     XrcxSum := LoadXrcxThicknessSummary(LIVE_XRCX_MOSI);
     Assert.AreEqual('v3_json', XrcxSum.ParseFormat);
     Assert.AreEqual(40, XrcxSum.BilayersN);
@@ -652,6 +661,7 @@ begin
 
   if TFile.Exists(LIVE_XRCX_V2) then
   begin
+    CheckedAny := True;
     ErrMsg := '';
     try
       LoadXrcxThicknessSummary(LIVE_XRCX_V2);
@@ -664,6 +674,7 @@ begin
 
   if TFile.Exists(LIVE_FIBPS) then
   begin
+    CheckedAny := True;
     ErrMsg := '';
     try
       LoadProfilmAsciiProfile(LIVE_FIBPS);
@@ -672,6 +683,63 @@ begin
         ErrMsg := E.Message;
     end;
     Assert.IsTrue(Pos('unsupported_binary_fibps', ErrMsg) > 0);
+  end;
+
+  if not CheckedAny then
+    Assert.Pass('Skipped: external live-lab fixtures not present');
+end;
+
+procedure TAdsTelemetryTests.TestP0TelemetryFilterUnitsAndHmsRollover;
+var
+  TempDir, TsvPath, LogPath: string;
+  LogData: TAdsTelemetryLog;
+  SB: TStringBuilder;
+  Enc: TUTF8Encoding;
+begin
+  TempDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcP0Tel_' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempDir);
+  Enc := TUTF8Encoding.Create(False);
+  try
+    TsvPath := TPath.Combine(TempDir, 'high_current.tsv');
+    SB := TStringBuilder.Create;
+    try
+      SB.AppendLine('Time'#9'Elapsed'#9'S_pm'#9'S_KCM91'#9'S_G500#1'#9'MFC_N21'#9'MFC_Ar1'#9'MFC_Ar2'#9'MFC_N22'#9'PSU_DC4001A_V'#9'PSU_DC4001A_I'#9'PSU_G3F_B_V'#9'PSU_G3F_B_I'#9'PSU_G3F_C_V'#9'PSU_G3F_C_I');
+      SB.AppendLine('HH:mm:ss'#9's'#9'Torr'#9'C'#9'mTorr'#9'sccm'#9'sccm'#9'sccm'#9'sccm'#9'V'#9'A'#9'V'#9'A'#9'V'#9'A');
+      SB.AppendLine('00:00:00'#9'0.0'#9'1.0E-6'#9'25.0'#9'100.0'#9'0.0'#9'20.0'#9'0.0'#9'0.0'#9'400.0'#9'2500.0'#9'0.0'#9'0.0'#9'0.0'#9'0.0');
+      SB.AppendLine('00:00:01'#9'1.0'#9'1.0E-6'#9'25.0'#9'100.0'#9'0.0'#9'20.0'#9'0.0'#9'0.0'#9'400.0'#9'2500.0'#9'0.0'#9'0.0'#9'0.0'#9'0.0');
+      SB.AppendLine('00:00:02'#9'2.0'#9'1.0E-6'#9'25.0'#9'100.0'#9'0.0'#9'20.0'#9'0.0'#9'0.0'#9'400.0'#9'2500.0'#9'0.0'#9'0.0'#9'0.0'#9'0.0');
+      SB.AppendLine('00:00:03'#9'3.0'#9'1.0E-6'#9'25.0'#9'100.0'#9'0.0'#9'20.0'#9'0.0'#9'0.0'#9'400.0'#9'2500.0'#9'0.0'#9'0.0'#9'0.0'#9'0.0');
+      TFile.WriteAllText(TsvPath, SB.ToString, Enc);
+    finally
+      SB.Free;
+    end;
+    LogData := LoadAdsTelemetryFile(TsvPath);
+    Assert.AreEqual(2.5, LogData.DcA.MeanCurrentA, 0.05, 'Sustained 2.5 A current must not be wiped to zero');
+    Assert.AreEqual(100.0, LogData.ActiveMeanPressureMTorr, 0.5, 'Sustained 100 mTorr pressure must not be clipped');
+    Assert.AreEqual(1.0, LogData.SampleRateHz, 1.0e-6, 'SampleRateHz must be (N-1)/DurationSec');
+
+    LogPath := TPath.Combine(TempDir, 'bad_hms.log');
+    SB := TStringBuilder.Create;
+    try
+      SB.AppendLine('Time'#9'Vac'#9'Baratron'#9'C3'#9'C4'#9'Tsub'#9'C6'#9'C7'#9'C8'#9'C9'#9'C10'#9'C11'#9'C12'#9'C13'#9'C14'#9'C15'#9'MFC1'#9'MFC2'#9'MFC3'#9'MFC4'#9'C20'#9'C21'#9'C22'#9'C23'#9'DC 4001 A'#9'DC 4001 A'#9'C26'#9'C27'#9'C28'#9'C29'#9'C30'#9'C31'#9'C32'#9'C33'#9'C34'#9'C35');
+      SB.AppendLine('units'#9'T'#9'mT'#9'u'#9'u'#9'C'#9'u'#9'u'#9'u'#9'u'#9'u'#9'u'#9'u'#9'u'#9'u'#9'u'#9's'#9's'#9's'#9's'#9'u'#9'u'#9'u'#9'u'#9'V'#9'A'#9'A'#9'V'#9'u'#9'A'#9'V'#9'u'#9'u'#9'u'#9'u'#9'u');
+      SB.AppendLine(BuildL336Row('10:00:00', 100.0, 25.0, 0, 20, 0, 0, 400.0, 2500.0));
+      SB.AppendLine(BuildL336Row('10:00:02', 100.0, 25.0, 0, 20, 0, 0, 400.0, 2500.0));
+      SB.AppendLine(BuildL336Row('08:00:00', 100.0, 25.0, 0, 20, 0, 0, 400.0, 2500.0));
+      SB.AppendLine(BuildL336Row('10:00:04', 100.0, 25.0, 0, 20, 0, 0, 400.0, 2500.0));
+      TFile.WriteAllText(LogPath, SB.ToString, Enc);
+    finally
+      SB.Free;
+    end;
+    LogData := LoadAdsTelemetryFile(LogPath);
+    Assert.AreEqual(4.0, LogData.DurationSec, 0.5, 'Corrupted backward HMS must not add +86400 s');
+    Assert.AreEqual(3, LogData.TotalRows, 'Corrupted backward HMS row must be skipped');
+    Assert.AreEqual(2.5, LogData.DcA.MeanCurrentA, 0.05, 'Sustained 2.5 A current in L3_36 must not be zeroed');
+    Assert.AreEqual(100.0, LogData.ActiveMeanPressureMTorr, 0.5, 'Sustained 100 mTorr pressure in L3_36 must not be clipped');
+  finally
+    Enc.Free;
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
   end;
 end;
 

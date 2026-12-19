@@ -18,18 +18,22 @@ $iss      = Join-Path $installerDir 'PVDCalcSetup.iss'
 $guiProj  = Join-Path $repoDir 'PVDCalc.dproj'
 $cliProj  = Join-Path $repoDir 'PVDCalcCLI.dproj'
 $mcpProj  = Join-Path $repoDir 'PVDCalcMCP.dproj'
-$guiExe   = Join-Path $repoDir 'out\bin\PVDCalc.exe'
-$cliExe   = Join-Path $repoDir 'out\bin\PVDCalcCLI.exe'
-$mcpExe   = Join-Path $repoDir 'out\bin\PVDCalcMCP.exe'
+$guiExe   = Join-Path $repoDir 'out\bin\Win64\Release\PVDCalc.exe'
+$cliExe   = Join-Path $repoDir 'out\bin\Win64\Release\PVDCalcCLI.exe'
+$mcpExe   = Join-Path $repoDir 'out\bin\Win64\Release\PVDCalcMCP.exe'
 $helpSrc  = Join-Path $repoDir 'Help'
 $matJson  = Join-Path $repoDir 'data\materials.json'
 $defPvdx  = Join-Path $repoDir 'data\default_ads_c310.pvdx'
+$demosSrc = Join-Path $repoDir 'data\demos'
 $iconFile = Join-Path $repoDir 'Artwork\Windows\AppIcon.ico'
 $licFile  = Join-Path $repoDir 'LICENSE'
 $readme   = Join-Path $repoDir 'README.md'
 
-foreach ($p in @($iss, $guiProj, $cliProj, $mcpProj, $helpSrc, $matJson, $defPvdx, $iconFile, $licFile, $readme)) {
+foreach ($p in @($iss, $guiProj, $cliProj, $mcpProj, $helpSrc, $matJson, $defPvdx, $demosSrc, $iconFile, $licFile, $readme)) {
     if (-not (Test-Path $p)) { throw "Required path not found: $p" }
+}
+if (-not (Get-ChildItem -Path $demosSrc -Filter '*.pvdx')) {
+    throw "No demo .pvdx files found in: $demosSrc"
 }
 
 function Invoke-Delphi([string]$Command, [string]$What) {
@@ -55,6 +59,11 @@ if (-not $SkipBuild) {
 
 foreach ($e in @($guiExe, $cliExe, $mcpExe)) {
     if (-not (Test-Path $e)) { throw "Exe missing (run without -SkipBuild): $e" }
+    $vi = (Get-Item $e).VersionInfo
+    if ($vi.IsDebug) { throw "Refusing to stage Debug binary: $e" }
+    if ($vi.ProductVersion -and ($vi.ProductVersion -ne $AppVersion)) {
+        throw "Version mismatch for ${e}: ProductVersion=$($vi.ProductVersion), expected $AppVersion"
+    }
 }
 
 $stageDir = Join-Path $OutputRoot 'installer-stage'
@@ -68,6 +77,7 @@ Copy-Item $licFile $stageDir
 Copy-Item $readme $stageDir
 Copy-Item $matJson (Join-Path $stageDir 'data')
 Copy-Item $defPvdx (Join-Path $stageDir 'data')
+Copy-Item $demosSrc (Join-Path $stageDir 'data\demos') -Recurse
 Copy-Item $helpSrc (Join-Path $stageDir 'Help') -Recurse
 
 function Resolve-Iscc([string]$Override) {

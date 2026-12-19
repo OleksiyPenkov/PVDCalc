@@ -121,6 +121,38 @@ begin
     Result := S;
 end;
 
+function ResolveCanonicalElementForProject(const ASpeciesName: string;
+  const AProject: TPvdProject): string;
+var
+  S: string;
+begin
+  S := Trim(ASpeciesName);
+  if SameText(S, 'M+') then
+  begin
+    if (Length(AProject.Sources) > 0) and (Trim(AProject.Sources[0].MaterialSymbol) <> '') then
+      Exit(Trim(AProject.Sources[0].MaterialSymbol));
+  end
+  else if SameText(S, 'SheathCX') then
+  begin
+    if AProject.Gas.PressureArMTorr > 0.0 then
+      Exit('Ar');
+    if AProject.Gas.PressureO2MTorr > 0.0 then
+      Exit('O');
+    if AProject.Gas.PressureN2MTorr > 0.0 then
+      Exit('N');
+    Exit('Ar');
+  end;
+  Result := CanonicalElementKey(ASpeciesName);
+end;
+
+function SafeJsonNum(AValue: Double): TJSONNumber; inline;
+begin
+  if IsNan(AValue) or IsInfinite(AValue) then
+    Result := TJSONNumber.Create(0.0)
+  else
+    Result := TJSONNumber.Create(AValue);
+end;
+
 procedure WriteUtf8NoBom(const APath, AContent: string);
 var
   Enc: TUTF8Encoding;
@@ -386,9 +418,9 @@ begin
 
     ProbeObj := TJSONObject.Create;
     ProbeObj.AddPair('name', AProbe.Name);
-    ProbeObj.AddPair('x_mm', TJSONNumber.Create(AProbe.XMm));
-    ProbeObj.AddPair('y_mm', TJSONNumber.Create(AProbe.YMm));
-    ProbeObj.AddPair('radius_mm', TJSONNumber.Create(AProbe.RadiusMm));
+    ProbeObj.AddPair('x_mm', SafeJsonNum(AProbe.XMm));
+    ProbeObj.AddPair('y_mm', SafeJsonNum(AProbe.YMm));
+    ProbeObj.AddPair('radius_mm', SafeJsonNum(AProbe.RadiusMm));
     Root.AddPair('probe', ProbeObj);
 
     SpecArr := TJSONArray.Create;
@@ -397,32 +429,32 @@ begin
       SpecObj := TJSONObject.Create;
       SpecObj.AddPair('species', AProbe.Species[S].SpeciesName);
       SpecObj.AddPair('kind', SpeciesKindToStr(AProbe.Species[S].Kind));
-      SpecObj.AddPair('mass_amu', TJSONNumber.Create(AProbe.Species[S].MassAmu));
+      SpecObj.AddPair('mass_amu', SafeJsonNum(AProbe.Species[S].MassAmu));
       SpecObj.AddPair('charge_sign', TJSONNumber.Create(AProbe.Species[S].ChargeSign));
-      SpecObj.AddPair('flux_mm2_s', TJSONNumber.Create(AProbe.Species[S].FluxMm2S));
-      SpecObj.AddPair('mean_energy_eV', TJSONNumber.Create(AProbe.Species[S].MeanEnergyEv));
-      SpecObj.AddPair('mean_polar_deg', TJSONNumber.Create(RadToDeg(AProbe.Species[S].MeanPolarRad)));
+      SpecObj.AddPair('flux_mm2_s', SafeJsonNum(AProbe.Species[S].FluxMm2S));
+      SpecObj.AddPair('mean_energy_eV', SafeJsonNum(AProbe.Species[S].MeanEnergyEv));
+      SpecObj.AddPair('mean_polar_deg', SafeJsonNum(RadToDeg(AProbe.Species[S].MeanPolarRad)));
       SpecArr.AddElement(SpecObj);
     end;
     Root.AddPair('species_fluxes', SpecArr);
 
     RatiosObj := TJSONObject.Create;
-    RatiosObj.AddPair('ion_to_neutral_Ji_Jn', TJSONNumber.Create(AIonToNeutral));
-    RatiosObj.AddPair('reflected_neutral_ratio', TJSONNumber.Create(AReflRatio));
-    RatiosObj.AddPair('negative_ion_ratio', TJSONNumber.Create(ANegIonRatio));
+    RatiosObj.AddPair('ion_to_neutral_Ji_Jn', SafeJsonNum(AIonToNeutral));
+    RatiosObj.AddPair('reflected_neutral_ratio', SafeJsonNum(AReflRatio));
+    RatiosObj.AddPair('negative_ion_ratio', SafeJsonNum(ANegIonRatio));
     Root.AddPair('ratios', RatiosObj);
 
     StressObj := TJSONObject.Create;
-    StressObj.AddPair('E_dep_eV', TJSONNumber.Create(AEdepEv));
-    StressObj.AddPair('P_star', TJSONNumber.Create(APStar));
+    StressObj.AddPair('E_dep_eV', SafeJsonNum(AEdepEv));
+    StressObj.AddPair('P_star', SafeJsonNum(APStar));
     Root.AddPair('stress_proxies', StressObj);
 
     SheathObj := TJSONObject.Create;
-    SheathObj.AddPair('effective_Vp_V', TJSONNumber.Create(ASheath.EffectiveVpV));
-    SheathObj.AddPair('effective_surf_V', TJSONNumber.Create(ASheath.EffectiveSurfV));
-    SheathObj.AddPair('sheath_drop_V', TJSONNumber.Create(ASheath.SheathDropV));
-    SheathObj.AddPair('sheath_thickness_mm', TJSONNumber.Create(ASheath.SheathThicknessMm));
-    SheathObj.AddPair('q_e_Wcm2', TJSONNumber.Create(ASheath.ElectronHeatingWCm2));
+    SheathObj.AddPair('effective_Vp_V', SafeJsonNum(ASheath.EffectiveVpV));
+    SheathObj.AddPair('effective_surf_V', SafeJsonNum(ASheath.EffectiveSurfV));
+    SheathObj.AddPair('sheath_drop_V', SafeJsonNum(ASheath.SheathDropV));
+    SheathObj.AddPair('sheath_thickness_mm', SafeJsonNum(ASheath.SheathThicknessMm));
+    SheathObj.AddPair('q_e_Wcm2', SafeJsonNum(ASheath.ElectronHeatingWCm2));
     FlagsArr := TJSONArray.Create;
     if sfInsulatingDcClamped in ASheath.Flags then
       FlagsArr.Add('insulating_dc_clamped');
@@ -457,7 +489,7 @@ var
   SB: TStringBuilder;
 begin
   InvFS := TFormatSettings.Invariant;
-  ScriptSeed := (ASeed mod UInt64(800000000)) + 1;
+  ScriptSeed := (ASeed mod UInt64(900000)) + 1;
 
   SetLength(Vars, 7);
   Vars[0].Name := 'N_IMPACTS';
@@ -513,13 +545,17 @@ begin
     SB.AppendLine('');
     SB.AppendLine('timestep 0.001');
     SB.AppendLine('thermo 100');
+    SB.AppendLine('thermo_modify lost ignore');
     SB.AppendLine('');
     SB.AppendLine('label dep_loop');
-    SB.AppendLine('variable v_seed equal ${SEED}+${i_imp}');
+    SB.AppendLine('variable v_seed_raw equal ${SEED}+${i_imp}');
+    SB.AppendLine('variable v_seed format v_seed_raw %.0f');
+    SB.AppendLine('group prior_atoms union all');
     SB.AppendLine('create_atoms ${v_sp} random 1 ${v_seed} dep_region');
-    SB.AppendLine('group newatom region dep_region');
+    SB.AppendLine('group newatom subtract all prior_atoms');
     SB.AppendLine('velocity newatom set ${v_vx} ${v_vy} ${v_vz} units box');
     SB.AppendLine('group newatom delete');
+    SB.AppendLine('group prior_atoms delete');
     SB.AppendLine('run ${STEPS_PER_IMPACT}');
     SB.AppendLine('next v_sp v_vx v_vy v_vz i_imp');
     SB.AppendLine('jump SELF dep_loop');
@@ -593,7 +629,7 @@ begin
   UsedStems := TDictionary<string, Integer>.Create(TIStringComparer.Ordinal);
   JointList := TList<TJointBinEntry>.Create;
   EmittedList := TList<TLammpsImpactRow>.Create;
-  TypeMap := TDictionary<string, Integer>.Create;
+  TypeMap := TDictionary<string, Integer>.Create(TIStringComparer.Ordinal);
   TypeList := TList<TElementTypeInfo>.Create;
   try
     TotalFluxWeight := 0.0;
@@ -722,7 +758,7 @@ begin
       SplitRows := SplitMolecularImpactIfNeeded(RawRows[I], AProject.Simulation.SplitMolecularImpacts);
       for J := 0 to High(SplitRows) do
       begin
-        CanonKey := CanonicalElementKey(SplitRows[J].SpeciesName);
+        CanonKey := ResolveCanonicalElementForProject(SplitRows[J].SpeciesName, AProject);
         if not TypeMap.TryGetValue(CanonKey, TypeId) then
         begin
           TypeId := TypeList.Count + 1;
@@ -741,11 +777,11 @@ begin
     Result.TotalExportedRows := EmittedList.Count;
 
     InvFS := TFormatSettings.Invariant;
-    SBSched := TStringBuilder.Create(EmittedList.Count * 80);
-    SBSp := TStringBuilder.Create(EmittedList.Count * 8);
-    SBVx := TStringBuilder.Create(EmittedList.Count * 16);
-    SBVy := TStringBuilder.Create(EmittedList.Count * 16);
-    SBVz := TStringBuilder.Create(EmittedList.Count * 16);
+    SBSched := TStringBuilder.Create(Integer(Min(Int64(EmittedList.Count) * 80, Int64(16 * 1024 * 1024))));
+    SBSp := TStringBuilder.Create(Integer(Min(Int64(EmittedList.Count) * 8, Int64(4 * 1024 * 1024))));
+    SBVx := TStringBuilder.Create(Integer(Min(Int64(EmittedList.Count) * 16, Int64(4 * 1024 * 1024))));
+    SBVy := TStringBuilder.Create(Integer(Min(Int64(EmittedList.Count) * 16, Int64(4 * 1024 * 1024))));
+    SBVz := TStringBuilder.Create(Integer(Min(Int64(EmittedList.Count) * 16, Int64(4 * 1024 * 1024))));
     try
       SBSched.AppendLine('# index species type_id mass_amu vx_Aps vy_Aps vz_Aps energy_eV theta_deg phi_deg');
       for I := 0 to EmittedList.Count - 1 do

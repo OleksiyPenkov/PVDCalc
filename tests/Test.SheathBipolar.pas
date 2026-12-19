@@ -400,6 +400,12 @@ begin
   ResFloat := SolveBipolarSheath(Inp, 1.0e13, 34569);
   Assert.AreEqual(ExpectedVf, ResFloat.EffectiveSurfV, 1.0e-6);
   Assert.IsFalse(sfInsulatingDcClamped in ResFloat.Flags);
+  Assert.IsTrue(ResFloat.EffectivePosIonFluxMm2S > 0.0);
+  Assert.IsTrue(
+    Abs(ResFloat.ElectronFluxMm2S - ResFloat.EffectivePosIonFluxMm2S) /
+    ResFloat.EffectivePosIonFluxMm2S < 1.0e-5,
+    Format('Floating current imbalance: Je=%.6e Ji=%.6e',
+      [ResFloat.ElectronFluxMm2S, ResFloat.EffectivePosIonFluxMm2S]));
 end;
 
 procedure TSheathBipolarTests.TestInsulatingPulsedDcAndRfZeroThicknessClamp;

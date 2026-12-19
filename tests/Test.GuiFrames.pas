@@ -5,7 +5,7 @@ interface
 uses
   Winapi.Windows,
   System.SysUtils, System.Classes, System.IOUtils, System.StrUtils, System.Math,
-  Vcl.Graphics, Vcl.Forms,
+  Vcl.Graphics, Vcl.Forms, Vcl.Grids,
   DUnitX.TestFramework,
   PVDCalc.Types,
   PVDCalc.Geometry,
@@ -37,6 +37,12 @@ type
     procedure TestSheathViewDisplaysInsulatingAndPositiveBiasDiagnostics;
     [Test]
     procedure TestFitViewRoundTripsBoundsProgressAndApplyCallbacks;
+    [Test]
+    procedure TestFitViewFiltersSetpointControlsByProjectPhysics;
+    [Test]
+    procedure TestSequentialMultiLayerFluxMapAndPerLayerThickness;
+    [Test]
+    procedure TestFluxMapRespectsSubstrateAspectRatioAndSizeChange;
   end;
 
 implementation
@@ -502,6 +508,331 @@ begin
     Assert.AreEqual(-20.0, BladeIn.BladeStartXMm, 1e-6, 'Second project blade start X must match 50 mm substrate');
 
     AssertDockingToFormRecreatesChildHandle(Frame, 'TframeFitView');
+  finally
+    Frame.Free;
+  end;
+end;
+
+procedure TGuiFramesTests.TestFitViewFiltersSetpointControlsByProjectPhysics;
+
+  function FindControlRow(AGrid: TStringGrid; const ACtrlKey: string; ASrcIdx: Integer = -2): Integer;
+  var
+    R, RowSrc: Integer;
+    SrcText: string;
+  begin
+    Result := -1;
+    for R := 1 to AGrid.RowCount - 1 do
+    begin
+      if not SameText(Trim(AGrid.Cells[1, R]), ACtrlKey) then
+        Continue;
+      if ASrcIdx = -2 then
+        Exit(R);
+      SrcText := Trim(AGrid.Cells[2, R]);
+      if SameText(SrcText, 'All') or (SrcText = '-1') then
+        RowSrc := -1
+      else
+        RowSrc := StrToIntDef(SrcText, -99);
+      if RowSrc = ASrcIdx then
+        Exit(R);
+    end;
+  end;
+
+  function CountControlRows(AGrid: TStringGrid; const ACtrlKey: string): Integer;
+  var
+    R: Integer;
+  begin
+    Result := 0;
+    for R := 1 to AGrid.RowCount - 1 do
+      if SameText(Trim(AGrid.Cells[1, R]), ACtrlKey) then
+        Inc(Result);
+  end;
+
+  function GridHasControl(AGrid: TStringGrid; const ACtrlKey: string; ASrcIdx: Integer = -2): Boolean;
+  begin
+    Result := FindControlRow(AGrid, ACtrlKey, ASrcIdx) > 0;
+  end;
+
+  function GridDouble(AGrid: TStringGrid; ACol, ARow: Integer): Double;
+  begin
+    Assert.IsTrue(ARow > 0, 'Control row must exist');
+    Assert.IsTrue(TryStrToFloat(Trim(AGrid.Cells[ACol, ARow]), Result, TFormatSettings.Invariant),
+      Format('Expected numeric cell at (%d,%d), got "%s"', [ACol, ARow, AGrid.Cells[ACol, ARow]]));
+  end;
+
+var
+  DemosDir: string;
+  Proj: TPvdProject;
+  Frame: TframeFitView;
+  Ctrls: TArray<TSetpointControlBound>;
+  Tgt: TProcessSetpointTargets;
+  R, I: Integer;
+  FoundSharedLift, FoundSharedP: Boolean;
+begin
+  DemosDir := ResolveDataDemosDir;
+  Frame := TframeFitView.Create(nil);
+  try
+    Proj := LoadProjectFromFile(TPath.Combine(DemosDir, '03_w_b4c_xray_mirror_sequential.pvdx'));
+    Frame.LoadFromProject(Proj);
+    Assert.AreEqual<Integer>(0, Frame.cmbSetpointScope.ItemIndex,
+      'Multi-source project must default to All Sources (Shared Distance)');
+    Tgt := Frame.BuildSetpointTargets;
+    Assert.IsFalse(Tgt.HasTargetSource, 'All Sources scope must set HasTargetSource=False');
+
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'pressure_Ar_mTorr', -1));
+    Assert.AreEqual<Integer>(1, CountControlRows(Frame.grdSetpointControls, 'lift_z_mm'),
+      'All Sources scope must expose a single shared lift_z_mm row');
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'lift_z_mm', -1),
+      'Shared lift_z_mm must use SrcIdx All');
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'discharge_power_W', 0));
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'ion_current_A', 0));
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'discharge_power_W', 1),
+      'Sequential W/B4C must expose discharge_power_W for source 1 (B4C)');
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'ion_current_A', 1),
+      'Sequential W/B4C must expose ion_current_A for source 1 (B4C)');
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'flow_O2_sccm'),
+      'Inert floating W/B4C must not show flow_O2_sccm');
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'flow_N2_sccm'),
+      'Inert floating W/B4C must not show flow_N2_sccm');
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'bias_V'),
+      'Floating W/B4C must not show bias_V');
+
+    Ctrls := Frame.BuildSetpointControls;
+    FoundSharedLift := False;
+    FoundSharedP := False;
+    for I := 0 to High(Ctrls) do
+    begin
+      if (Ctrls[I].Control = scLiftZMm) and (Ctrls[I].SourceIndex = -1) then
+        FoundSharedLift := True;
+      if (Ctrls[I].Control = scPressureArMTorr) and (Ctrls[I].SourceIndex = -1) then
+        FoundSharedP := True;
+    end;
+    Assert.IsTrue(FoundSharedLift, 'BuildSetpointControls must parse All lift_z_mm as SourceIndex=-1');
+    Assert.IsTrue(FoundSharedP, 'BuildSetpointControls must parse All pressure_Ar_mTorr as SourceIndex=-1');
+
+    R := FindControlRow(Frame.grdSetpointControls, 'pressure_Ar_mTorr', -1);
+    Assert.IsTrue(GridDouble(Frame.grdSetpointControls, 4, R) <= 5.5,
+      'Ar pressure upper bound must scale around 1.5 mTorr');
+    R := FindControlRow(Frame.grdSetpointControls, 'lift_z_mm', -1);
+    Assert.IsTrue(GridDouble(Frame.grdSetpointControls, 3, R) >= 65.0,
+      'Shared lift_z_mm lower bound must clear chimney and shutter');
+    R := FindControlRow(Frame.grdSetpointControls, 'discharge_power_W', 0);
+    Assert.IsTrue(GridDouble(Frame.grdSetpointControls, 3, R) <= 50.0,
+      'W 90 W lower bound must scale down');
+    Assert.IsTrue(GridDouble(Frame.grdSetpointControls, 4, R) <= 250.0,
+      'W 90 W upper bound must scale with target power');
+    R := FindControlRow(Frame.grdSetpointControls, 'discharge_power_W', 1);
+    Assert.IsTrue(GridDouble(Frame.grdSetpointControls, 3, R) >= 100.0,
+      'B4C 300 W lower bound must scale with target power');
+    Assert.IsTrue(GridDouble(Frame.grdSetpointControls, 4, R) >= 600.0,
+      'B4C 300 W upper bound must scale with target power');
+    R := FindControlRow(Frame.grdSetpointControls, 'ion_current_A', 0);
+    Assert.IsTrue(GridDouble(Frame.grdSetpointControls, 4, R) <= 0.6,
+      'W 0.2 A upper bound must scale with target current');
+    R := FindControlRow(Frame.grdSetpointControls, 'ion_current_A', 1);
+    Assert.IsTrue(GridDouble(Frame.grdSetpointControls, 4, R) <= 1.5,
+      'B4C 0.55 A upper bound must scale with target current');
+
+    Frame.cmbSetpointScope.ItemIndex := 1;
+    Frame.cmbSetpointScopeChange(nil);
+    Tgt := Frame.BuildSetpointTargets;
+    Assert.IsTrue(Tgt.HasTargetSource and (Tgt.TargetSourceIndex = 0),
+      'Scope 1 must target source 0 (W)');
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'lift_z_mm', 0));
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'discharge_power_W', 0));
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'ion_current_A', 0));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'lift_z_mm', 1));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'discharge_power_W', 1));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'ion_current_A', 1));
+
+    Frame.cmbSetpointScope.ItemIndex := 2;
+    Frame.cmbSetpointScopeChange(nil);
+    Tgt := Frame.BuildSetpointTargets;
+    Assert.IsTrue(Tgt.HasTargetSource and (Tgt.TargetSourceIndex = 1),
+      'Scope 2 must target source 1 (B4C)');
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'lift_z_mm', 1));
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'discharge_power_W', 1));
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'ion_current_A', 1));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'lift_z_mm', 0));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'discharge_power_W', 0));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'ion_current_A', 0));
+
+    Proj := LoadProjectFromFile(TPath.Combine(DemosDir, '01_ads_c310_sio2_lvf.pvdx'));
+    Frame.LoadFromProject(Proj);
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'flow_O2_sccm'));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'flow_N2_sccm'));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'bias_V'));
+
+    Proj := LoadProjectFromFile(TPath.Combine(DemosDir, '02_tin_reactive_pulsed_bias.pvdx'));
+    Frame.LoadFromProject(Proj);
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'flow_N2_sccm'));
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'bias_V'));
+    Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'flow_O2_sccm'));
+
+    Proj.Reactive.Enabled := True;
+    Proj.Gas.FlowO2Sccm := 4.0;
+    Proj.Gas.FlowN2Sccm := 6.0;
+    Frame.RefreshSetpointControls(Proj);
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'flow_O2_sccm'));
+    Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'flow_N2_sccm'));
+  finally
+    Frame.Free;
+  end;
+end;
+
+procedure TGuiFramesTests.TestSequentialMultiLayerFluxMapAndPerLayerThickness;
+var
+  DemosDir: string;
+  Proj: TPvdProject;
+  Pipe: TPvdGuiPipelineResult;
+  Frame: TframeFluxMap;
+  I, R: Integer;
+  SumW, SumB4C: Double;
+  FoundW, FoundB4C: Boolean;
+begin
+  DemosDir := ResolveDataDemosDir;
+  Proj := LoadProjectFromFile(TPath.Combine(DemosDir, '03_w_b4c_xray_mirror_sequential.pvdx'));
+  Proj.Simulation.NumParticles := 10000;
+  Proj.Simulation.GridNx := 16;
+  Proj.Simulation.GridNy := 16;
+  Proj.MdProbes := nil;
+
+  Pipe := RunGuiForwardPipeline(Proj, '', False);
+  Assert.AreEqual(2, Integer(Length(Pipe.Transport.SourceThicknessAngstrom)),
+    'Sequential W/B4C must produce 2 per-layer thickness maps');
+
+  SumW := 0.0;
+  SumB4C := 0.0;
+  for I := 0 to High(Pipe.Transport.ThicknessAngstrom) do
+  begin
+    SumW := SumW + Pipe.Transport.SourceThicknessAngstrom[0][I];
+    SumB4C := SumB4C + Pipe.Transport.SourceThicknessAngstrom[1][I];
+    Assert.AreEqual(Pipe.Transport.ThicknessAngstrom[I],
+      Pipe.Transport.SourceThicknessAngstrom[0][I] + Pipe.Transport.SourceThicknessAngstrom[1][I],
+      1e-9, 'Per-layer thicknesses must sum to total thickness');
+  end;
+  Assert.IsTrue((SumW / Length(Pipe.Transport.ThicknessAngstrom)) > 0.1, 'W layer mean thickness must be > 0.1 A');
+  Assert.IsTrue((SumB4C / Length(Pipe.Transport.ThicknessAngstrom)) > 0.1, 'B4C layer mean thickness must be > 0.1 A');
+
+  Frame := TframeFluxMap.Create(nil);
+  try
+    Frame.BindPipelineResult(Pipe);
+    Assert.AreEqual(3, Frame.cmbLayer.Items.Count, 'cmbLayer must list Total + 2 layers');
+    Assert.IsTrue(Frame.cmbLayer.Enabled, 'cmbLayer must be enabled for multi-source thickness view');
+    Assert.AreEqual('All Layers (Total)', Frame.cmbLayer.Items[0]);
+    Assert.IsTrue(ContainsText(Frame.cmbLayer.Items[1], 'DC_B_W_4in'));
+    Assert.IsTrue(ContainsText(Frame.cmbLayer.Items[2], 'DC_B_B4C_4in'));
+
+    FoundW := False;
+    FoundB4C := False;
+    for R := 1 to Frame.grdFluxStats.RowCount - 1 do
+    begin
+      if ContainsText(Frame.grdFluxStats.Cells[0, R], 'DC_B_W_4in') then
+        FoundW := True;
+      if ContainsText(Frame.grdFluxStats.Cells[0, R], 'DC_B_B4C_4in') then
+        FoundB4C := True;
+    end;
+    Assert.IsTrue(FoundW and FoundB4C, 'grdFluxStats must report both W and B4C layers');
+
+    Frame.SelectLayer(1);
+    AssertValidBitmap(Frame.HeatmapBitmap, 'W layer heatmap');
+    Frame.SelectLayer(2);
+    AssertValidBitmap(Frame.HeatmapBitmap, 'B4C layer heatmap');
+  finally
+    Frame.Free;
+  end;
+end;
+
+procedure TGuiFramesTests.TestFluxMapRespectsSubstrateAspectRatioAndSizeChange;
+
+  function MakeUniformPipe(AWx, AWy: Double): TPvdGuiPipelineResult;
+  var
+    I: Integer;
+  begin
+    Result := Default(TPvdGuiPipelineResult);
+    Result.Project := CreateDefaultAdsC310Project;
+    Result.Project.MdProbes := nil;
+    Result.Project.Substrate.WidthXMm := AWx;
+    Result.Project.Substrate.WidthYMm := AWy;
+    Result.Project.Chamber.SubstrateWidthXMm := AWx;
+    Result.Project.Chamber.SubstrateWidthYMm := AWy;
+    Result.Transport.GridNx := 16;
+    Result.Transport.GridNy := 16;
+    SetLength(Result.Transport.ThicknessAngstrom, 256);
+    for I := 0 to 255 do
+      Result.Transport.ThicknessAngstrom[I] := 50.0;
+  end;
+
+  procedure MeasureHeatmapExtent(ABmp: TBitmap; out AWidthPx, AHeightPx: Integer);
+  var
+    MinX, MaxX, MinY, MaxY, MidX, MidY: Integer;
+
+    function IsHeatmapPixel(AX, AY: Integer): Boolean;
+    var
+      Row: PByteArray;
+      B, G, R: Byte;
+    begin
+      Row := ABmp.ScanLine[AY];
+      B := Row[3 * AX];
+      G := Row[3 * AX + 1];
+      R := Row[3 * AX + 2];
+      Result := (Abs(Integer(R) - Integer(G)) > 15) or (Abs(Integer(G) - Integer(B)) > 15);
+    end;
+
+  begin
+    MidY := ABmp.Height div 2;
+    MidX := 66 + (ABmp.Width - 170) div 2;
+    MinX := MidX;
+    while (MinX > 0) and IsHeatmapPixel(MinX, MidY) do
+      Dec(MinX);
+    MaxX := MidX;
+    while (MaxX < ABmp.Width - 1) and IsHeatmapPixel(MaxX, MidY) do
+      Inc(MaxX);
+    MinY := MidY;
+    while (MinY > 0) and IsHeatmapPixel(MidX, MinY) do
+      Dec(MinY);
+    MaxY := MidY;
+    while (MaxY < ABmp.Height - 1) and IsHeatmapPixel(MidX, MaxY) do
+      Inc(MaxY);
+    AWidthPx := Max(0, MaxX - MinX - 1);
+    AHeightPx := Max(0, MaxY - MinY - 1);
+  end;
+
+var
+  PipeTall, PipeWide: TPvdGuiPipelineResult;
+  BmpTall, BmpWide: TBitmap;
+  WTall, HTall, WWide, HWide, R: Integer;
+  Frame: TframeFluxMap;
+  FoundSize: Boolean;
+begin
+  PipeTall := MakeUniformPipe(25.0, 70.0);
+  PipeWide := MakeUniformPipe(70.0, 25.0);
+  BmpTall := RenderFluxMapBitmap(PipeTall, fmfThicknessA, 0, 800, 420);
+  BmpWide := RenderFluxMapBitmap(PipeWide, fmfThicknessA, 0, 800, 420);
+  try
+    MeasureHeatmapExtent(BmpTall, WTall, HTall);
+    MeasureHeatmapExtent(BmpWide, WWide, HWide);
+    Assert.IsTrue((WTall > 50) and (HTall > 100), Format('Tall heatmap extent too small: %dx%d', [WTall, HTall]));
+    Assert.IsTrue(WTall < HTall, Format('25x70 substrate must render taller than wide, got %dx%d', [WTall, HTall]));
+    Assert.AreEqual(25.0 / 70.0, WTall / HTall, 0.08, '25x70 aspect ratio mismatch');
+
+    Assert.IsTrue((WWide > 100) and (HWide > 50), Format('Wide heatmap extent too small: %dx%d', [WWide, HWide]));
+    Assert.IsTrue(WWide > HWide, Format('70x25 substrate must render wider than tall, got %dx%d', [WWide, HWide]));
+    Assert.AreEqual(70.0 / 25.0, WWide / HWide, 0.15, '70x25 aspect ratio mismatch');
+  finally
+    BmpWide.Free;
+    BmpTall.Free;
+  end;
+
+  Frame := TframeFluxMap.Create(nil);
+  try
+    Frame.BindPipelineResult(PipeTall);
+    FoundSize := False;
+    for R := 1 to Frame.grdFluxStats.RowCount - 1 do
+      if ContainsText(Frame.grdFluxStats.Cells[0, R], 'Substrate (mm)') and
+         ContainsText(Frame.grdFluxStats.Cells[1, R], '25') and
+         ContainsText(Frame.grdFluxStats.Cells[1, R], '70') then
+        FoundSize := True;
+    Assert.IsTrue(FoundSize, 'grdFluxStats must display 25 x 70 mm substrate dimensions');
   finally
     Frame.Free;
   end;

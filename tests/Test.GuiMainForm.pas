@@ -25,6 +25,8 @@ type
     [Test]
     procedure TestMainFormDfmInstantiationIconsAndPresetLoad;
     [Test]
+    procedure TestDemoProjectsSeedingValidationAndMenu;
+    [Test]
     procedure TestMainFormMultiSourceAndCalibrationProjectRoundTrip;
     [Test]
     procedure TestMainFormBladeRotateInterlockAndAsyncRunCloseNoLeaks;
@@ -90,6 +92,8 @@ begin
     Assert.AreEqual(14, F.icMain.Count, 'icMain must embed 14 icons');
     Assert.AreEqual(14, F.vilToolbar.Count, 'vilToolbar must expose 14 icons');
     Assert.AreEqual(14, F.vilMenu.Count, 'vilMenu must expose 14 icons');
+    Assert.IsNotNull(F.stsProgress, 'stsProgress must be instantiated from DFM');
+    Assert.IsFalse(F.stsProgress.Visible, 'stsProgress must start hidden when idle');
 
     Proj := F.BuildProjectFromUI;
     Assert.AreEqual('ADS C310 4-inch SiO2 LVF Preset', Proj.Name,
@@ -118,6 +122,91 @@ begin
     Assert.IsTrue(TfrmMain.ResolveHelpIndexPath <> '', 'ResolveHelpIndexPath must return non-empty path');
   finally
     F.Free;
+  end;
+end;
+
+procedure TGuiMainFormTests.TestDemoProjectsSeedingValidationAndMenu;
+const
+  EXPECTED_DEMOS: array[0..4] of string = (
+    '01_ads_c310_sio2_lvf.pvdx',
+    '02_tin_reactive_pulsed_bias.pvdx',
+    '03_w_b4c_xray_mirror_sequential.pvdx',
+    '04_cu_high_rate_dc_magnetron.pvdx',
+    '05_tialn_confocal_cosputter.pvdx'
+  );
+var
+  SrcDemosDir, TempDir, SentinelPath, EditedText, ReturnedDir, ExpectedFile: string;
+  Entries, SeededEntries: TArray<TDemoProjectEntry>;
+  Entry: TDemoProjectEntry;
+  Proj, ClickedProj: TPvdProject;
+  Errors: TArray<string>;
+  F: TfrmMain;
+  Found: Boolean;
+begin
+  SrcDemosDir := ResolveDataDemosDir;
+  Assert.IsTrue(TDirectory.Exists(SrcDemosDir), 'Source demos dir must exist: ' + SrcDemosDir);
+
+  Entries := ListDemoProjects(SrcDemosDir);
+  Assert.IsTrue(Length(Entries) >= 5, 'Expected at least 5 curated demo projects');
+
+  for ExpectedFile in EXPECTED_DEMOS do
+  begin
+    Found := False;
+    for Entry in Entries do
+      if SameText(Entry.FileName, ExpectedFile) then
+      begin
+        Found := True;
+        Break;
+      end;
+    Assert.IsTrue(Found, 'Missing curated demo file: ' + ExpectedFile);
+  end;
+
+  for Entry in Entries do
+  begin
+    Proj := LoadProjectFromFile(Entry.FilePath);
+    Assert.IsTrue(ValidateProject(Proj, Errors),
+      Format('Demo %s failed validation: %s', [Entry.FileName, string.Join('; ', Errors)]));
+  end;
+
+  TempDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcDemosSeedTest_' + TGUID.NewGuid.ToString);
+  try
+    ReturnedDir := EnsureUserDemosSeeded(TempDir);
+    Assert.IsTrue(SameText(TPath.GetFullPath(TempDir), TPath.GetFullPath(ReturnedDir)));
+    Assert.IsTrue(TDirectory.Exists(TempDir));
+
+    SeededEntries := ListDemoProjects(TempDir);
+    Assert.AreEqual(Length(Entries), Length(SeededEntries), 'All demos must be seeded into empty dir');
+
+    SentinelPath := TPath.Combine(TempDir, EXPECTED_DEMOS[0]);
+    Proj := LoadProjectFromFile(SentinelPath);
+    Proj.Name := 'USER_EDITED_DEMO_SENTINEL';
+    SaveProjectToFile(Proj, SentinelPath);
+    EditedText := TFile.ReadAllText(SentinelPath, TEncoding.UTF8);
+
+    EnsureUserDemosSeeded(TempDir);
+    Assert.AreEqual(EditedText, TFile.ReadAllText(SentinelPath, TEncoding.UTF8),
+      'EnsureUserDemosSeeded must not overwrite existing user-edited demo files');
+
+    F := TfrmMain.Create(nil);
+    try
+      Assert.IsTrue(F.mniDemoProjects.Count >= 5, 'mniDemoProjects must list at least 5 demos');
+      Assert.IsTrue(TDirectory.Exists(F.DemosDir), 'F.DemosDir must exist');
+      Assert.IsTrue(SameText(F.dlgOpenProject.InitialDir, F.DemosDir),
+        'dlgOpenProject.InitialDir must default to DemosDir');
+
+      F.mniDemoProjects.Items[1].Click;
+      ClickedProj := F.BuildProjectFromUI;
+      SeededEntries := ListDemoProjects(F.DemosDir);
+      Assert.AreEqual(SeededEntries[1].DisplayName, ClickedProj.Name,
+        'Clicking Demo Projects menu item must load that demo into UI');
+      Assert.IsTrue(SameText(SeededEntries[1].FilePath, F.CurrentProjectPath),
+        'CurrentProjectPath must match clicked demo path');
+    finally
+      F.Free;
+    end;
+  finally
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
   end;
 end;
 

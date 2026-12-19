@@ -123,6 +123,8 @@ type
     HasTargetIonToNeutral: Boolean;
     TargetIonToNeutralRatio: Double;
     IonToNeutralWeight: Double;
+    HasTargetSource: Boolean;
+    TargetSourceIndex: Integer;
   end;
 
   TProcessSetpointsOptimizeResult = record
@@ -145,6 +147,10 @@ procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
   APressureN2Pa: Double; var ATransport: TTransportResult;
   ASourceIdx: Integer = 0);
 
+procedure ApplySheathResputteringForProject(const AProject: TPvdProject;
+  const AMats: TArray<TMaterialEntry>; ATotalPowerW, APressureArPa,
+  APressureO2Pa, APressureN2Pa: Double; var ATransport: TTransportResult);
+
 function ApplyFitVectorToProject(const ABase: TPvdProject;
   const ABounds: TArray<TFitParamBound>; const AX: TArray<Double>): TPvdProject;
 
@@ -154,13 +160,16 @@ function FitChamberParameters(const AProject: TPvdProject;
 
 function OptimizeBladeRampNNLS(const AProject: TPvdProject;
   const AInput: TBladeRampOptimizeInput;
-  const APrecomputedPackets: TArray<TBladePlanePacket> = nil): TBladeRampOptimizeResult;
+  const APrecomputedPackets: TArray<TBladePlanePacket> = nil;
+  const AProjectDir: string = '';
+  ATerminated: PInteger = nil): TBladeRampOptimizeResult;
 
 function OptimizeProcessSetpoints(const AProject: TPvdProject;
   const AControls: TArray<TSetpointControlBound>;
   const ATargets: TProcessSetpointTargets;
   AProgress: TLfpsoProgressProc = nil;
-  ATerminated: PInteger = nil): TProcessSetpointsOptimizeResult;
+  ATerminated: PInteger = nil;
+  const AProjectDir: string = ''): TProcessSetpointsOptimizeResult;
 
 implementation
 
@@ -486,10 +495,11 @@ procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
   APressureN2Pa: Double; var ATransport: TTransportResult;
   ASourceIdx: Integer);
 var
-  GridNx, GridNy, NumCells, Ix, Iy, I, RIdx, K, SrcIdx: Integer;
+  GridNx, GridNy, NumCells, Ix, Iy, I, RIdx, K, S, SrcIdx: Integer;
   WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp: Double;
   DepTimeSec, MeanMetalFlux, VmM, VmO, VmN, UsM, UsO, UsN: Double;
   ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux: Double;
+  OldThick, NewThick, ScaleLayer: Double;
   SheathIn: TSheathInput;
   RingRadii: TArray<Double>;
   RingSheaths: TArray<TSheathResult>;
@@ -544,7 +554,7 @@ begin
     RingRadii[RIdx] := RMax * (RIdx / (RESPUTTER_RADIAL_RINGS - 1));
     SheathIn.RadialOffsetMm := RingRadii[RIdx];
     RingSheaths[RIdx] := SolveBipolarSheath(SheathIn, MeanMetalFlux,
-      SeedBase xor (UInt64(RIdx + 1) * UInt64($9E3779B97F4A7C15)));
+      DeriveStreamSeed(SeedBase, UInt64(RIdx + 1)));
   end;
 
   ComputeFilmMolarVolumes(AMat, VmM, VmO, VmN, UsM, UsO, UsN);
@@ -592,10 +602,116 @@ begin
           Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff);
 
       if ResputFlux > 0.0 then
-        ATransport.ThicknessAngstrom[I] := Max(0.0,
-          ATransport.ThicknessAngstrom[I] - ResputFlux * DepTimeSec * AtomVolEff);
+      begin
+        OldThick := ATransport.ThicknessAngstrom[I];
+        NewThick := Max(0.0, OldThick - ResputFlux * DepTimeSec * AtomVolEff);
+        ATransport.ThicknessAngstrom[I] := NewThick;
+        if OldThick > 0.0 then
+        begin
+          ScaleLayer := NewThick / OldThick;
+          for S := 0 to High(ATransport.SourceThicknessAngstrom) do
+            if I <= High(ATransport.SourceThicknessAngstrom[S]) then
+              ATransport.SourceThicknessAngstrom[S][I] :=
+                ATransport.SourceThicknessAngstrom[S][I] * ScaleLayer;
+        end;
+      end;
     end;
   end;
+end;
+
+procedure ApplySheathResputteringForProject(const AProject: TPvdProject;
+  const AMats: TArray<TMaterialEntry>; ATotalPowerW, APressureArPa,
+  APressureO2Pa, APressureN2Pa: Double; var ATransport: TTransportResult);
+var
+  S, I, NumCells: Integer;
+  SumW, W, EffZ, EffMass, EffUs, EffOxUs, EffNitUs, EffDensity, EffOxD, EffNitD: Double;
+  EffMat: TMaterialEntry;
+  SavedThick, TotalThick: TArray<Double>;
+  LayerTransport: TTransportResult;
+  SrcPower: Double;
+begin
+  if (not AProject.Substrate.IncludeIonBiasResputtering) or
+     (Length(AProject.Sources) = 0) or (Length(AMats) = 0) then
+    Exit;
+
+  if Length(AProject.Sources) = 1 then
+  begin
+    ApplySheathIonResputteringToMap(AProject, AMats[0], ATotalPowerW,
+      APressureArPa, APressureO2Pa, APressureN2Pa, ATransport, 0);
+    Exit;
+  end;
+
+  NumCells := Length(ATransport.ThicknessAngstrom);
+  if (AProject.SourceMode = srmSequential) and
+     (Length(ATransport.SourceThicknessAngstrom) = Length(AProject.Sources)) then
+  begin
+    SetLength(TotalThick, NumCells);
+    for I := 0 to NumCells - 1 do
+      TotalThick[I] := 0.0;
+    for S := 0 to High(AProject.Sources) do
+    begin
+      if (S > High(AMats)) or (Length(ATransport.SourceThicknessAngstrom[S]) <> NumCells) then
+        Continue;
+      LayerTransport := ATransport;
+      LayerTransport.ThicknessAngstrom := Copy(ATransport.SourceThicknessAngstrom[S]);
+      LayerTransport.SourceThicknessAngstrom := nil;
+      if AProject.Sources[S].DischargePowerW > 0.0 then
+        SrcPower := AProject.Sources[S].DischargePowerW
+      else
+        SrcPower := ATotalPowerW / Length(AProject.Sources);
+      ApplySheathIonResputteringToMap(AProject, AMats[S], SrcPower,
+        APressureArPa, APressureO2Pa, APressureN2Pa, LayerTransport, S);
+      ATransport.SourceThicknessAngstrom[S] := LayerTransport.ThicknessAngstrom;
+      for I := 0 to NumCells - 1 do
+        TotalThick[I] := TotalThick[I] + LayerTransport.ThicknessAngstrom[I];
+    end;
+    ATransport.ThicknessAngstrom := TotalThick;
+    Exit;
+  end;
+
+  SavedThick := Copy(ATransport.ThicknessAngstrom);
+  SumW := 0.0;
+  EffZ := 0.0;
+  EffMass := 0.0;
+  EffUs := 0.0;
+  EffOxUs := 0.0;
+  EffNitUs := 0.0;
+  EffDensity := 0.0;
+  EffOxD := 0.0;
+  EffNitD := 0.0;
+  for S := 0 to Min(High(AProject.Sources), High(AMats)) do
+  begin
+    W := Max(0.0, AProject.Sources[S].DischargePowerW);
+    if W <= 0.0 then
+      W := Max(1.0, AProject.Sources[S].IonCurrentA);
+    SumW := SumW + W;
+    EffZ := EffZ + W * AMats[S].AtomicNumberZ;
+    EffMass := EffMass + W * AMats[S].MassAmu;
+    EffUs := EffUs + W * AMats[S].SurfaceBindingEv;
+    EffOxUs := EffOxUs + W * AMats[S].Oxide.SurfaceBindingEv;
+    EffNitUs := EffNitUs + W * AMats[S].Nitride.SurfaceBindingEv;
+    EffDensity := EffDensity + W * AMats[S].DensityGcm3;
+    EffOxD := EffOxD + W * AMats[S].Oxide.DensityGcm3;
+    EffNitD := EffNitD + W * AMats[S].Nitride.DensityGcm3;
+  end;
+  EffMat := AMats[0];
+  if SumW > 0.0 then
+  begin
+    EffMat.AtomicNumberZ := Max(1, Round(EffZ / SumW));
+    EffMat.MassAmu := EffMass / SumW;
+    EffMat.SurfaceBindingEv := EffUs / SumW;
+    EffMat.Oxide.SurfaceBindingEv := EffOxUs / SumW;
+    EffMat.Nitride.SurfaceBindingEv := EffNitUs / SumW;
+    EffMat.DensityGcm3 := EffDensity / SumW;
+    EffMat.Oxide.DensityGcm3 := EffOxD / SumW;
+    EffMat.Nitride.DensityGcm3 := EffNitD / SumW;
+  end;
+  ApplySheathIonResputteringToMap(AProject, EffMat, ATotalPowerW,
+    APressureArPa, APressureO2Pa, APressureN2Pa, ATransport, 0);
+  if Length(SavedThick) = NumCells then
+    for I := 0 to NumCells - 1 do
+      if SavedThick[I] <= 0.0 then
+        ATransport.ThicknessAngstrom[I] := 0.0;
 end;
 
 procedure ApplySingleFitParam(var AProj: TPvdProject; const ABound: TFitParamBound;
@@ -1235,9 +1351,11 @@ var
   var
     PIdx: Integer;
     IterBest: Double;
+    HasFinite: Boolean;
   begin
     AImproved := False;
     IterBest := MaxDouble;
+    HasFinite := False;
     WorstCost := 0.0;
     BestIdx := -1;
 
@@ -1245,6 +1363,9 @@ var
     begin
       if IsNan(Costs[PIdx]) or IsInfinite(Costs[PIdx]) then
         Continue;
+      if (not HasFinite) or (Costs[PIdx] > WorstCost) then
+        WorstCost := Costs[PIdx];
+      HasFinite := True;
       if Costs[PIdx] < PBestCosts[PIdx] then
       begin
         PBestCosts[PIdx] := Costs[PIdx];
@@ -1255,8 +1376,6 @@ var
         IterBest := Costs[PIdx];
         BestIdx := PIdx;
       end;
-      if Costs[PIdx] > WorstCost then
-        WorstCost := Costs[PIdx];
     end;
 
     if (BestIdx >= 0) and (IterBest < GBestCost) then
@@ -1384,9 +1503,11 @@ begin
     if not IsTerminated then
     begin
       EvaluatePopulation;
+      ScoreAndUpdateBests(Improved);
       if not IsTerminated then
       begin
-        ScoreAndUpdateBests(Improved);
+        if ABestCost >= MaxDouble * 0.5 then
+          raise EPvdOptimizeError.Create('All LFPSO candidate evaluations returned non-finite costs');
         Diversity := CalcDiversity;
         ReportProgress(0);
 
@@ -1419,9 +1540,9 @@ begin
             UpdateLfpsoStep;
 
           EvaluatePopulation;
+          ScoreAndUpdateBests(Improved);
           if IsTerminated then
             Break;
-          ScoreAndUpdateBests(Improved);
           Diversity := CalcDiversity;
           WasShaken := False;
 
@@ -2178,7 +2299,7 @@ begin
 
       Item := Default(TLoadedCalDataset);
       Item.Spec := Spec;
-      Item.DatasetSeed := ABaseSeed xor (UInt64(EnabledIdx + 1) * UInt64($9E3779B97F4A7C15));
+      Item.DatasetSeed := DeriveStreamSeed(ABaseSeed, UInt64(EnabledIdx + 1));
       Inc(EnabledIdx);
 
       Item.ResolvedSourceIdx := 0;
@@ -2637,7 +2758,7 @@ begin
 end;
 
 procedure ProjectSegmentAccelerationBounds(const ADx: TArray<Double>;
-  AMaxAccelMmPerS2: Double; var ATau: TArray<Double>);
+  AMaxAccelMmPerS2: Double; const ATauHi: TArray<Double>; var ATau: TArray<Double>);
 var
   M, Sweep, J: Integer;
   Changed: Boolean;
@@ -2645,7 +2766,7 @@ var
   procedure RelaxJunction(AJ: Integer);
   var
     SlowIdx, FastIdx: Integer;
-    VPrev, VCurr, Accel, LFast, VSlow, TSlow, AQuad, BQuad, CQuad, Disc, TRoot: Double;
+    VPrev, VCurr, Accel, LFast, VSlow, TSlow, AQuad, BQuad, CQuad, Disc, TRoot, NewTau: Double;
   begin
     VPrev := ADx[AJ - 1] / ATau[AJ - 1];
     VCurr := ADx[AJ] / ATau[AJ];
@@ -2675,8 +2796,14 @@ var
     TRoot := (-BQuad + Sqrt(Disc)) / (2.0 * AQuad);
     if TRoot > ATau[FastIdx] then
     begin
-      ATau[FastIdx] := TRoot * (1.0 + 1.0e-9);
-      Changed := True;
+      NewTau := TRoot * (1.0 + 1.0e-9);
+      if (FastIdx <= High(ATauHi)) and (ATauHi[FastIdx] < 1.0e29) and (NewTau > ATauHi[FastIdx]) then
+        NewTau := ATauHi[FastIdx];
+      if NewTau > ATau[FastIdx] then
+      begin
+        ATau[FastIdx] := NewTau;
+        Changed := True;
+      end;
     end;
   end;
 
@@ -2719,7 +2846,9 @@ end;
 
 function OptimizeBladeRampNNLS(const AProject: TPvdProject;
   const AInput: TBladeRampOptimizeInput;
-  const APrecomputedPackets: TArray<TBladePlanePacket>): TBladeRampOptimizeResult;
+  const APrecomputedPackets: TArray<TBladePlanePacket>;
+  const AProjectDir: string;
+  ATerminated: PInteger): TBladeRampOptimizeResult;
 var
   Stopwatch: TStopwatch;
   MatLib: TMaterialLibrary;
@@ -2745,6 +2874,8 @@ var
   ChunkIdx, NumChunks: Integer;
   TotalGpuParticles, ParticlesPerChunk: Int64;
   DtPrev, DtCurr, VPrev, VCurr, Accel: Double;
+  BaseSeed: UInt64;
+  Errors: TArray<string>;
 begin
   Stopwatch := TStopwatch.StartNew;
   Result := Default(TBladeRampOptimizeResult);
@@ -2762,14 +2893,21 @@ begin
   M := AInput.NumSegments;
   if M < 1 then
     raise EPvdOptimizeError.Create('NumSegments must be >= 1');
-  if AInput.MaxSpeedMmPerS <= 0.0 then
-    raise EPvdOptimizeError.Create('MaxSpeedMmPerS must be positive');
-  if (AInput.MinSpeedMmPerS < 0.0) or (AInput.MinSpeedMmPerS > AInput.MaxSpeedMmPerS) then
-    raise EPvdOptimizeError.Create('MinSpeedMmPerS must be in [0, MaxSpeedMmPerS]');
-  if AInput.MaxAccelMmPerS2 < 0.0 then
-    raise EPvdOptimizeError.Create('MaxAccelMmPerS2 must be non-negative');
-  if AInput.StepPitchMm < 0.0 then
-    raise EPvdOptimizeError.Create('StepPitchMm must be non-negative');
+  if (not IsFiniteNum(AInput.MaxSpeedMmPerS)) or (AInput.MaxSpeedMmPerS <= 0.0) then
+    raise EPvdOptimizeError.Create('MaxSpeedMmPerS must be finite and positive');
+  if (not IsFiniteNum(AInput.MinSpeedMmPerS)) or (AInput.MinSpeedMmPerS < 0.0) or (AInput.MinSpeedMmPerS > AInput.MaxSpeedMmPerS) then
+    raise EPvdOptimizeError.Create('MinSpeedMmPerS must be finite and in [0, MaxSpeedMmPerS]');
+  if (not IsFiniteNum(AInput.MaxAccelMmPerS2)) or (AInput.MaxAccelMmPerS2 < 0.0) then
+    raise EPvdOptimizeError.Create('MaxAccelMmPerS2 must be finite and non-negative');
+  if (not IsFiniteNum(AInput.StepPitchMm)) or (AInput.StepPitchMm < 0.0) then
+    raise EPvdOptimizeError.Create('StepPitchMm must be finite and non-negative');
+  if (not IsFiniteNum(AInput.SmoothnessLambda)) or (AInput.SmoothnessLambda < 0.0) then
+    raise EPvdOptimizeError.Create('SmoothnessLambda must be finite and non-negative');
+  if (not IsFiniteNum(AInput.BladeStartXMm)) or (not IsFiniteNum(AInput.BladeEndXMm)) then
+    raise EPvdOptimizeError.Create('Blade start/end coordinates must be finite');
+  for I := 0 to NTargets - 1 do
+    if (not IsFiniteNum(AInput.TargetXMm[I])) or (not IsFiniteNum(AInput.TargetThicknessAngstrom[I])) then
+      raise EPvdOptimizeError.Create('Blade ramp target profile contains non-finite values');
 
   Pitch := AInput.StepPitchMm;
   if Pitch <= 0.0 then
@@ -2778,6 +2916,8 @@ begin
   if MaxAccel <= 0.0 then
     MaxAccel := 1.0e9;
 
+  if (Abs(AInput.BladeStartXMm / Pitch) > 1.0e8) or (Abs(AInput.BladeEndXMm / Pitch) > 1.0e8) then
+    raise EPvdOptimizeError.Create('Blade coordinates exceed integer step range for the given StepPitchMm');
   StartStep := Round(AInput.BladeStartXMm / Pitch);
   EndStep := Round(AInput.BladeEndXMm / Pitch);
   if Abs(EndStep - StartStep) < M then
@@ -2820,6 +2960,10 @@ begin
   end
   else
   begin
+    if not ValidateProject(AProject, Errors) then
+      raise EPvdOptimizeError.Create(String.Join('; ', Errors));
+    if Length(AProject.Sources) = 0 then
+      raise EPvdOptimizeError.Create('blade_ramp requires at least one source');
     MatLib := TMaterialLibrary.Create;
     try
       MatLib.LoadFromFile(ResolveDataFilePath('materials.json'));
@@ -2842,6 +2986,11 @@ begin
       ProjCopy.Simulation.DepositionTimeSec := 1.0;
     TRef := ProjCopy.Simulation.DepositionTimeSec;
 
+    if ProjCopy.Simulation.Seed = 0 then
+      BaseSeed := 42
+    else
+      BaseSeed := ProjCopy.Simulation.Seed;
+
     if ProjCopy.Simulation.UseGPU then
     begin
       if TGpuTransportEvaluator.Available(DummyDev, DummyErr) then
@@ -2856,11 +3005,16 @@ begin
             GpuEval := TGpuTransportEvaluator.Create;
             for ChunkIdx := 0 to NumChunks - 1 do
             begin
-              Cfg := BuildTransportFromProject(ProjCopy, Mats, '',
+              if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
+                Exit;
+              Cfg := BuildTransportFromProject(ProjCopy, Mats, AProjectDir,
                 ParticlesPerChunk,
-                IfThen(ProjCopy.Simulation.Seed = 0, 42, ProjCopy.Simulation.Seed) + UInt64(ChunkIdx),
+                DeriveStreamSeed(BaseSeed, UInt64(ChunkIdx)),
                 1, BergStates, PArPa, PO2Pa, PN2Pa, TotalPowerW);
+              Cfg.CancelFlag := ATerminated;
               TrRes := GpuEval.RunTransport(Cfg);
+              if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
+                Exit;
               for K := 0 to High(TrRes.BladePackets) do
               begin
                 Pkt := TrRes.BladePackets[K];
@@ -2899,16 +3053,22 @@ begin
       end;
     end;
 
+    if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
+      Exit;
+
     if Length(Packets) = 0 then
     begin
       Result.DeviceUsed := 'CPU';
       if ProjCopy.Simulation.NumParticles < 8000000 then
         ProjCopy.Simulation.NumParticles := 8000000;
-      Cfg := BuildTransportFromProject(ProjCopy, Mats, '',
+      Cfg := BuildTransportFromProject(ProjCopy, Mats, AProjectDir,
         ProjCopy.Simulation.NumParticles,
-        IfThen(ProjCopy.Simulation.Seed = 0, 42, ProjCopy.Simulation.Seed),
+        BaseSeed,
         ProjCopy.Simulation.NumThreads, BergStates, PArPa, PO2Pa, PN2Pa, TotalPowerW);
+      Cfg.CancelFlag := ATerminated;
       TrRes := RunTransportMC(Cfg);
+      if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
+        Exit;
       Packets := TrRes.BladePackets;
     end;
   end;
@@ -3069,7 +3229,7 @@ begin
   SolveBoxQpActiveSet(HMat, GVec, TauLo, TauHi, Tau);
   for I := 0 to M - 1 do
     Tau[I] := Max(Tau[I], TauLo[I] * (1.0 + 1.0e-9));
-  ProjectSegmentAccelerationBounds(SegDx, MaxAccel, Tau);
+  ProjectSegmentAccelerationBounds(SegDx, MaxAccel, TauHi, Tau);
 
   SetLength(Result.Trajectory.TimesSec, M + 1);
   SetLength(Result.Trajectory.BladePosXMm, M + 1);
@@ -3151,30 +3311,68 @@ begin
 end;
 
 function ApplyControlsToProject(const ABase: TPvdProject;
+  const AMats: TArray<TMaterialEntry>;
   const AControls: TArray<TSetpointControlBound>;
   const AX: TArray<Double>): TPvdProject;
 var
-  I, SrcIdx: Integer;
+  I, S, SrcIdx: Integer;
+  HasPowerCtrl, HasCurrentCtrl: TArray<Boolean>;
+  Veff: Double;
 begin
   Result := CloneProjectArrays(ABase);
+  SetLength(HasPowerCtrl, Length(Result.Sources));
+  SetLength(HasCurrentCtrl, Length(Result.Sources));
   for I := 0 to High(AControls) do
   begin
     SrcIdx := AControls[I].SourceIndex;
-    if (Length(Result.Sources) > 0) and ((SrcIdx < 0) or (SrcIdx > High(Result.Sources))) then
-      SrcIdx := 0;
+    if SrcIdx >= 0 then
+    begin
+      if (Length(Result.Sources) > 0) and (SrcIdx > High(Result.Sources)) then
+        SrcIdx := 0;
+    end;
 
     case AControls[I].Control of
       scPressureArMTorr:
         Result.Gas.PressureArMTorr := AX[I];
       scLiftZMm:
         if Length(Result.Sources) > 0 then
-          Result.Sources[SrcIdx].Pose.LiftZMm := AX[I];
+        begin
+          if SrcIdx < 0 then
+            for S := 0 to High(Result.Sources) do
+              Result.Sources[S].Pose.LiftZMm := AX[I]
+          else
+            Result.Sources[SrcIdx].Pose.LiftZMm := AX[I];
+        end;
       scDischargePowerW:
         if Length(Result.Sources) > 0 then
-          Result.Sources[SrcIdx].DischargePowerW := AX[I];
+        begin
+          if SrcIdx < 0 then
+            for S := 0 to High(Result.Sources) do
+            begin
+              Result.Sources[S].DischargePowerW := AX[I];
+              HasPowerCtrl[S] := True;
+            end
+          else
+          begin
+            Result.Sources[SrcIdx].DischargePowerW := AX[I];
+            HasPowerCtrl[SrcIdx] := True;
+          end;
+        end;
       scIonCurrentA:
         if Length(Result.Sources) > 0 then
-          Result.Sources[SrcIdx].IonCurrentA := AX[I];
+        begin
+          if SrcIdx < 0 then
+            for S := 0 to High(Result.Sources) do
+            begin
+              Result.Sources[S].IonCurrentA := AX[I];
+              HasCurrentCtrl[S] := True;
+            end
+          else
+          begin
+            Result.Sources[SrcIdx].IonCurrentA := AX[I];
+            HasCurrentCtrl[SrcIdx] := True;
+          end;
+        end;
       scBiasV:
         Result.Substrate.BiasV := AX[I];
       scFlowO2Sccm:
@@ -3183,20 +3381,44 @@ begin
         Result.Gas.FlowN2Sccm := AX[I];
     end;
   end;
+
+  for S := 0 to High(Result.Sources) do
+  begin
+    if (S <= High(ABase.Sources)) and
+       (ABase.Sources[S].DischargePowerW > 0.0) and
+       (ABase.Sources[S].IonCurrentA > 1.0e-6) then
+      Veff := ABase.Sources[S].DischargePowerW / ABase.Sources[S].IonCurrentA
+    else if (S <= High(AMats)) and (AMats[S].MetallicVoltageV > 0.0) then
+      Veff := AMats[S].MetallicVoltageV
+    else
+      Veff := 500.0;
+    Veff := EnsureRange(Veff, 100.0, 1500.0);
+
+    if HasPowerCtrl[S] and (not HasCurrentCtrl[S]) then
+      Result.Sources[S].IonCurrentA := Result.Sources[S].DischargePowerW / Veff
+    else if HasCurrentCtrl[S] and (not HasPowerCtrl[S]) then
+      Result.Sources[S].DischargePowerW := Result.Sources[S].IonCurrentA * Veff;
+  end;
 end;
 
 function EvaluateSetpointCandidate(const AProj: TPvdProject;
   const AMats: TArray<TMaterialEntry>; const ATargets: TProcessSetpointTargets;
-  AParticles: Int64; ASeed: UInt64; AGpuEval: TGpuTransportEvaluator;
-  out AGpuFaultMsg: string; out ARate, ANonUnifPct, AEdep, AJiJn: Double): Double;
+  const AProjectDir: string; AParticles: Int64; ASeed: UInt64;
+  AGpuEval: TGpuTransportEvaluator; out AGpuFaultMsg: string;
+  out ARate, ANonUnifPct, AEdep, AJiJn: Double): Double;
 var
   WorkProj: TPvdProject;
+  EvalMats: TArray<TMaterialEntry>;
+  SingleSrc: TArray<TPvdSourceProject>;
   Cfg: TTransportConfig;
   TrRes: TTransportResult;
   BergStates: TArray<TBergState>;
   PArPa, PO2Pa, PN2Pa, TotalPowerW, DepTimeSec, MeanMetalFlux: Double;
-  I, NumCells: Integer;
+  I, S, TargetSrc, NumCells, LayerCells: Integer;
   SumThick, MinThick, MaxThick, MeanThick, SumEdep, W: Double;
+  GridScale, LayerSum, LayerMin, LayerMax, LayerMean, LayerNonUnif, SumRate, SumRateErr: Double;
+  LayerRates: TArray<Double>;
+  IsSeqMultiLayer: Boolean;
   SheathIn: TSheathInput;
   SheathRes: TSheathResult;
 begin
@@ -3209,7 +3431,30 @@ begin
     WorkProj.Simulation.DepositionTimeSec := 1.0;
   DepTimeSec := WorkProj.Simulation.DepositionTimeSec;
 
-  Cfg := BuildTransportFromProject(WorkProj, AMats, '', AParticles, ASeed,
+  if (WorkProj.Simulation.GridNx * WorkProj.Simulation.GridNy > 144) and
+     (AParticles < Int64(WorkProj.Simulation.GridNx) * Int64(WorkProj.Simulation.GridNy) * 100) then
+  begin
+    GridScale := Sqrt(144.0 / (WorkProj.Simulation.GridNx * WorkProj.Simulation.GridNy));
+    WorkProj.Simulation.GridNx := Max(4, Round(WorkProj.Simulation.GridNx * GridScale));
+    WorkProj.Simulation.GridNy := Max(4, Round(WorkProj.Simulation.GridNy * GridScale));
+  end;
+
+  if ATargets.HasTargetSource and
+     (ATargets.TargetSourceIndex >= 0) and
+     (ATargets.TargetSourceIndex <= High(WorkProj.Sources)) and
+     (ATargets.TargetSourceIndex <= High(AMats)) then
+  begin
+    TargetSrc := ATargets.TargetSourceIndex;
+    SetLength(SingleSrc, 1);
+    SingleSrc[0] := WorkProj.Sources[TargetSrc];
+    WorkProj.Sources := SingleSrc;
+    SetLength(EvalMats, 1);
+    EvalMats[0] := AMats[TargetSrc];
+  end
+  else
+    EvalMats := AMats;
+
+  Cfg := BuildTransportFromProject(WorkProj, EvalMats, AProjectDir, AParticles, ASeed,
     WorkProj.Simulation.NumThreads, BergStates, PArPa, PO2Pa, PN2Pa, TotalPowerW);
   if AGpuEval <> nil then
   begin
@@ -3227,42 +3472,84 @@ begin
     TrRes := RunTransportMC(Cfg);
 
   if WorkProj.Substrate.IncludeIonBiasResputtering then
-    ApplySheathIonResputteringToMap(WorkProj, AMats[0], TotalPowerW,
+    ApplySheathResputteringForProject(WorkProj, EvalMats, TotalPowerW,
       PArPa, PO2Pa, PN2Pa, TrRes);
 
   NumCells := Length(TrRes.ThicknessAngstrom);
-  SumThick := 0.0;
-  MinThick := 1.0e30;
-  MaxThick := 0.0;
   SumEdep := 0.0;
   for I := 0 to NumCells - 1 do
-  begin
-    W := TrRes.ThicknessAngstrom[I];
-    SumThick := SumThick + W;
-    if W < MinThick then MinThick := W;
-    if W > MaxThick then MaxThick := W;
     SumEdep := SumEdep + TrRes.DepEnergyPerAtomEv[I];
-  end;
-
   if NumCells > 0 then
+    AEdep := SumEdep / NumCells
+  else
+    AEdep := 0.0;
+
+  IsSeqMultiLayer := (WorkProj.SourceMode = srmSequential) and
+    (Length(TrRes.SourceThicknessAngstrom) > 1);
+  if IsSeqMultiLayer then
   begin
-    MeanThick := SumThick / NumCells;
-    ARate := MeanThick / DepTimeSec;
-    AEdep := SumEdep / NumCells;
+    SetLength(LayerRates, Length(TrRes.SourceThicknessAngstrom));
+    SumRate := 0.0;
+    ANonUnifPct := 0.0;
+    for S := 0 to High(TrRes.SourceThicknessAngstrom) do
+    begin
+      LayerCells := Length(TrRes.SourceThicknessAngstrom[S]);
+      LayerSum := 0.0;
+      LayerMin := 1.0e30;
+      LayerMax := 0.0;
+      for I := 0 to LayerCells - 1 do
+      begin
+        W := TrRes.SourceThicknessAngstrom[S][I];
+        LayerSum := LayerSum + W;
+        if W < LayerMin then LayerMin := W;
+        if W > LayerMax then LayerMax := W;
+      end;
+      if LayerCells > 0 then
+        LayerMean := LayerSum / LayerCells
+      else
+        LayerMean := 0.0;
+      LayerRates[S] := LayerMean / DepTimeSec;
+      SumRate := SumRate + LayerRates[S];
+      if LayerMean > 1.0e-12 then
+        LayerNonUnif := 100.0 * (LayerMax - LayerMin) / (2.0 * LayerMean)
+      else
+        LayerNonUnif := 100.0;
+      if LayerNonUnif > ANonUnifPct then
+        ANonUnifPct := LayerNonUnif;
+    end;
+    ARate := SumRate / Length(LayerRates);
   end
   else
   begin
-    MeanThick := 0.0;
-    ARate := 0.0;
-    AEdep := 0.0;
+    SumThick := 0.0;
+    MinThick := 1.0e30;
+    MaxThick := 0.0;
+    for I := 0 to NumCells - 1 do
+    begin
+      W := TrRes.ThicknessAngstrom[I];
+      SumThick := SumThick + W;
+      if W < MinThick then MinThick := W;
+      if W > MaxThick then MaxThick := W;
+    end;
+
+    if NumCells > 0 then
+    begin
+      MeanThick := SumThick / NumCells;
+      ARate := MeanThick / DepTimeSec;
+    end
+    else
+    begin
+      MeanThick := 0.0;
+      ARate := 0.0;
+    end;
+
+    if MeanThick > 1.0e-12 then
+      ANonUnifPct := 100.0 * (MaxThick - MinThick) / (2.0 * MeanThick)
+    else
+      ANonUnifPct := 100.0;
   end;
 
-  if MeanThick > 1.0e-12 then
-    ANonUnifPct := 100.0 * (MaxThick - MinThick) / (2.0 * MeanThick)
-  else
-    ANonUnifPct := 0.0;
-
-  SheathIn := BuildSheathInputFromProject(WorkProj, AMats[0], TotalPowerW,
+  SheathIn := BuildSheathInputFromProject(WorkProj, EvalMats[0], TotalPowerW,
     PArPa, PO2Pa, PN2Pa);
 
   MeanMetalFlux := ComputeMeanSubstrateMetalFlux(TrRes);
@@ -3271,9 +3558,22 @@ begin
 
   Result := 0.0;
   if ATargets.HasTargetRate then
-    Result := Result + IfThen(ATargets.RateWeight > 0.0, ATargets.RateWeight, 1.0) *
-      Sqr((ARate - ATargets.TargetRateAngstromPerS) /
-          Max(Abs(ATargets.TargetRateAngstromPerS), 1.0e-6));
+  begin
+    if IsSeqMultiLayer then
+    begin
+      SumRateErr := 0.0;
+      for S := 0 to High(LayerRates) do
+        SumRateErr := SumRateErr +
+          Sqr((LayerRates[S] - ATargets.TargetRateAngstromPerS) /
+              Max(Abs(ATargets.TargetRateAngstromPerS), 1.0e-6));
+      Result := Result + IfThen(ATargets.RateWeight > 0.0, ATargets.RateWeight, 1.0) *
+        (SumRateErr / Length(LayerRates));
+    end
+    else
+      Result := Result + IfThen(ATargets.RateWeight > 0.0, ATargets.RateWeight, 1.0) *
+        Sqr((ARate - ATargets.TargetRateAngstromPerS) /
+            Max(Abs(ATargets.TargetRateAngstromPerS), 1.0e-6));
+  end;
 
   if ATargets.HasMaxNonUniformity and (ANonUnifPct > ATargets.MaxNonUniformityPct) then
     Result := Result + IfThen(ATargets.UniformityWeight > 0.0, ATargets.UniformityWeight, 1.0) *
@@ -3295,7 +3595,8 @@ function OptimizeProcessSetpoints(const AProject: TPvdProject;
   const AControls: TArray<TSetpointControlBound>;
   const ATargets: TProcessSetpointTargets;
   AProgress: TLfpsoProgressProc;
-  ATerminated: PInteger): TProcessSetpointsOptimizeResult;
+  ATerminated: PInteger;
+  const AProjectDir: string): TProcessSetpointsOptimizeResult;
 var
   Stopwatch: TStopwatch;
   Errors: TArray<string>;
@@ -3316,6 +3617,18 @@ begin
   if not ValidateProject(AProject, Errors) then
     raise EPvdOptimizeError.Create(String.Join('; ', Errors));
 
+  if (not ATargets.HasTargetRate) and (not ATargets.HasMaxNonUniformity) and
+     (not ATargets.HasTargetDepEnergy) and (not ATargets.HasTargetIonToNeutral) then
+    raise EPvdOptimizeError.Create('process_setpoints requires at least one enabled target');
+  if ATargets.HasTargetRate and ((not IsFiniteNum(ATargets.TargetRateAngstromPerS)) or (not IsFiniteNum(ATargets.RateWeight))) then
+    raise EPvdOptimizeError.Create('process_setpoints target rate/weight must be finite');
+  if ATargets.HasMaxNonUniformity and ((not IsFiniteNum(ATargets.MaxNonUniformityPct)) or (not IsFiniteNum(ATargets.UniformityWeight))) then
+    raise EPvdOptimizeError.Create('process_setpoints uniformity target/weight must be finite');
+  if ATargets.HasTargetDepEnergy and ((not IsFiniteNum(ATargets.TargetDepEnergyEv)) or (not IsFiniteNum(ATargets.DepEnergyWeight))) then
+    raise EPvdOptimizeError.Create('process_setpoints deposition energy target/weight must be finite');
+  if ATargets.HasTargetIonToNeutral and ((not IsFiniteNum(ATargets.TargetIonToNeutralRatio)) or (not IsFiniteNum(ATargets.IonToNeutralWeight))) then
+    raise EPvdOptimizeError.Create('process_setpoints Ji/Jn target/weight must be finite');
+
   for I := 0 to High(AControls) do
   begin
     if (not IsFiniteNum(AControls[I].MinVal)) or (not IsFiniteNum(AControls[I].MaxVal)) or
@@ -3324,10 +3637,16 @@ begin
         'process_setpoints control[%d]: inverted or non-finite range [%g, %g]',
         [I, AControls[I].MinVal, AControls[I].MaxVal]);
     if (Length(AProject.Sources) > 0) and
-       ((AControls[I].SourceIndex < 0) or (AControls[I].SourceIndex >= Length(AProject.Sources))) then
+       ((AControls[I].SourceIndex < -1) or (AControls[I].SourceIndex >= Length(AProject.Sources))) then
       raise EInvertedFitRange.CreateFmt(
         'process_setpoints control[%d].source_index out of range', [I]);
   end;
+
+  if ATargets.HasTargetSource and (Length(AProject.Sources) > 0) and
+     ((ATargets.TargetSourceIndex < 0) or (ATargets.TargetSourceIndex >= Length(AProject.Sources))) then
+    raise EInvertedFitRange.CreateFmt(
+      'process_setpoints target_source_index (%d) out of range',
+      [ATargets.TargetSourceIndex]);
 
   MatLib := TMaterialLibrary.Create;
   try
@@ -3365,10 +3684,10 @@ begin
     CandProj: TPvdProject;
     R, U, E, JRatio: Double;
   begin
-    CandProj := ApplyControlsToProject(AProject, AControls, AX);
+    CandProj := ApplyControlsToProject(AProject, Mats, AControls, AX);
     if AInnerThreads > 0 then
       CandProj.Simulation.NumThreads := AInnerThreads;
-    Result := EvaluateSetpointCandidate(CandProj, Mats, ATargets, Particles,
+    Result := EvaluateSetpointCandidate(CandProj, Mats, ATargets, AProjectDir, Particles,
       BaseSeed, AGpuEval, AGpuFaultMsg, R, U, E, JRatio);
   end;
 
@@ -3376,7 +3695,7 @@ begin
   begin
     SwarmRes := RunLfpsoSwarm(SwarmBounds, AProject.Lfpso, BaseSeed,
       AProject.Simulation.UseGPU, EvalFunc, AProgress, ATerminated);
-    OptProj := ApplyControlsToProject(AProject, AControls, SwarmRes.BestX);
+    OptProj := ApplyControlsToProject(AProject, Mats, AControls, SwarmRes.BestX);
   end
   else
   begin
@@ -3388,7 +3707,7 @@ begin
   if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
     Result.BestCost := SwarmRes.BestCost
   else
-    Result.BestCost := EvaluateSetpointCandidate(OptProj, Mats, ATargets,
+    Result.BestCost := EvaluateSetpointCandidate(OptProj, Mats, ATargets, AProjectDir,
       Particles, BaseSeed, nil, DummyFault,
       Result.AchievedRateAngstromPerS, Result.AchievedNonUniformityPct,
       Result.AchievedDepEnergyEv, Result.AchievedIonToNeutralRatio);

@@ -50,6 +50,7 @@ type
     stsBar: TRzStatusBar;
     stsProject: TRzStatusPane;
     stsStatus: TRzStatusPane;
+    stsProgress: TRzProgressStatus;
     stsGpu: TRzStatusPane;
     pnlMain: TRzPanel;
     pnlLeft: TRzPanel;
@@ -164,6 +165,7 @@ type
     edtYieldVoltageExp: TRzEdit;
     tsSubstratePlasma: TRzTabSheet;
     sbSubstratePlasma: TScrollBox;
+    grpSubstrateGeom: TRzGroupBox;
     grpSubstrate: TRzGroupBox;
     lblSubWidthX: TRzLabel;
     edtSubWidthX: TRzEdit;
@@ -254,6 +256,9 @@ type
     mmMain: TMainMenu;
     mniFile: TMenuItem;
     mniNewPreset: TMenuItem;
+    mniDemoProjects: TMenuItem;
+    mniOpenDemosFolder: TMenuItem;
+    mniSepDemos: TMenuItem;
     mniOpenProject: TMenuItem;
     mniSaveProject: TMenuItem;
     mniSaveAs: TMenuItem;
@@ -277,6 +282,7 @@ type
     mniAbout: TMenuItem;
     actList: TActionList;
     actNewPreset: TAction;
+    actOpenDemosFolder: TAction;
     actOpenProject: TAction;
     actSaveProject: TAction;
     actSaveAs: TAction;
@@ -298,6 +304,8 @@ type
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure chkBladeEnabledClick(Sender: TObject);
+    procedure chkReactiveEnabledClick(Sender: TObject);
+    procedure cmbBiasModeChange(Sender: TObject);
     procedure cmbSubstrateMotionChange(Sender: TObject);
     procedure cmbSourceSelectChange(Sender: TObject);
     procedure btnAddSourceClick(Sender: TObject);
@@ -308,7 +316,9 @@ type
     procedure btnRemoveProbeClick(Sender: TObject);
     procedure btnAddTrajPtClick(Sender: TObject);
     procedure btnRemoveTrajPtClick(Sender: TObject);
+    procedure mniFileClick(Sender: TObject);
     procedure actNewPresetExecute(Sender: TObject);
+    procedure actOpenDemosFolderExecute(Sender: TObject);
     procedure actOpenProjectExecute(Sender: TObject);
     procedure actSaveProjectExecute(Sender: TObject);
     procedure actSaveAsExecute(Sender: TObject);
@@ -328,6 +338,8 @@ type
     FSources: TArray<TPvdSourceProject>;
     FSelectedSourceIdx: Integer;
     FCurrentProjectPath: string;
+    FDemosDir: string;
+    FDemoEntries: TArray<TDemoProjectEntry>;
     FWorker: TPvdGuiWorkerThread;
     FLastPipeline: TPvdGuiPipelineResult;
     FHasPipeline: Boolean;
@@ -345,7 +357,11 @@ type
     procedure UpdateUiBusyState;
     function ValidateForRun(const AProj: TPvdProject): Boolean;
     function CurrentProjectDir: string;
+    function ResolveDefaultSaveDir: string;
+    procedure PopulateDemoProjectsMenu;
+    procedure HandleDemoProjectMenuClick(Sender: TObject);
     procedure HandleWorkerLog(const AMessage: string);
+    procedure HandleWorkerStatusProgress(APercent: Integer; const AStage: string);
     procedure HandleWorkerProgress(const AInfo: TLfpsoProgressInfo);
     procedure HandleWorkerDone(const AOutcome: TPvdGuiWorkerOutcome);
     procedure HandleRequestReactiveSweep(AGasIsN2: Boolean; AMaxFlowSccm: Double; ASteps: Integer);
@@ -354,8 +370,10 @@ type
     procedure HandleRequestRunBladeOpt(Sender: TObject);
     procedure HandleRequestRunSetpointsOpt(Sender: TObject);
     procedure HandleApplyProjectUpdate(AProject: TPvdProject);
+    procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+    function ProjectsMatchForBladePackets(const AA, AB: TPvdProject): Boolean;
   public
-    procedure LoadProjectToUI(const AProject: TPvdProject);
+    procedure LoadProjectToUI(const AProject: TPvdProject; APreserveFitResults: Boolean = False);
     function BuildProjectFromUI: TPvdProject;
     procedure OpenProjectFile(const AFilePath: string);
     procedure SaveProjectFile(const AFilePath: string);
@@ -369,6 +387,7 @@ type
     function IsWorkerBusy: Boolean;
     class function ResolveHelpIndexPath: string; static;
     property CurrentProjectPath: string read FCurrentProjectPath;
+    property DemosDir: string read FDemosDir;
     property LastPipelineResult: TPvdGuiPipelineResult read FLastPipeline;
   end;
 
@@ -491,15 +510,44 @@ begin
 
   RefreshGpuStatus;
 
+  FDemosDir := EnsureUserDemosSeeded;
+  PopulateDemoProjectsMenu;
+  if TDirectory.Exists(FDemosDir) then
+    dlgOpenProject.InitialDir := FDemosDir;
+  if TDirectory.Exists(ResolveDefaultSaveDir) then
+    dlgSaveProject.InitialDir := ResolveDefaultSaveDir;
+
   PresetPath := ResolveDataFilePath('default_ads_c310.pvdx');
   if TFile.Exists(PresetPath) then
-    Proj := LoadProjectFromFile(PresetPath)
+  begin
+    try
+      Proj := LoadProjectFromFile(PresetPath);
+    except
+      on E: Exception do
+      begin
+        AppendLog('Failed to load default preset, using built-in defaults: ' + E.Message);
+        Proj := CreateDefaultAdsC310Project;
+      end;
+    end;
+  end
   else
     Proj := CreateDefaultAdsC310Project;
 
+  OnCloseQuery := FormCloseQuery;
   FCurrentProjectPath := '';
   LoadProjectToUI(Proj);
   UpdateUiBusyState;
+end;
+
+procedure TfrmMain.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+begin
+  CanClose := True;
+  if IsWorkerBusy and Visible then
+  begin
+    CanClose := MessageDlg(
+      'A background calculation is currently running. Cancel it and exit?',
+      mtConfirmation, [mbYes, mbNo], 0) = mrYes;
+  end;
 end;
 
 procedure TfrmMain.FormDestroy(Sender: TObject);
@@ -524,6 +572,20 @@ begin
     Exit;
   ApplyBladeMotionInterlock;
   RefreshChamberPreview;
+end;
+
+procedure TfrmMain.chkReactiveEnabledClick(Sender: TObject);
+begin
+  if FUpdatingUI then
+    Exit;
+  fraFitView.RefreshSetpointControls(BuildProjectFromUI);
+end;
+
+procedure TfrmMain.cmbBiasModeChange(Sender: TObject);
+begin
+  if FUpdatingUI then
+    Exit;
+  fraFitView.RefreshSetpointControls(BuildProjectFromUI);
 end;
 
 procedure TfrmMain.cmbSubstrateMotionChange(Sender: TObject);
@@ -674,6 +736,8 @@ begin
     FUpdatingUI := False;
   end;
   RefreshChamberPreview;
+  if not FUpdatingUI then
+    fraFitView.RefreshSetpointControls(BuildProjectFromUI);
 end;
 
 procedure TfrmMain.btnRemoveSourceClick(Sender: TObject);
@@ -696,6 +760,8 @@ begin
     FUpdatingUI := False;
   end;
   RefreshChamberPreview;
+  if not FUpdatingUI then
+    fraFitView.RefreshSetpointControls(BuildProjectFromUI);
 end;
 
 procedure TfrmMain.edtGeomParamExit(Sender: TObject);
@@ -821,16 +887,23 @@ var
 begin
   Busy := FWorker <> nil;
   actNewPreset.Enabled := not Busy;
+  mniDemoProjects.Enabled := not Busy;
   actOpenProject.Enabled := not Busy;
   actRunCalc.Enabled := not Busy;
   actReactiveSweep.Enabled := not Busy;
   actRunFit.Enabled := not Busy;
   actOptimize.Enabled := not Busy;
   actExportLammps.Enabled := not Busy;
+  actGpuInfo.Enabled := not Busy;
   actCancel.Enabled := Busy;
+  fraFitView.SetBusy(Busy);
+  fraSheathView.SetBusy(Busy);
+  stsProgress.Visible := Busy;
+  if not Busy then
+    stsProgress.Percent := 0;
 end;
 
-procedure TfrmMain.LoadProjectToUI(const AProject: TPvdProject);
+procedure TfrmMain.LoadProjectToUI(const AProject: TPvdProject; APreserveFitResults: Boolean);
 var
   Cloned: TPvdProject;
   I, C, TrajLen: Integer;
@@ -945,7 +1018,7 @@ begin
         grdBladeTraj.Cells[1, I + 1] := FmtNum(Cloned.BladeTrajectory.BladePosXMm[I]);
       end;
 
-    fraFitView.LoadFromProject(Cloned);
+    fraFitView.LoadFromProject(Cloned, APreserveFitResults);
     fraChamber3D.BindProject(Cloned);
     UpdateWindowCaption;
   finally
@@ -1112,6 +1185,10 @@ begin
       MessageDlg('Loaded project has validation issues:' + sLineBreak +
         string.Join(sLineBreak, Errors), mtWarning, [mbOK], 0);
   end;
+  FHasPipeline := False;
+  FLastPipeline := Default(TPvdGuiPipelineResult);
+  fraFluxMap.ClearResults;
+  fraSheathView.ClearResults;
   FCurrentProjectPath := AFilePath;
   LoadProjectToUI(Proj);
   AppendLog('Opened project: ' + AFilePath);
@@ -1123,12 +1200,24 @@ procedure TfrmMain.SaveProjectFile(const AFilePath: string);
 var
   Proj: TPvdProject;
 begin
-  Proj := BuildProjectFromUI;
-  SaveProjectToFile(Proj, AFilePath);
-  FCurrentProjectPath := AFilePath;
-  UpdateWindowCaption;
-  AppendLog('Saved project: ' + AFilePath);
-  stsStatus.Caption := 'Saved ' + ExtractFileName(AFilePath);
+  try
+    Proj := BuildProjectFromUI;
+    SaveProjectToFile(Proj, AFilePath);
+    FCurrentProjectPath := AFilePath;
+    UpdateWindowCaption;
+    AppendLog('Saved project: ' + AFilePath);
+    stsStatus.Caption := 'Saved ' + ExtractFileName(AFilePath);
+  except
+    on E: Exception do
+    begin
+      AppendLog('Failed to save project: ' + E.Message);
+      stsStatus.Caption := 'Save failed: ' + E.Message;
+      if Visible then
+        MessageDlg('Failed to save project:' + sLineBreak + E.Message, mtError, [mbOK], 0)
+      else
+        raise;
+    end;
+  end;
 end;
 
 function TfrmMain.CurrentProjectDir: string;
@@ -1167,9 +1256,11 @@ begin
   if not ValidateForRun(Proj) then
     Exit;
   fraChamber3D.BindProject(Proj);
-  stsStatus.Caption := 'Running forward Monte Carlo transport & sheath...';
+  stsProgress.Percent := 0;
+  stsProgress.Visible := True;
+  stsStatus.Caption := 'Running forward Monte Carlo transport & sheath... (0%)';
   FWorker := TPvdGuiWorkerThread.CreateForward(Proj, CurrentProjectDir, Proj.Simulation.UseGPU,
-    HandleWorkerLog, HandleWorkerDone);
+    HandleWorkerLog, HandleWorkerDone, HandleWorkerStatusProgress);
   UpdateUiBusyState;
 end;
 
@@ -1209,6 +1300,47 @@ begin
   UpdateUiBusyState;
 end;
 
+function TfrmMain.ProjectsMatchForBladePackets(const AA, AB: TPvdProject): Boolean;
+var
+  I: Integer;
+begin
+  if (AA.SourceMode <> AB.SourceMode) or
+     (Length(AA.Sources) <> Length(AB.Sources)) or
+     (AA.Substrate.Motion <> AB.Substrate.Motion) or
+     (AA.Substrate.WidthXMm <> AB.Substrate.WidthXMm) or
+     (AA.Substrate.WidthYMm <> AB.Substrate.WidthYMm) or
+     (AA.Chamber.ChamberRadiusMm <> AB.Chamber.ChamberRadiusMm) or
+     (AA.Chamber.ChamberHeightMm <> AB.Chamber.ChamberHeightMm) or
+     (AA.Chamber.BladeEnabled <> AB.Chamber.BladeEnabled) or
+     (AA.Chamber.BladeGapZMm <> AB.Chamber.BladeGapZMm) or
+     (AA.Chamber.BladeEdgeXMm <> AB.Chamber.BladeEdgeXMm) or
+     (AA.Gas.PressureArMTorr <> AB.Gas.PressureArMTorr) or
+     (AA.Gas.PressureO2MTorr <> AB.Gas.PressureO2MTorr) or
+     (AA.Gas.PressureN2MTorr <> AB.Gas.PressureN2MTorr) or
+     (AA.Gas.FlowO2Sccm <> AB.Gas.FlowO2Sccm) or
+     (AA.Gas.FlowN2Sccm <> AB.Gas.FlowN2Sccm) or
+     (AA.Gas.GasTempK <> AB.Gas.GasTempK) or
+     (AA.Gas.RarefactionAlpha <> AB.Gas.RarefactionAlpha) or
+     (AA.Simulation.DepositionTimeSec <> AB.Simulation.DepositionTimeSec) then
+    Exit(False);
+  for I := 0 to High(AA.Sources) do
+  begin
+    if (not SameText(AA.Sources[I].MaterialSymbol, AB.Sources[I].MaterialSymbol)) or
+       (AA.Sources[I].Pose.CenterXMm <> AB.Sources[I].Pose.CenterXMm) or
+       (AA.Sources[I].Pose.CenterYMm <> AB.Sources[I].Pose.CenterYMm) or
+       (AA.Sources[I].Pose.LiftZMm <> AB.Sources[I].Pose.LiftZMm) or
+       (AA.Sources[I].Pose.TiltThetaRad <> AB.Sources[I].Pose.TiltThetaRad) or
+       (AA.Sources[I].Pose.TiltPhiRad <> AB.Sources[I].Pose.TiltPhiRad) or
+       (AA.Sources[I].Pose.TargetRadiusMm <> AB.Sources[I].Pose.TargetRadiusMm) or
+       (AA.Sources[I].IonCurrentA <> AB.Sources[I].IonCurrentA) or
+       (AA.Sources[I].DischargePowerW <> AB.Sources[I].DischargePowerW) or
+       (AA.Sources[I].RacetrackR0Mm <> AB.Sources[I].RacetrackR0Mm) or
+       (AA.Sources[I].RacetrackSigmaRMm <> AB.Sources[I].RacetrackSigmaRMm) then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
 procedure TfrmMain.StartOptimizeBladeRamp;
 var
   Proj: TPvdProject;
@@ -1224,7 +1356,8 @@ begin
   if not ValidateForRun(Proj) then
     Exit;
   BladeIn := fraFitView.BuildBladeRampInput;
-  if FHasPipeline and (Length(FLastPipeline.Transport.BladePackets) > 0) then
+  if FHasPipeline and (Length(FLastPipeline.Transport.BladePackets) > 0) and
+     ProjectsMatchForBladePackets(Proj, FLastPipeline.Project) then
     Packets := FLastPipeline.Transport.BladePackets
   else
     Packets := nil;
@@ -1272,9 +1405,12 @@ begin
   ResolvedDir := Trim(AOutDir);
   if ResolvedDir = '' then
     ResolvedDir := TPath.Combine(TPath.GetTempPath, 'pvdcalc_lammps');
-  stsStatus.Caption := 'Exporting LAMMPS MD deposition bundle...';
+  stsProgress.Percent := 0;
+  stsProgress.Visible := True;
+  stsStatus.Caption := 'Exporting LAMMPS MD deposition bundle... (0%)';
   FWorker := TPvdGuiWorkerThread.CreateExportLammps(Proj, CurrentProjectDir, ResolvedDir,
-    AProbeIdx, ANumImpacts, Proj.Simulation.Seed, HandleWorkerLog, HandleWorkerDone);
+    AProbeIdx, ANumImpacts, Proj.Simulation.Seed, HandleWorkerLog, HandleWorkerDone,
+    HandleWorkerStatusProgress);
   UpdateUiBusyState;
 end;
 
@@ -1304,15 +1440,32 @@ end;
 
 procedure TfrmMain.HandleWorkerLog(const AMessage: string);
 begin
-  if csDestroying in ComponentState then
+  if (csDestroying in ComponentState) or (FWorker = nil) then
     Exit;
   AppendLog(AMessage);
 end;
 
-procedure TfrmMain.HandleWorkerProgress(const AInfo: TLfpsoProgressInfo);
+procedure TfrmMain.HandleWorkerStatusProgress(APercent: Integer; const AStage: string);
+var
+  Clamped: Integer;
 begin
-  if csDestroying in ComponentState then
+  if (csDestroying in ComponentState) or (FWorker = nil) then
     Exit;
+  Clamped := EnsureRange(APercent, 0, 100);
+  stsProgress.Visible := True;
+  stsProgress.Percent := Word(Clamped);
+  stsStatus.Caption := Format('%s (%d%%)', [AStage, Clamped]);
+end;
+
+procedure TfrmMain.HandleWorkerProgress(const AInfo: TLfpsoProgressInfo);
+var
+  Pct: Integer;
+begin
+  if (csDestroying in ComponentState) or (FWorker = nil) then
+    Exit;
+  Pct := EnsureRange(Round(100.0 * AInfo.Iteration / Max(1, AInfo.MaxIterations)), 0, 100);
+  stsProgress.Visible := True;
+  stsProgress.Percent := Word(Pct);
   fraFitView.AppendFitProgress(AInfo);
   stsStatus.Caption := Format('LFPSO iter %d/%d  best=%.5g  (%s)',
     [AInfo.Iteration, AInfo.MaxIterations, AInfo.BestCost, AInfo.DeviceUsed],
@@ -1433,7 +1586,9 @@ end;
 
 procedure TfrmMain.HandleApplyProjectUpdate(AProject: TPvdProject);
 begin
-  LoadProjectToUI(AProject);
+  if IsWorkerBusy then
+    Exit;
+  LoadProjectToUI(AProject, True);
   AppendLog('Applied optimized/calibrated project parameters to workbench.');
 end;
 
@@ -1446,6 +1601,9 @@ begin
   if TFile.Exists(Candidate) then
     Exit(Candidate);
   Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\Help\index.html'));
+  if TFile.Exists(Candidate) then
+    Exit(Candidate);
+  Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\..\..\Help\index.html'));
   if TFile.Exists(Candidate) then
     Exit(Candidate);
   Candidate := TPath.GetFullPath(TPath.Combine(GetCurrentDir, 'Help\index.html'));
@@ -1461,17 +1619,117 @@ var
 begin
   PresetPath := ResolveDataFilePath('default_ads_c310.pvdx');
   if TFile.Exists(PresetPath) then
-    Proj := LoadProjectFromFile(PresetPath)
+  begin
+    try
+      Proj := LoadProjectFromFile(PresetPath);
+    except
+      on E: Exception do
+      begin
+        AppendLog('Failed to load preset file, using built-in defaults: ' + E.Message);
+        Proj := CreateDefaultAdsC310Project;
+      end;
+    end;
+  end
   else
     Proj := CreateDefaultAdsC310Project;
+  FHasPipeline := False;
+  FLastPipeline := Default(TPvdGuiPipelineResult);
+  fraFluxMap.ClearResults;
+  fraSheathView.ClearResults;
   FCurrentProjectPath := '';
   LoadProjectToUI(Proj);
   AppendLog('Loaded default ADS C310 4-inch SiO2 LVF preset.');
   stsStatus.Caption := 'Loaded default ADS C310 preset';
 end;
 
+procedure TfrmMain.PopulateDemoProjectsMenu;
+var
+  I: Integer;
+  Item: TMenuItem;
+begin
+  mniDemoProjects.Clear;
+  FDemoEntries := ListDemoProjects(FDemosDir);
+  if Length(FDemoEntries) = 0 then
+  begin
+    Item := TMenuItem.Create(mniDemoProjects);
+    Item.Caption := '(No demo projects found)';
+    Item.Enabled := False;
+    mniDemoProjects.Add(Item);
+    Exit;
+  end;
+
+  for I := 0 to High(FDemoEntries) do
+  begin
+    Item := TMenuItem.Create(mniDemoProjects);
+    Item.Caption := StringReplace(FDemoEntries[I].DisplayName, '&', '&&', [rfReplaceAll]);
+    Item.Hint := FDemoEntries[I].FilePath;
+    Item.Tag := I;
+    Item.OnClick := HandleDemoProjectMenuClick;
+    mniDemoProjects.Add(Item);
+  end;
+end;
+
+function TfrmMain.ResolveDefaultSaveDir: string;
+var
+  UserDir: string;
+begin
+  UserDir := GetUserProjectsDir;
+  if (UserDir <> '') and TDirectory.Exists(UserDir) then
+    Result := UserDir
+  else
+    Result := FDemosDir;
+end;
+
+procedure TfrmMain.mniFileClick(Sender: TObject);
+begin
+  PopulateDemoProjectsMenu;
+end;
+
+procedure TfrmMain.HandleDemoProjectMenuClick(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  if IsWorkerBusy or (not (Sender is TMenuItem)) then
+    Exit;
+  Idx := TMenuItem(Sender).Tag;
+  if (Idx < 0) or (Idx > High(FDemoEntries)) then
+    Exit;
+  if not TFile.Exists(FDemoEntries[Idx].FilePath) then
+  begin
+    AppendLog('Demo project not found: ' + FDemoEntries[Idx].FilePath);
+    Exit;
+  end;
+  try
+    OpenProjectFile(FDemoEntries[Idx].FilePath);
+  except
+    on E: Exception do
+    begin
+      AppendLog('Failed to open demo project: ' + E.Message);
+      if Visible then
+        MessageDlg('Failed to open demo project:' + sLineBreak + E.Message, mtError, [mbOK], 0);
+    end;
+  end;
+end;
+
+procedure TfrmMain.actOpenDemosFolderExecute(Sender: TObject);
+begin
+  FDemosDir := EnsureUserDemosSeeded;
+  PopulateDemoProjectsMenu;
+  if TDirectory.Exists(FDemosDir) then
+  begin
+    ShellExecute(Handle, 'open', PChar(FDemosDir), nil, nil, SW_SHOWNORMAL);
+    AppendLog('Opened demo projects folder: ' + FDemosDir);
+  end
+  else
+    AppendLog('Demo projects folder not found: ' + FDemosDir);
+end;
+
 procedure TfrmMain.actOpenProjectExecute(Sender: TObject);
 begin
+  if (FCurrentProjectPath <> '') and TDirectory.Exists(ExtractFileDir(FCurrentProjectPath)) then
+    dlgOpenProject.InitialDir := ExtractFileDir(FCurrentProjectPath)
+  else if TDirectory.Exists(FDemosDir) then
+    dlgOpenProject.InitialDir := FDemosDir;
   if dlgOpenProject.Execute then
     OpenProjectFile(dlgOpenProject.FileName);
 end;
@@ -1485,11 +1743,22 @@ begin
 end;
 
 procedure TfrmMain.actSaveAsExecute(Sender: TObject);
+var
+  SaveDir: string;
 begin
   if FCurrentProjectPath <> '' then
-    dlgSaveProject.FileName := FCurrentProjectPath
+  begin
+    if TDirectory.Exists(ExtractFileDir(FCurrentProjectPath)) then
+      dlgSaveProject.InitialDir := ExtractFileDir(FCurrentProjectPath);
+    dlgSaveProject.FileName := ExtractFileName(FCurrentProjectPath);
+  end
   else
+  begin
+    SaveDir := ResolveDefaultSaveDir;
+    if TDirectory.Exists(SaveDir) then
+      dlgSaveProject.InitialDir := SaveDir;
     dlgSaveProject.FileName := 'project.pvdx';
+  end;
   if dlgSaveProject.Execute then
     SaveProjectFile(dlgSaveProject.FileName);
 end;
@@ -1529,7 +1798,12 @@ end;
 
 procedure TfrmMain.actCancelExecute(Sender: TObject);
 begin
-  CancelAndJoinWorker;
+  if FWorker <> nil then
+  begin
+    FWorker.RequestCancel;
+    actCancel.Enabled := False;
+    stsStatus.Caption := 'Cancelling...';
+  end;
 end;
 
 procedure TfrmMain.actExportLammpsExecute(Sender: TObject);

@@ -48,6 +48,7 @@ type
     FRoot: string;
     FAllowReadRoots: TArray<string>;
     function IsAllowedReadPath(const AFullPath: string): Boolean;
+    function FindAllowedReadRoot(const AFullPath: string): string;
   public
     constructor Create(const ARoot: string; const AAllowReadRoots: TArray<string> = nil);
     class function CreateFromArgs(const AArgs: TArray<string>): TWorkDir;
@@ -88,6 +89,8 @@ type
     Params: TJSONObject;
     IsNotification: Boolean;
     RawJSON: TJSONObject;
+    ErrorCode: Integer;
+    ErrorMessage: string;
   end;
 
   TMCPProtocol = class
@@ -158,6 +161,7 @@ procedure AddRefProp(ASchema: TJSONObject; const AName, ADescription: string; AD
 function ArraySchema(AItems: TJSONObject): TJSONObject;
 function StringArraySchema: TJSONObject;
 
+procedure WriteMcpStderrLine(const ALine: string);
 procedure RunServer;
 
 implementation
@@ -166,6 +170,38 @@ uses
   Winapi.Windows, System.Hash, System.DateUtils, System.Diagnostics,
   System.StrUtils, System.Math,
   PVDCalc.McpJobs, PVDCalc.McpTools;
+
+const
+  VOLUME_NAME_DOS_FLAG = $0;
+  MAX_MCP_LINE_BYTES = 16 * 1024 * 1024;
+
+function WinGetFinalPathNameByHandleW(hFile: THandle; lpszFilePath: PWideChar;
+  cchFilePath: DWORD; dwFlags: DWORD): DWORD; stdcall;
+  external 'kernel32.dll' name 'GetFinalPathNameByHandleW';
+
+var
+  GStderrLock: TCriticalSection;
+
+procedure WriteMcpStderrLine(const ALine: string);
+var
+  H: THandle;
+  Bytes: TBytes;
+  Written: DWORD;
+begin
+  Bytes := TEncoding.UTF8.GetBytes(ALine + #10);
+  if Length(Bytes) = 0 then
+    Exit;
+  if GStderrLock <> nil then
+    GStderrLock.Enter;
+  try
+    H := GetStdHandle(STD_ERROR_HANDLE);
+    if (H <> 0) and (H <> INVALID_HANDLE_VALUE) then
+      WriteFile(H, Bytes[0], DWORD(Length(Bytes)), Written, nil);
+  finally
+    if GStderrLock <> nil then
+      GStderrLock.Leave;
+  end;
+end;
 
 function EnsureBaseDirForCombine(const ARoot: string): string;
 begin
@@ -185,25 +221,238 @@ begin
     Result := SameText(AFullPath, ARoot) or StartsText(ARoot + '\', AFullPath);
 end;
 
-function IsStrictAbsolutePath(const ASlashNormalized: string): Boolean;
+function IsReservedDosName(const ASeg: string): Boolean;
+var
+  BaseName, Upper: string;
+  DotPos: Integer;
 begin
+  DotPos := Pos('.', ASeg);
+  if DotPos > 0 then
+    BaseName := Copy(ASeg, 1, DotPos - 1)
+  else
+    BaseName := ASeg;
+  Upper := UpperCase(Trim(BaseName));
+  Result :=
+    (Upper = 'CON') or (Upper = 'PRN') or (Upper = 'AUX') or (Upper = 'NUL') or
+    ((Length(Upper) = 4) and (Upper.StartsWith('COM') or Upper.StartsWith('LPT')) and
+      CharInSet(Upper[4], ['1'..'9']));
+end;
+
+function IsDevicePrefixPath(const ASlashNormalized: string): Boolean;
+begin
+  Result := ASlashNormalized.StartsWith('\\.\') or ASlashNormalized.StartsWith('\\?\');
+end;
+
+function StripWin32ExtendedPrefix(const APath: string): string;
+begin
+  Result := APath;
+  if Result.StartsWith('\\?\UNC\', True) then
+    Result := '\\' + Copy(Result, 9, MaxInt)
+  else if Result.StartsWith('\\?\') then
+    Result := Copy(Result, 5, MaxInt);
+end;
+
+function IsStrictAbsolutePath(const ASlashNormalized: string): Boolean;
+var
+  Rest: string;
+  SlashPos: Integer;
+  Host, Share: string;
+begin
+  if IsDevicePrefixPath(ASlashNormalized) then
+    Exit(False);
   if ASlashNormalized.StartsWith('\\') then
-    Result := (Length(ASlashNormalized) >= 5) and (ASlashNormalized[3] <> '\')
+  begin
+    if (Length(ASlashNormalized) < 5) or (ASlashNormalized[3] = '\') then
+      Exit(False);
+    Rest := Copy(ASlashNormalized, 3, MaxInt);
+    SlashPos := Pos('\', Rest);
+    if SlashPos <= 1 then
+      Exit(False);
+    Host := Copy(Rest, 1, SlashPos - 1);
+    Share := Copy(Rest, SlashPos + 1, MaxInt);
+    if (Host = '.') or (Host = '?') or (Share = '') or Share.StartsWith('\') then
+      Exit(False);
+    Result := Pos(':', Rest) = 0;
+  end
   else
     Result := (Length(ASlashNormalized) >= 3) and
       CharInSet(ASlashNormalized[1], ['A'..'Z', 'a'..'z']) and
       (ASlashNormalized[2] = ':') and
-      (ASlashNormalized[3] = '\');
+      (ASlashNormalized[3] = '\') and
+      (Pos(':', Copy(ASlashNormalized, 3, MaxInt)) = 0);
+end;
+
+procedure ValidateSafePathSegments(const ASlashNormalized, AOriginal: string;
+  AAllowAbsolute: Boolean);
+var
+  Work, Seg: string;
+  SlashPos, ColonPos: Integer;
+  Segs: TArray<string>;
+  I: Integer;
+begin
+  if IsDevicePrefixPath(ASlashNormalized) then
+    raise EMCPError.Create('path_outside_workdir', 'Device paths are not permitted', AOriginal);
+
+  Work := ASlashNormalized;
+  ColonPos := Pos(':', Work);
+  if ColonPos > 0 then
+  begin
+    if (not AAllowAbsolute) or (ColonPos <> 2) or (Length(Work) < 3) or
+       (not CharInSet(Work[1], ['A'..'Z', 'a'..'z'])) or (Work[3] <> '\') or
+       (Pos(':', Copy(Work, 3, MaxInt)) > 0) then
+      raise EMCPError.Create('invalid_argument', 'Alternate data streams or invalid colons are not permitted', AOriginal);
+    Work := Copy(Work, 4, MaxInt);
+  end
+  else if Work.StartsWith('\\') then
+  begin
+    if not AAllowAbsolute then
+      raise EMCPError.Create('path_outside_workdir', 'UNC paths are not permitted', AOriginal);
+    Work := Copy(Work, 3, MaxInt);
+    SlashPos := Pos('\', Work);
+    if SlashPos <= 1 then
+      raise EMCPError.Create('path_outside_workdir', 'Invalid UNC path', AOriginal);
+    Work := Copy(Work, SlashPos + 1, MaxInt);
+    SlashPos := Pos('\', Work);
+    if SlashPos > 0 then
+      Work := Copy(Work, SlashPos + 1, MaxInt)
+    else
+      Work := '';
+  end;
+
+  if Work = '' then
+    Exit;
+
+  Segs := Work.Split(['\']);
+  for I := 0 to High(Segs) do
+  begin
+    Seg := Segs[I];
+    if Seg = '' then
+    begin
+      if I = High(Segs) then
+        Continue;
+      raise EMCPError.Create('invalid_argument', 'Path contains an empty segment', AOriginal);
+    end;
+    if Seg = '..' then
+      raise EMCPError.Create('path_outside_workdir', '".." is not allowed in paths', AOriginal);
+    if Seg = '.' then
+      Continue;
+    if Seg.EndsWith('.') or Seg.EndsWith(' ') then
+      raise EMCPError.Create('invalid_argument',
+        'Path segments must not end with a dot or space', AOriginal);
+    if IsReservedDosName(Seg) then
+      raise EMCPError.Create('invalid_argument',
+        'Path contains a reserved Windows device name', AOriginal);
+  end;
+end;
+
+function GetCanonicalExistingPath(const APath: string; out ACanonical: string): Boolean;
+var
+  H: THandle;
+  Len: DWORD;
+  Buf: string;
+begin
+  Result := False;
+  ACanonical := '';
+  H := CreateFileW(PChar(APath), 0,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+  if H = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    Len := WinGetFinalPathNameByHandleW(H, nil, 0, VOLUME_NAME_DOS_FLAG);
+    if Len = 0 then
+      Exit;
+    SetLength(Buf, Len);
+    Len := WinGetFinalPathNameByHandleW(H, PChar(Buf), Len + 1, VOLUME_NAME_DOS_FLAG);
+    if Len = 0 then
+      Exit;
+    SetLength(Buf, Len);
+    ACanonical := ExcludeTrailingPathDelimiter(StripWin32ExtendedPrefix(Buf));
+    Result := ACanonical <> '';
+  finally
+    CloseHandle(H);
+  end;
+end;
+
+function CanonicalizeWithExistingAncestor(const AAbsPath: string): string;
+var
+  Cur, Tail, Canon: string;
+  Parts: TList<string>;
+  SepPos, I: Integer;
+begin
+  if GetCanonicalExistingPath(AAbsPath, Canon) then
+    Exit(Canon);
+
+  Cur := ExcludeTrailingPathDelimiter(AAbsPath);
+  Parts := TList<string>.Create;
+  try
+    while (Cur <> '') and (not Cur.EndsWith(':')) do
+    begin
+      if GetCanonicalExistingPath(Cur, Canon) then
+      begin
+        Result := Canon;
+        for I := Parts.Count - 1 downto 0 do
+          Result := TPath.Combine(EnsureBaseDirForCombine(Result), Parts[I]);
+        Exit(ExcludeTrailingPathDelimiter(Result));
+      end;
+      SepPos := LastDelimiter('\', Cur);
+      if SepPos <= 0 then
+        Break;
+      Tail := Copy(Cur, SepPos + 1, MaxInt);
+      if Tail <> '' then
+        Parts.Add(Tail);
+      Cur := Copy(Cur, 1, SepPos - 1);
+      if (Length(Cur) = 2) and (Cur[2] = ':') then
+      begin
+        if GetCanonicalExistingPath(Cur + '\', Canon) then
+        begin
+          Result := Canon;
+          for I := Parts.Count - 1 downto 0 do
+            Result := TPath.Combine(EnsureBaseDirForCombine(Result), Parts[I]);
+          Exit(ExcludeTrailingPathDelimiter(Result));
+        end;
+        Break;
+      end;
+    end;
+    Result := ExcludeTrailingPathDelimiter(AAbsPath);
+  finally
+    Parts.Free;
+  end;
+end;
+
+procedure RejectReparsePointsAlongPath(const AAbsPath, AStopRoot, AOriginal: string);
+var
+  Cur: string;
+  Attrs: DWORD;
+  SepPos: Integer;
+begin
+  Cur := ExcludeTrailingPathDelimiter(AAbsPath);
+  while (Cur <> '') and (not Cur.EndsWith(':')) do
+  begin
+    if (AStopRoot <> '') and (SameText(Cur, AStopRoot) or (not IsPathInsideRoot(Cur, AStopRoot))) then
+      Break;
+    Attrs := GetFileAttributesW(PChar(Cur));
+    if (Attrs <> INVALID_FILE_ATTRIBUTES) and ((Attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) then
+      raise EMCPError.Create('path_outside_workdir',
+        'Symbolic links and junctions are not permitted', AOriginal);
+    SepPos := LastDelimiter('\', Cur);
+    if SepPos <= 3 then
+      Break;
+    Cur := Copy(Cur, 1, SepPos - 1);
+  end;
 end;
 
 function HasDriveOrRootPrefix(const ASlashNormalized: string): Boolean;
 begin
-  Result := ASlashNormalized.StartsWith('\') or (Pos(':', ASlashNormalized) > 0);
+  Result := ASlashNormalized.StartsWith('\') or
+    ((Length(ASlashNormalized) >= 2) and
+     CharInSet(ASlashNormalized[1], ['A'..'Z', 'a'..'z']) and
+     (ASlashNormalized[2] = ':'));
 end;
 
 function NormalizeAbsoluteDir(const ADir, AParamName: string): string;
 var
-  S: string;
+  S, Expanded, Canon: string;
 begin
   S := StringReplace(Trim(ADir), '/', '\', [rfReplaceAll]);
   if S = '' then
@@ -212,7 +461,12 @@ begin
     raise EMCPError.Create('invalid_argument', AParamName + ' contains invalid path characters', ADir);
   if not IsStrictAbsolutePath(S) then
     raise EMCPError.Create('invalid_argument', AParamName + ' must be an absolute path', ADir);
-  Result := ExcludeTrailingPathDelimiter(ExpandFileName(S));
+  ValidateSafePathSegments(S, ADir, True);
+  Expanded := ExcludeTrailingPathDelimiter(ExpandFileName(S));
+  if GetCanonicalExistingPath(Expanded, Canon) then
+    Result := Canon
+  else
+    Result := Expanded;
 end;
 
 constructor EMCPError.Create(const ACode, AMessage, ADetail: string);
@@ -296,8 +550,8 @@ begin
   if TryStrToInt64(Trim(TJSONNumber(V).Value), Result) then
     Exit;
   D := OptFloat(P, Key, Default);
-  if (Frac(D) <> 0.0) or (D < -9.223372036854775e18) or (D > 9.223372036854775e18) then
-    raise EMCPError.Create('invalid_argument', Format('"%s" must be a 64-bit integer', [Key]));
+  if (Frac(D) <> 0.0) or (D < -9007199254740992.0) or (D > 9007199254740992.0) then
+    raise EMCPError.Create('invalid_argument', Format('"%s" must be an exact 64-bit integer', [Key]));
   Result := Round(D);
 end;
 
@@ -487,21 +741,26 @@ begin
   TDirectory.CreateDirectory(LogDir);
 end;
 
-function TWorkDir.IsAllowedReadPath(const AFullPath: string): Boolean;
+function TWorkDir.FindAllowedReadRoot(const AFullPath: string): string;
 var
   I: Integer;
 begin
   if IsPathInsideRoot(AFullPath, FRoot) then
-    Exit(True);
+    Exit(FRoot);
   for I := 0 to High(FAllowReadRoots) do
     if IsPathInsideRoot(AFullPath, FAllowReadRoots[I]) then
-      Exit(True);
-  Result := False;
+      Exit(FAllowReadRoots[I]);
+  Result := '';
+end;
+
+function TWorkDir.IsAllowedReadPath(const AFullPath: string): Boolean;
+begin
+  Result := FindAllowedReadRoot(AFullPath) <> '';
 end;
 
 function TWorkDir.ResolvePath(const APath: string; AForWrite: Boolean): string;
 var
-  S, Full, Seg: string;
+  S, Full, Canon: string;
   HasRootOrDrive: Boolean;
 begin
   S := StringReplace(Trim(APath), '/', '\', [rfReplaceAll]);
@@ -510,24 +769,35 @@ begin
   if not TPath.HasValidPathChars(S, False) then
     raise EMCPError.Create('invalid_argument', 'Path contains invalid characters', APath);
 
-  for Seg in S.Split(['\']) do
-    if Seg = '..' then
-      raise EMCPError.Create('path_outside_workdir', '".." is not allowed in paths', APath);
-
   HasRootOrDrive := HasDriveOrRootPrefix(S);
+  if IsDevicePrefixPath(S) then
+    raise EMCPError.Create('path_outside_workdir', 'Device paths are not permitted', APath);
 
   if AForWrite then
   begin
     if HasRootOrDrive then
       raise EMCPError.Create('path_outside_workdir',
         'Only paths relative to the working directory are accepted for writing', APath);
-    Full := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(FRoot), S));
+    ValidateSafePathSegments(S, APath, False);
+    Full := ExcludeTrailingPathDelimiter(ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(FRoot), S)));
     if not IsPathInsideRoot(Full, FRoot) then
       raise EMCPError.Create('path_outside_workdir',
         'Path resolves outside the working directory', APath);
-    if IsPathInsideRoot(Full, InboxDir) then
+    RejectReparsePointsAlongPath(Full, FRoot, APath);
+    Canon := CanonicalizeWithExistingAncestor(Full);
+    if not IsPathInsideRoot(Canon, FRoot) then
+      raise EMCPError.Create('path_outside_workdir',
+        'Path resolves outside the working directory', APath);
+    if SameText(Canon, FRoot) then
+      raise EMCPError.Create('invalid_argument',
+        'Write path must target a file or subdirectory inside the working directory', APath);
+    if IsPathInsideRoot(Canon, InboxDir) then
       raise EMCPError.Create('inbox_readonly',
         'The inbox is read-only and cannot be written by the server', APath);
+    if IsPathInsideRoot(Canon, LogDir) or IsPathInsideRoot(Canon, JobsDir) then
+      raise EMCPError.Create('path_outside_workdir',
+        'Writing inside log/ or jobs/ is not permitted', APath);
+    Full := Canon;
   end
   else
   begin
@@ -536,17 +806,31 @@ begin
       if not IsStrictAbsolutePath(S) then
         raise EMCPError.Create('path_outside_workdir',
           'Path resolves outside allowed read roots', APath);
-      Full := ExpandFileName(S);
+      ValidateSafePathSegments(S, APath, True);
+      Full := ExcludeTrailingPathDelimiter(ExpandFileName(S));
       if not IsAllowedReadPath(Full) then
         raise EMCPError.Create('path_outside_workdir',
           'Path resolves outside the working directory and allowed read roots', APath);
+      RejectReparsePointsAlongPath(Full, FindAllowedReadRoot(Full), APath);
+      Canon := CanonicalizeWithExistingAncestor(Full);
+      if not IsAllowedReadPath(Canon) then
+        raise EMCPError.Create('path_outside_workdir',
+          'Path resolves outside the working directory and allowed read roots', APath);
+      Full := Canon;
     end
     else
     begin
-      Full := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(FRoot), S));
+      ValidateSafePathSegments(S, APath, False);
+      Full := ExcludeTrailingPathDelimiter(ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(FRoot), S)));
       if not IsPathInsideRoot(Full, FRoot) then
         raise EMCPError.Create('path_outside_workdir',
           'Path resolves outside the working directory', APath);
+      RejectReparsePointsAlongPath(Full, FRoot, APath);
+      Canon := CanonicalizeWithExistingAncestor(Full);
+      if not IsPathInsideRoot(Canon, FRoot) then
+        raise EMCPError.Create('path_outside_workdir',
+          'Path resolves outside the working directory', APath);
+      Full := Canon;
     end;
   end;
 
@@ -555,23 +839,29 @@ end;
 
 function TWorkDir.ResolveProjectReadPath(const AProjectBaseDir, ASubPath: string): string;
 var
-  S, BaseStr, Base, Full: string;
+  S, BaseStr, Base, Full, Canon: string;
 begin
   S := StringReplace(Trim(ASubPath), '/', '\', [rfReplaceAll]);
   if S = '' then
     raise EMCPError.Create('invalid_argument', 'Path argument is empty');
   if not TPath.HasValidPathChars(S, False) then
     raise EMCPError.Create('invalid_argument', 'Project path contains invalid characters', ASubPath);
+  if IsDevicePrefixPath(S) then
+    raise EMCPError.Create('path_outside_workdir', 'Device paths are not permitted', ASubPath);
 
   if HasDriveOrRootPrefix(S) then
   begin
     if not IsStrictAbsolutePath(S) then
       raise EMCPError.Create('path_outside_workdir',
         'Project path resolves outside allowed read roots', ASubPath);
-    Full := ExpandFileName(S);
+    ValidateSafePathSegments(S, ASubPath, True);
+    Full := ExcludeTrailingPathDelimiter(ExpandFileName(S));
   end
   else
   begin
+    if Pos(':', S) > 0 then
+      raise EMCPError.Create('invalid_argument',
+        'Alternate data streams are not permitted in project paths', ASubPath);
     BaseStr := StringReplace(Trim(AProjectBaseDir), '/', '\', [rfReplaceAll]);
     if BaseStr <> '' then
     begin
@@ -582,14 +872,20 @@ begin
     end
     else
       Base := FRoot;
-    Full := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(Base), S));
+    Full := ExcludeTrailingPathDelimiter(ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(Base), S)));
+    ValidateSafePathSegments(Full, ASubPath, True);
   end;
 
   if not IsAllowedReadPath(Full) then
     raise EMCPError.Create('path_outside_workdir',
       'Project path resolves outside the working directory and allowed read roots', ASubPath);
+  RejectReparsePointsAlongPath(Full, FindAllowedReadRoot(Full), ASubPath);
+  Canon := CanonicalizeWithExistingAncestor(Full);
+  if not IsAllowedReadPath(Canon) then
+    raise EMCPError.Create('path_outside_workdir',
+      'Project path resolves outside the working directory and allowed read roots', ASubPath);
 
-  Result := Full;
+  Result := Canon;
 end;
 
 procedure TWorkDir.ValidateProjectPaths(var AProject: TPvdProject;
@@ -629,7 +925,9 @@ end;
 
 function TWorkDir.RelativePath(const AAbsPath: string): string;
 begin
-  if StartsText(FRoot + '\', AAbsPath) then
+  if SameText(ExcludeTrailingPathDelimiter(AAbsPath), FRoot) then
+    Result := '.'
+  else if StartsText(FRoot + '\', AAbsPath) then
     Result := Copy(AAbsPath, Length(FRoot) + 2, MaxInt)
   else
     Result := AAbsPath;
@@ -753,7 +1051,7 @@ var
   function Candidate(const AKey: string): string;
   var
     V: TJSONValue;
-    S, Seg, Full: string;
+    S, Full, Canon: string;
   begin
     Result := '';
     V := AParent.Values[AKey];
@@ -762,21 +1060,29 @@ var
     S := StringReplace(Trim(TJSONString(V).Value), '/', '\', [rfReplaceAll]);
     if (S = '') or (not TPath.HasValidPathChars(S, False)) then
       Exit;
-    for Seg in S.Split(['\']) do
-      if Seg = '..' then
+    try
+      ValidateSafePathSegments(S, S, True);
+      if HasDriveOrRootPrefix(S) then
+      begin
+        if not IsStrictAbsolutePath(S) then
+          Exit;
+        Full := ExcludeTrailingPathDelimiter(ExpandFileName(S));
+      end
+      else
+        Full := ExcludeTrailingPathDelimiter(ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(RootNorm), S)));
+      if not IsPathInsideRoot(Full, RootNorm) then
         Exit;
-    if HasDriveOrRootPrefix(S) then
-    begin
-      if not IsStrictAbsolutePath(S) then
+      RejectReparsePointsAlongPath(Full, RootNorm, S);
+      if not GetCanonicalExistingPath(Full, Canon) then
         Exit;
-      Full := ExpandFileName(S);
-    end
-    else
-      Full := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(RootNorm), S));
-    if not IsPathInsideRoot(Full, RootNorm) then
-      Exit;
-    if TFile.Exists(Full) then
-      Result := Full;
+      if not IsPathInsideRoot(Canon, RootNorm) then
+        Exit;
+      if TFile.Exists(Canon) then
+        Result := Canon;
+    except
+      on EMCPError do
+        Result := '';
+    end;
   end;
 
 begin
@@ -936,10 +1242,7 @@ begin
     end;
   except
     on E: Exception do
-    begin
-      WriteLn(ErrOutput, 'PVDCalcMCP: journal write failed: ' + E.Message);
-      Flush(ErrOutput);
-    end;
+      WriteMcpStderrLine('PVDCalcMCP: journal write failed: ' + E.Message);
   end;
 end;
 
@@ -962,10 +1265,7 @@ begin
     end;
   except
     on E: Exception do
-    begin
-      WriteLn(ErrOutput, 'PVDCalcMCP: journal write failed: ' + E.Message);
-      Flush(ErrOutput);
-    end;
+      WriteMcpStderrLine('PVDCalcMCP: journal write failed: ' + E.Message);
   end;
 end;
 
@@ -993,7 +1293,7 @@ var
   Trimmed: string;
   Root: TJSONValue;
   Obj: TJSONObject;
-  IdVal, MethodVal, ParamsVal: TJSONValue;
+  VerVal, IdVal, MethodVal, ParamsVal: TJSONValue;
 begin
   Result := False;
   AReq.Id := nil;
@@ -1001,12 +1301,18 @@ begin
   AReq.Params := nil;
   AReq.IsNotification := False;
   AReq.RawJSON := nil;
+  AReq.ErrorCode := -32700;
+  AReq.ErrorMessage := 'Parse error';
 
   Trimmed := Trim(ALine);
   if Trimmed.StartsWith(#$FEFF) then
     Trimmed := Trim(Trimmed.Substring(1));
   if Trimmed.IsEmpty then
+  begin
+    AReq.ErrorCode := -32600;
+    AReq.ErrorMessage := 'Invalid Request';
     Exit;
+  end;
 
   Root := TJSONObject.ParseJSONValue(Trimmed);
   if Root = nil then
@@ -1015,38 +1321,66 @@ begin
   if not (Root is TJSONObject) then
   begin
     Root.Free;
+    AReq.ErrorCode := -32600;
+    AReq.ErrorMessage := 'Invalid Request: root must be an object';
     Exit;
   end;
 
   Obj := TJSONObject(Root);
+  IdVal := Obj.Values['id'];
+  if IdVal <> nil then
+  begin
+    if (IdVal is TJSONString) or (IdVal is TJSONNumber) then
+      AReq.Id := TJSONValue(IdVal.Clone)
+    else
+    begin
+      Obj.Free;
+      AReq.ErrorCode := -32600;
+      AReq.ErrorMessage := 'Invalid Request: id must be a string or number';
+      Exit;
+    end;
+  end
+  else
+    AReq.IsNotification := True;
+
+  VerVal := Obj.Values['jsonrpc'];
+  if (VerVal = nil) or (not (VerVal is TJSONString)) or (TJSONString(VerVal).Value <> '2.0') then
+  begin
+    Obj.Free;
+    AReq.ErrorCode := -32600;
+    AReq.ErrorMessage := 'Invalid Request: jsonrpc must be "2.0"';
+    Exit;
+  end;
+
   MethodVal := Obj.Values['method'];
   if (MethodVal = nil) or (not (MethodVal is TJSONString)) or
      (Trim(TJSONString(MethodVal).Value) = '') then
   begin
     Obj.Free;
+    AReq.ErrorCode := -32600;
+    AReq.ErrorMessage := 'Invalid Request: method must be a non-empty string';
     Exit;
   end;
   AReq.Method := TJSONString(MethodVal).Value;
 
-  IdVal := Obj.Values['id'];
-  if IdVal = nil then
-  begin
-    AReq.IsNotification := True;
-    AReq.Id := nil;
-  end
-  else
-  begin
-    AReq.IsNotification := False;
-    AReq.Id := TJSONValue(IdVal.Clone);
-  end;
-
   ParamsVal := Obj.Values['params'];
-  if (ParamsVal <> nil) and (ParamsVal is TJSONObject) then
-    AReq.Params := TJSONObject(ParamsVal)
+  if (ParamsVal <> nil) and (not (ParamsVal is TJSONNull)) then
+  begin
+    if not (ParamsVal is TJSONObject) then
+    begin
+      Obj.Free;
+      AReq.ErrorCode := -32602;
+      AReq.ErrorMessage := 'Invalid params: params must be an object';
+      Exit;
+    end;
+    AReq.Params := TJSONObject(ParamsVal);
+  end
   else
     AReq.Params := nil;
 
   AReq.RawJSON := Obj;
+  AReq.ErrorCode := 0;
+  AReq.ErrorMessage := '';
   Result := True;
 end;
 
@@ -1383,7 +1717,13 @@ begin
 
   if not TMCPProtocol.ParseRequest(ALine, Req) then
   begin
-    ADiagnostic := 'PVDCalcMCP: unparsable request';
+    try
+      AResponse := TMCPProtocol.MakeError(Req.Id, Req.ErrorCode, Req.ErrorMessage);
+      ADiagnostic := 'PVDCalcMCP: ' + Req.ErrorMessage;
+      Result := True;
+    finally
+      Req.Id.Free;
+    end;
     Exit;
   end;
 
@@ -1421,26 +1761,48 @@ begin
       ToolName := '';
       ToolArgs := nil;
       SW := TStopwatch.StartNew;
-      try
-        if Req.Params = nil then
-          raise EMCPError.Create('invalid_request', 'Missing params');
-        NameVal := Req.Params.Values['name'];
-        if (NameVal = nil) or (not (NameVal is TJSONString)) or
-           (Trim(TJSONString(NameVal).Value) = '') then
-          raise EMCPError.Create('invalid_request', 'Missing params.name');
-        ToolName := TJSONString(NameVal).Value;
+      if Req.Params = nil then
+      begin
+        AResponse := TMCPProtocol.MakeError(Req.Id, -32602, 'Invalid params: missing params');
+        Result := True;
+        Exit;
+      end;
+      NameVal := Req.Params.Values['name'];
+      if (NameVal = nil) or (not (NameVal is TJSONString)) or
+         (Trim(TJSONString(NameVal).Value) = '') then
+      begin
+        AResponse := TMCPProtocol.MakeError(Req.Id, -32602, 'Invalid params: missing params.name');
+        Result := True;
+        Exit;
+      end;
+      ToolName := TJSONString(NameVal).Value;
 
-        ArgsVal := Req.Params.Values['arguments'];
-        if (ArgsVal <> nil) and (not (ArgsVal is TJSONNull)) then
+      ArgsVal := Req.Params.Values['arguments'];
+      if (ArgsVal <> nil) and (not (ArgsVal is TJSONNull)) then
+      begin
+        if not (ArgsVal is TJSONObject) then
         begin
-          if not (ArgsVal is TJSONObject) then
-            raise EMCPError.Create('invalid_argument', 'params.arguments must be an object');
-          ToolArgs := TJSONObject(ArgsVal);
+          AResponse := TMCPProtocol.MakeError(Req.Id, -32602, 'Invalid params: params.arguments must be an object');
+          Result := True;
+          Exit;
         end;
+        ToolArgs := TJSONObject(ArgsVal);
+      end;
 
-        if not FRegistry.HasTool(ToolName) then
-          raise EMCPError.Create('tool_not_found', 'Tool not found: ' + ToolName);
+      if not FRegistry.HasTool(ToolName) then
+      begin
+        ErrObj := MCPErrorJSON('tool_not_found', 'Tool not found: ' + ToolName, ToolName);
+        try
+          FJournal.LogCall(ToolName, ToolArgs, nil, ErrObj, SW.ElapsedMilliseconds);
+        finally
+          ErrObj.Free;
+        end;
+        AResponse := TMCPProtocol.MakeError(Req.Id, -32602, 'Unknown tool: ' + ToolName);
+        Result := True;
+        Exit;
+      end;
 
+      try
         ToolResult := FRegistry.Execute(ToolName, ToolArgs);
         try
           FJournal.LogCall(ToolName, ToolArgs, ToolResult, nil, SW.ElapsedMilliseconds);
@@ -1483,35 +1845,147 @@ begin
   end;
 end;
 
+procedure WriteMcpStdoutLine(const ALine: string);
+var
+  H: THandle;
+  Bytes: TBytes;
+  Written, Total, Remaining: DWORD;
+begin
+  Bytes := TEncoding.UTF8.GetBytes(ALine + #10);
+  if Length(Bytes) = 0 then
+    Exit;
+  H := GetStdHandle(STD_OUTPUT_HANDLE);
+  if (H = 0) or (H = INVALID_HANDLE_VALUE) then
+    Exit;
+  Total := 0;
+  Remaining := DWORD(Length(Bytes));
+  while Remaining > 0 do
+  begin
+    Written := 0;
+    if (not WriteFile(H, Bytes[Total], Remaining, Written, nil)) or (Written = 0) then
+      Break;
+    Inc(Total, Written);
+    Dec(Remaining, Written);
+  end;
+end;
+
+function ReadUtf8LineBounded(AStdIn: THandle; var ACarry: TBytes;
+  out ALine: string; out ATooLong: Boolean): Boolean;
+var
+  Buf: array[0..8191] of Byte;
+  ReadBytes: DWORD;
+  LineLen, I, NewCarryLen: Integer;
+  LineBytes: TBytes;
+  FoundNl: Boolean;
+begin
+  ALine := '';
+  ATooLong := False;
+  LineLen := 0;
+  SetLength(LineBytes, 0);
+
+  while True do
+  begin
+    FoundNl := False;
+    for I := 0 to High(ACarry) do
+      if ACarry[I] = 10 then
+      begin
+        LineLen := I;
+        FoundNl := True;
+        Break;
+      end;
+
+    if FoundNl then
+    begin
+      if (LineLen > 0) and (ACarry[LineLen - 1] = 13) then
+        SetLength(LineBytes, LineLen - 1)
+      else
+        SetLength(LineBytes, LineLen);
+      if Length(LineBytes) > 0 then
+        Move(ACarry[0], LineBytes[0], Length(LineBytes));
+      NewCarryLen := Length(ACarry) - (LineLen + 1);
+      if NewCarryLen > 0 then
+        Move(ACarry[LineLen + 1], ACarry[0], NewCarryLen);
+      SetLength(ACarry, NewCarryLen);
+      ALine := TEncoding.UTF8.GetString(LineBytes);
+      Exit(True);
+    end;
+
+    if Length(ACarry) > MAX_MCP_LINE_BYTES then
+    begin
+      SetLength(ACarry, 0);
+      ATooLong := True;
+      while ReadFile(AStdIn, Buf[0], SizeOf(Buf), ReadBytes, nil) and (ReadBytes > 0) do
+      begin
+        for I := 0 to Integer(ReadBytes) - 1 do
+          if Buf[I] = 10 then
+          begin
+            NewCarryLen := Integer(ReadBytes) - (I + 1);
+            if NewCarryLen > 0 then
+            begin
+              SetLength(ACarry, NewCarryLen);
+              Move(Buf[I + 1], ACarry[0], NewCarryLen);
+            end;
+            Exit(True);
+          end;
+      end;
+      Exit(True);
+    end;
+
+    ReadBytes := 0;
+    if (not ReadFile(AStdIn, Buf[0], SizeOf(Buf), ReadBytes, nil)) or (ReadBytes = 0) then
+    begin
+      if Length(ACarry) > 0 then
+      begin
+        LineLen := Length(ACarry);
+        if (LineLen > 0) and (ACarry[LineLen - 1] = 13) then
+          Dec(LineLen);
+        ALine := TEncoding.UTF8.GetString(ACarry, 0, LineLen);
+        SetLength(ACarry, 0);
+        Exit(True);
+      end;
+      Exit(False);
+    end;
+
+    I := Length(ACarry);
+    SetLength(ACarry, I + Integer(ReadBytes));
+    Move(Buf[0], ACarry[I], ReadBytes);
+  end;
+end;
+
 procedure RunServer;
 var
   WorkDir: TWorkDir;
   Session: TMcpSession;
+  StdIn: THandle;
+  Carry: TBytes;
   Line, Response, Diagnostic: string;
+  TooLong: Boolean;
 begin
   WorkDir := TWorkDir.CreateFromCommandLine;
   try
     WorkDir.EnsureLayout;
     Session := TMcpSession.Create(WorkDir, True);
     try
-      SetTextCodePage(Input, 65001);
-      SetTextCodePage(Output, 65001);
-      WriteLn(ErrOutput, 'PVDCalcMCP: workdir=' + WorkDir.Root);
-      Flush(ErrOutput);
+      StdIn := GetStdHandle(STD_INPUT_HANDLE);
+      SetLength(Carry, 0);
+      WriteMcpStderrLine('PVDCalcMCP: workdir=' + WorkDir.Root);
 
-      while not EOF(Input) do
+      while ReadUtf8LineBounded(StdIn, Carry, Line, TooLong) do
       begin
-        ReadLn(Input, Line);
+        if TooLong then
+        begin
+          WriteMcpStdoutLine(TMCPProtocol.MakeError(nil, -32600, 'Invalid Request: line exceeds maximum allowed length'));
+          WriteMcpStderrLine('PVDCalcMCP: dropped oversized request line');
+          Continue;
+        end;
         if Session.HandleLine(Line, Response, Diagnostic) then
         begin
-          WriteLn(Output, Response);
-          Flush(Output);
+          WriteMcpStdoutLine(Response);
+          if Diagnostic <> '' then
+            WriteMcpStderrLine(Diagnostic);
         end
         else if Diagnostic <> '' then
-        begin
-          WriteLn(ErrOutput, Diagnostic);
-          Flush(ErrOutput);
-        end;
+          WriteMcpStderrLine(Diagnostic);
       end;
     finally
       Session.Free;
@@ -1520,5 +1994,11 @@ begin
     WorkDir.Free;
   end;
 end;
+
+initialization
+  GStderrLock := TCriticalSection.Create;
+
+finalization
+  FreeAndNil(GStderrLock);
 
 end.

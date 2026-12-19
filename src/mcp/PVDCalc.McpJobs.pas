@@ -9,6 +9,7 @@ uses
 
 const
   MAX_QUEUED_JOBS = 16;
+  MAX_TERMINAL_JOBS = 128;
   JOB_SAVE_INTERVAL_MS = 250;
   JOB_WAIT_POLL_MS = 50;
   DEF_JOB_WAIT_S = 300;
@@ -39,6 +40,8 @@ type
     FStopwatch: TStopwatch;
     FSinceSave: TStopwatch;
     FCancelFlag: Integer;
+    FDoneEvent: TEvent;
+    FWaiters: Integer;
     FResultObj: TJSONObject;
     FErrorObj: TJSONObject;
     FBody: TJobBody;
@@ -93,6 +96,7 @@ type
     FWorkDir: TWorkDir;
     FJournal: TJournal;
     FJobs: TObjectDictionary<string, TJob>;
+    FTerminalOrder: TList<string>;
     FQueue: TQueue<TJob>;
     FWorker: TThread;
     FLock: TCriticalSection;
@@ -104,6 +108,8 @@ type
     procedure RunJob(AJob: TJob);
     procedure AbandonJob(AJob: TJob; AException: Exception);
     procedure RemoveFromQueueLocked(AJob: TJob);
+    procedure RecordTerminalLocked(const AId: string);
+    procedure EvictOldTerminalJobsLocked;
     function UnknownStatus(const AId: string): TJSONObject;
   public
     constructor Create(AWorkDir: TWorkDir; AJournal: TJournal = nil);
@@ -182,6 +188,8 @@ constructor TJob.Create(const AId: string; AKind: TJobKind; const ADir: string);
 begin
   inherited Create;
   FLock := TCriticalSection.Create;
+  FDoneEvent := TEvent.Create(nil, True, False, '');
+  FWaiters := 0;
   FId := AId;
   FKind := AKind;
   FDir := ADir;
@@ -194,8 +202,10 @@ end;
 
 destructor TJob.Destroy;
 begin
+  FBody := nil;
   FResultObj.Free;
   FErrorObj.Free;
+  FDoneEvent.Free;
   FLock.Free;
   inherited Destroy;
 end;
@@ -242,9 +252,8 @@ begin
         if not FSaveWarned then
         begin
           FSaveWarned := True;
-          WriteLn(ErrOutput, 'PVDCalcMCP: cannot write job.json for ' + FId + ': ' +
+          WriteMcpStderrLine('PVDCalcMCP: cannot write job.json for ' + FId + ': ' +
             E.Message + ' (further failures for this job are not reported)');
-          Flush(ErrOutput);
         end;
     end;
   finally
@@ -526,11 +535,14 @@ begin
   FLock := TCriticalSection.Create;
   FWake := TEvent.Create(nil, False, False, '');
   FJobs := TObjectDictionary<string, TJob>.Create([doOwnsValues]);
+  FTerminalOrder := TList<string>.Create;
   FQueue := TQueue<TJob>.Create;
   FWorker := TJobWorker.Create(Self);
 end;
 
 destructor TJobManager.Destroy;
+var
+  QJob: TJob;
 begin
   if FLock <> nil then
   begin
@@ -539,6 +551,24 @@ begin
       TInterlocked.Exchange(FTerminating, 1);
       if FRunning <> nil then
         FRunning.CancelRequested := True;
+      while (FQueue <> nil) and (FQueue.Count > 0) do
+      begin
+        QJob := FQueue.Dequeue;
+        QJob.FLock.Enter;
+        try
+          QJob.CancelRequested := True;
+          if QJob.FState = jsQueued then
+          begin
+            QJob.FState := jsCancelled;
+            QJob.FFinishedUTC := NowUTCString;
+            QJob.FBody := nil;
+            QJob.SaveLocked;
+          end;
+          QJob.FDoneEvent.SetEvent;
+        finally
+          QJob.FLock.Leave;
+        end;
+      end;
     finally
       FLock.Leave;
     end;
@@ -553,6 +583,7 @@ begin
     FWorker := nil;
   end;
   FQueue.Free;
+  FTerminalOrder.Free;
   FJobs.Free;
   FWake.Free;
   FLock.Free;
@@ -607,6 +638,7 @@ begin
     end;
     Job.SaveJobFile;
     FQueue.Enqueue(Job);
+    EvictOldTerminalJobsLocked;
     Result := Job;
   finally
     FLock.Leave;
@@ -665,13 +697,13 @@ procedure TJobManager.AbandonJob(AJob: TJob; AException: Exception);
 begin
   try
     if AJob = nil then
-      WriteLn(ErrOutput, 'PVDCalcMCP: job worker error: ' + AException.ClassName + ': ' +
+      WriteMcpStderrLine('PVDCalcMCP: job worker error: ' + AException.ClassName + ': ' +
         AException.Message)
     else
-      WriteLn(ErrOutput, 'PVDCalcMCP: job worker error on ' + AJob.Id + ': ' +
+      WriteMcpStderrLine('PVDCalcMCP: job worker error on ' + AJob.Id + ': ' +
         AException.ClassName + ': ' + AException.Message);
-    Flush(ErrOutput);
   except
+    on Exception do ;
   end;
 
   if AJob <> nil then
@@ -679,6 +711,7 @@ begin
     AJob.SetError('internal', AException.Message, AException.ClassName);
     AJob.FLock.Enter;
     try
+      AJob.FBody := nil;
       if AJob.FState = jsRunning then
       begin
         AJob.FState := jsFailed;
@@ -686,6 +719,7 @@ begin
         AJob.FFinishedUTC := NowUTCString;
         AJob.SaveLocked;
       end;
+      AJob.FDoneEvent.SetEvent;
     finally
       AJob.FLock.Leave;
     end;
@@ -693,6 +727,8 @@ begin
 
   FLock.Enter;
   try
+    if AJob <> nil then
+      RecordTerminalLocked(AJob.Id);
     FRunning := nil;
   finally
     FLock.Leave;
@@ -710,10 +746,15 @@ begin
     try
       AJob.FBody(AJob);
       Cancelled := AJob.CancelRequested;
-      if AJob.HasResult or (not Cancelled) then
+      if AJob.HasResult then
         FinalState := jsFinished
+      else if Cancelled then
+        FinalState := jsCancelled
       else
-        FinalState := jsCancelled;
+      begin
+        AJob.SetError('internal', 'Job completed without producing a result', AJob.Id);
+        FinalState := jsFailed;
+      end;
     except
       on E: EMCPError do
       begin
@@ -729,17 +770,20 @@ begin
   finally
     AJob.FLock.Enter;
     try
+      AJob.FBody := nil;
       AJob.FState := FinalState;
       AJob.FStopwatch.Stop;
       AJob.FFinishedUTC := NowUTCString;
       AJob.SaveLocked;
       StatusObj := AJob.StatusJSONLocked;
+      AJob.FDoneEvent.SetEvent;
     finally
       AJob.FLock.Leave;
     end;
 
     FLock.Enter;
     try
+      RecordTerminalLocked(AJob.Id);
       FRunning := nil;
     finally
       FLock.Leave;
@@ -772,41 +816,62 @@ function TJobManager.WaitFor(const AId: string; ATimeoutMs: Integer): TJSONObjec
 var
   Job: TJob;
   SW: TStopwatch;
-  Waited: Int64;
+  Waited, Remaining: Int64;
+  WaitSlice: Cardinal;
 begin
-  Job := Find(AId);
-  if Job = nil then
-  begin
-    Result := UnknownStatus(AId);
+  FLock.Enter;
+  try
+    if not FJobs.TryGetValue(AId, Job) then
+    begin
+      Result := UnknownStatus(AId);
+      try
+        Result.AddPair('waited_s', JSONArgs.SafeNum(0.0));
+      except
+        Result.Free;
+        raise;
+      end;
+      Exit;
+    end;
+    Inc(Job.FWaiters);
+  finally
+    FLock.Leave;
+  end;
+
+  try
+    if ATimeoutMs < 0 then
+      ATimeoutMs := 0;
+
+    SW := TStopwatch.StartNew;
+    while not (Job.State in [jsFinished, jsFailed, jsCancelled]) do
+    begin
+      Remaining := Int64(ATimeoutMs) - SW.ElapsedMilliseconds;
+      if Remaining <= 0 then
+        Break;
+      if IsTerminating then
+        Break;
+      if Remaining > JOB_WAIT_POLL_MS then
+        WaitSlice := JOB_WAIT_POLL_MS
+      else
+        WaitSlice := Cardinal(Remaining);
+      if Job.FDoneEvent.WaitFor(WaitSlice) = wrSignaled then
+        Break;
+    end;
+    Waited := SW.ElapsedMilliseconds;
+
+    Result := Job.StatusJSON;
     try
-      Result.AddPair('waited_s', JSONArgs.SafeNum(0.0));
+      Result.AddPair('waited_s', JSONArgs.SafeNum(Waited / 1000.0));
     except
       Result.Free;
       raise;
     end;
-    Exit;
-  end;
-
-  if ATimeoutMs < 0 then
-    ATimeoutMs := 0;
-
-  SW := TStopwatch.StartNew;
-  while not (Job.State in [jsFinished, jsFailed, jsCancelled]) do
-  begin
-    if SW.ElapsedMilliseconds >= ATimeoutMs then
-      Break;
-    if IsTerminating then
-      Break;
-    Sleep(JOB_WAIT_POLL_MS);
-  end;
-  Waited := SW.ElapsedMilliseconds;
-
-  Result := Job.StatusJSON;
-  try
-    Result.AddPair('waited_s', JSONArgs.SafeNum(Waited / 1000.0));
-  except
-    Result.Free;
-    raise;
+  finally
+    FLock.Enter;
+    try
+      Dec(Job.FWaiters);
+    finally
+      FLock.Leave;
+    end;
   end;
 end;
 
@@ -823,61 +888,110 @@ begin
       raise EMCPError.Create('job_unknown',
         Format('No job "%s" on this server. The job registry is in memory only, ' +
           'so every id from before a restart is unknown.', [AId]), AId);
-
-    St := Job.State;
-    case St of
-      jsFinished:
-        begin
-          Result := Job.CloneResult;
-          if Result = nil then
-            raise EMCPError.Create('internal',
-              Format('Job %s finished without a result', [AId]), AId);
-        end;
-
-      jsFailed:
-        begin
-          ErrObj := Job.CloneError;
-          try
-            if ErrObj = nil then
-              Detail := ''
-            else
-              Detail := ErrObj.ToJSON;
-            if (ErrObj <> nil) and (ErrObj.FindValue('message') <> nil) then
-              Msg := ErrObj.GetValue<string>('message')
-            else
-              Msg := 'the job failed';
-          finally
-            ErrObj.Free;
-          end;
-          raise EMCPError.Create('job_failed',
-            Format('Job %s failed: %s', [AId, Msg]), Detail);
-        end;
-
-      jsCancelled:
-        begin
-          StatusObj := Job.StatusJSON;
-          try
-            Detail := StatusObj.ToJSON;
-          finally
-            StatusObj.Free;
-          end;
-          Msg := Format('Job %s was cancelled and has no result.', [AId]);
-          raise EMCPError.Create('job_cancelled', Msg, Detail);
-        end;
-
-    else
-      StatusObj := Job.StatusJSON;
-      try
-        Detail := StatusObj.ToJSON;
-      finally
-        StatusObj.Free;
-      end;
-      raise EMCPError.Create('job_not_finished',
-        Format('Job %s is %s; poll job_status until it is finished',
-          [AId, JobStateName(St)]), Detail);
-    end;
+    Inc(Job.FWaiters);
   finally
     FLock.Leave;
+  end;
+
+  try
+    Job.FLock.Enter;
+    try
+      St := Job.FState;
+      case St of
+        jsFinished:
+          begin
+            if Job.FResultObj = nil then
+              raise EMCPError.Create('internal',
+                Format('Job %s finished without a result', [AId]), AId);
+            Result := Job.FResultObj.Clone as TJSONObject;
+          end;
+
+        jsFailed:
+          begin
+            if Job.FErrorObj = nil then
+              ErrObj := nil
+            else
+              ErrObj := Job.FErrorObj.Clone as TJSONObject;
+            try
+              if ErrObj = nil then
+                Detail := ''
+              else
+                Detail := ErrObj.ToJSON;
+              if (ErrObj <> nil) and (ErrObj.FindValue('message') <> nil) then
+                Msg := ErrObj.GetValue<string>('message')
+              else
+                Msg := 'the job failed';
+            finally
+              ErrObj.Free;
+            end;
+            raise EMCPError.Create('job_failed',
+              Format('Job %s failed: %s', [AId, Msg]), Detail);
+          end;
+
+        jsCancelled:
+          begin
+            StatusObj := Job.StatusJSONLocked;
+            try
+              Detail := StatusObj.ToJSON;
+            finally
+              StatusObj.Free;
+            end;
+            Msg := Format('Job %s was cancelled and has no result.', [AId]);
+            raise EMCPError.Create('job_cancelled', Msg, Detail);
+          end;
+
+      else
+        StatusObj := Job.StatusJSONLocked;
+        try
+          Detail := StatusObj.ToJSON;
+        finally
+          StatusObj.Free;
+        end;
+        raise EMCPError.Create('job_not_finished',
+          Format('Job %s is %s; poll job_status until it is finished',
+            [AId, JobStateName(St)]), Detail);
+      end;
+    finally
+      Job.FLock.Leave;
+    end;
+  finally
+    FLock.Enter;
+    try
+      Dec(Job.FWaiters);
+    finally
+      FLock.Leave;
+    end;
+  end;
+end;
+
+procedure TJobManager.RecordTerminalLocked(const AId: string);
+begin
+  if (FTerminalOrder <> nil) and (FTerminalOrder.IndexOf(AId) < 0) then
+    FTerminalOrder.Add(AId);
+end;
+
+procedure TJobManager.EvictOldTerminalJobsLocked;
+var
+  I: Integer;
+  OldId: string;
+  OldJob: TJob;
+begin
+  if FTerminalOrder = nil then
+    Exit;
+  I := 0;
+  while (FTerminalOrder.Count > MAX_TERMINAL_JOBS) and (I < FTerminalOrder.Count) do
+  begin
+    OldId := FTerminalOrder[I];
+    if FJobs.TryGetValue(OldId, OldJob) then
+    begin
+      if (OldJob = FRunning) or (OldJob.FWaiters > 0) then
+      begin
+        Inc(I);
+        Continue;
+      end;
+      FJobs.Remove(OldId);
+    end;
+    FTerminalOrder.Delete(I);
   end;
 end;
 
@@ -922,13 +1036,16 @@ begin
       Ended := True;
       Job.FLock.Enter;
       try
+        Job.FBody := nil;
         Job.FState := jsCancelled;
         Job.FFinishedUTC := NowUTCString;
         Job.SaveLocked;
         Result := Job.StatusJSONLocked;
+        Job.FDoneEvent.SetEvent;
       finally
         Job.FLock.Leave;
       end;
+      RecordTerminalLocked(Job.Id);
     end
     else
       Result := Job.StatusJSON;

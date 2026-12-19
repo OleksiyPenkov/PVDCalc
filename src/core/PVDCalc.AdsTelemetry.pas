@@ -278,15 +278,39 @@ begin
     S := Trim(Copy(S, 1, Length(S) - 4));
     Scale := 1000.0;
   end
+  else if EndsText('mbar', S) then
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 4));
+    Scale := 750.06168;
+  end
+  else if EndsText('Pa', S) then
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 2));
+    Scale := 7.5006168;
+  end
   else if EndsText('sccm', S) then
     S := Trim(Copy(S, 1, Length(S) - 4))
   else if EndsText('kHz', S) then
     S := Trim(Copy(S, 1, Length(S) - 3))
+  else if EndsText('Hz', S) then
+    S := Trim(Copy(S, 1, Length(S) - 2))
+  else if EndsText('min', S) then
+    S := Trim(Copy(S, 1, Length(S) - 3))
+  else if EndsText('ms', S) then
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 2));
+    Scale := 0.001;
+  end
   else if EndsText('mA', S) then
     S := Trim(Copy(S, 1, Length(S) - 2))
+  else if EndsText('cm', S) then
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 2));
+    Scale := 10.0;
+  end
   else if EndsText('mm', S) then
     S := Trim(Copy(S, 1, Length(S) - 2))
-  else if EndsText('s', S) or EndsText('V', S) or EndsText('%', S) then
+  else if EndsText('s', S) or EndsText('V', S) or EndsText('A', S) or EndsText('%', S) then
     S := Trim(Copy(S, 1, Length(S) - 1));
 
   if TryParseInvariantDouble(S, AVal) then
@@ -306,6 +330,55 @@ begin
       Exit(ParseRecipeNumber(Vars[I].Value, AVal));
   AVal := 0.0;
   Result := False;
+end;
+
+function WarmUpTokenToSec(const ARecipe: TAdsRecipeData; const ATokenOrKey: string;
+  out ASec: Double): Boolean;
+var
+  I: Integer;
+  Raw: string;
+begin
+  ASec := 0.0;
+  Raw := Trim(ATokenOrKey);
+  for I := 0 to High(ARecipe.Vars) do
+    if SameText(ARecipe.Vars[I].Key, Raw) then
+    begin
+      Raw := Trim(ARecipe.Vars[I].Value);
+      Break;
+    end;
+  if not ParseRecipeNumber(Raw, ASec) then
+    Exit(False);
+  if (not EndsText('ms', Raw)) and (not EndsText('s', Raw)) then
+    ASec := ASec * 60.0;
+  Result := True;
+end;
+
+function PressureUnitScaleToMTorr(const AUnitStr: string; ADefault: Double): Double;
+var
+  U: string;
+begin
+  U := LowerCase(Trim(AUnitStr));
+  if (U = 'mtorr') or (U = 'mt') then
+    Exit(1.0);
+  if U = 'torr' then
+    Exit(1000.0);
+  if U = 'pa' then
+    Exit(7.5006168);
+  if U = 'mbar' then
+    Exit(750.06168);
+  Result := ADefault;
+end;
+
+function LengthUnitScaleToMm(const AUnitStr: string): Double;
+var
+  U: string;
+begin
+  U := LowerCase(Trim(AUnitStr));
+  if U = 'cm' then
+    Exit(10.0);
+  if U = 'm' then
+    Exit(1000.0);
+  Result := 1.0;
 end;
 
 procedure SetOrAppendVar(AList: TList<TPair<string, string>>; const AKey, AVal: string);
@@ -426,8 +499,8 @@ begin
        Result.TryGetFloat('LiftZ', Val) then
       Result.StageHeightMm := Val;
 
-    if Result.TryGetFloat('WarmUpTime', Val) then
-      Result.WarmUpTimeSec := Val * 60.0;
+    if WarmUpTokenToSec(Result, 'WarmUpTime', Val) then
+      Result.WarmUpTimeSec := Val;
 
     if Result.TryGetFloat('BiasFreq', Val) then
       Result.BiasFreqKHz := Val;
@@ -496,9 +569,9 @@ begin
           for K := 2 to High(Tokens) do
             if ContainsText(Tokens[K], 'warmup') then
             begin
-              if ResolveTokenFloat(Result, Tokens[1], Val) and (Val > 0.0) then
+              if WarmUpTokenToSec(Result, Tokens[1], Val) and (Val > 0.0) then
               begin
-                Result.WarmUpTimeSec := Val * 60.0;
+                Result.WarmUpTimeSec := Val;
                 HasScriptWarmUp := True;
               end;
               Break;
@@ -506,9 +579,9 @@ begin
         end
         else if SameText(Tokens[0], 'warmup') and (Length(Tokens) >= 2) and (not HasScriptWarmUp) then
         begin
-          if ResolveTokenFloat(Result, Tokens[1], Val) and (Val > 0.0) then
+          if WarmUpTokenToSec(Result, Tokens[1], Val) and (Val > 0.0) then
           begin
-            Result.WarmUpTimeSec := Val * 60.0;
+            Result.WarmUpTimeSec := Val;
             HasScriptWarmUp := True;
           end;
         end
@@ -608,10 +681,10 @@ begin
 
       if SameText(ParamName, 'P') or SameText(ParamName, 'Pressure') or
          SameText(ParamName, 'WorkingPressure') then
-        Result.PressureMTorr := Val
+        Result.PressureMTorr := Val * PressureUnitScaleToMTorr(ParamUnit, 1.0)
       else if SameText(ParamName, 'Height') or SameText(ParamName, 'StageHeight') or
               SameText(ParamName, 'LiftZ') then
-        Result.StageHeightMm := Val
+        Result.StageHeightMm := Val * LengthUnitScaleToMm(ParamUnit)
       else if SameText(ParamName, 'Conditioning') or SameText(ParamName, 'WarmUpTime') or
               SameText(ParamName, 'Warmup') then
       begin
@@ -776,15 +849,24 @@ begin
   begin
     Result.IsTsv := True;
     Result.Schema := Format('TSV_%d', [NCols]);
-    Result.TimeMode := tmElapsed;
-    Result.ElapsedCol := FindHeaderIndex(AHeaders, 'Elapsed', 1);
+    if (not HasElapsed) and (Length(AUnits) > 0) and
+       (Length(AUnits[0].Split([':'])) = 3) then
+    begin
+      Result.TimeMode := tmHms;
+      Result.ElapsedCol := -1;
+    end
+    else
+    begin
+      Result.TimeMode := tmElapsed;
+      Result.ElapsedCol := FindHeaderIndex(AHeaders, 'Elapsed', 1);
+    end;
     Result.TSubCol := FindHeaderIndex(AHeaders, 'S_KCM91', FindHeaderIndex(AHeaders, 'S_tmp', -1));
     Result.PCol := FindHeaderIndex(AHeaders, 'S_G500#1', FindHeaderIndex(AHeaders, 'S_pm', -1));
     if (Result.PCol >= 0) and (Result.PCol <= High(AUnits)) and
-       SameText(Trim(AUnits[Result.PCol]), 'mTorr') then
-      Result.PScale := 1.0
+       (not TryParseInvariantDouble(AUnits[Result.PCol], Result.PScale)) then
+      Result.PScale := PressureUnitScaleToMTorr(AUnits[Result.PCol], 1.0)
     else
-      Result.PScale := 1000.0;
+      Result.PScale := 1.0;
 
     Result.MfcCols[0] := FindHeaderIndex(AHeaders, 'MFC_N21', FindHeaderIndex(AHeaders, 'MFC 1', -1));
     Result.MfcCols[1] := FindHeaderIndex(AHeaders, 'MFC_Ar1', FindHeaderIndex(AHeaders, 'MFC 2', -1));
@@ -882,7 +964,8 @@ begin
     Exit(False);
   if (not TryStrToInt(Trim(Parts[0]), H)) or
      (not TryStrToInt(Trim(Parts[1]), M)) or
-     (not TryParseInvariantDouble(Parts[2], S)) then
+     (not TryParseInvariantDouble(Parts[2], S)) or
+     (H < 0) or (H > 23) or (M < 0) or (M > 59) or (S < 0.0) or (S >= 60.0) then
     Exit(False);
   ASec := H * 3600.0 + M * 60.0 + S;
   Result := True;
@@ -942,8 +1025,8 @@ function Hampel3Pt(const AValues: TArray<Double>; ALo, AHi: Double;
   out ASpikeCount: Integer): TArray<Double>;
 var
   N, I, Offset, J: Integer;
-  V: Double;
-  ValidNbrs: TList<Double>;
+  V, Med, Mad, Dev: Double;
+  ValidNbrs, Devs: TList<Double>;
 begin
   N := Length(AValues);
   Result := Copy(AValues, 0, N);
@@ -952,12 +1035,37 @@ begin
     Exit;
 
   ValidNbrs := TList<Double>.Create;
+  Devs := TList<Double>.Create;
   try
     for I := 0 to N - 1 do
     begin
       V := AValues[I];
       if IsFiniteDouble(V) and (V >= ALo) and (V <= AHi) then
+      begin
+        ValidNbrs.Clear;
+        for Offset in [-2, -1, 1, 2] do
+        begin
+          J := I + Offset;
+          if (J >= 0) and (J < N) and IsFiniteDouble(AValues[J]) and
+             (AValues[J] >= ALo) and (AValues[J] <= AHi) then
+            ValidNbrs.Add(AValues[J]);
+        end;
+        if ValidNbrs.Count >= 3 then
+        begin
+          Med := ComputeMedian(ValidNbrs.ToArray);
+          Devs.Clear;
+          for J := 0 to ValidNbrs.Count - 1 do
+            Devs.Add(Abs(ValidNbrs[J] - Med));
+          Mad := ComputeMedian(Devs.ToArray);
+          Dev := Abs(V - Med);
+          if (Mad > 0.0) and (Dev > 6.0 * Mad) and (Dev > 0.1 * Max(1.0, Abs(Med))) then
+          begin
+            Inc(ASpikeCount);
+            Result[I] := Med;
+          end;
+        end;
         Continue;
+      end;
 
       Inc(ASpikeCount);
       ValidNbrs.Clear;
@@ -982,10 +1090,13 @@ begin
 
       if ValidNbrs.Count > 0 then
         Result[I] := ComputeMedian(ValidNbrs.ToArray)
+      else if IsFiniteDouble(V) then
+        Result[I] := EnsureRange(V, ALo, AHi)
       else
         Result[I] := 0.0;
     end;
   finally
+    Devs.Free;
     ValidNbrs.Free;
   end;
 end;
@@ -1121,7 +1232,7 @@ procedure CleanPsuChannelAndSummarize(const ATimes, ADt: TArray<Double>;
 var
   Spikes: Integer;
 begin
-  AIClean := Hampel3Pt(AIList.ToArray, -0.05, 1.5, Spikes);
+  AIClean := Hampel3Pt(AIList.ToArray, -0.05, 25.0, Spikes);
   if Spikes > 0 then
     AddUniqueNote(ANotes, Format('%s_i_spikes_%d', [AChannelTag, Spikes]));
   AVClean := Hampel3Pt(AVList.ToArray, -20.0, 1200.0, Spikes);
@@ -1301,7 +1412,12 @@ begin
           HasPrevHms := True;
         end
         else if HmsVal + 3600.0 < PrevHms then
-          DayOffset := DayOffset + 86400.0;
+        begin
+          if (PrevHms >= 22.0 * 3600.0) and (HmsVal <= 2.0 * 3600.0) then
+            DayOffset := DayOffset + 86400.0
+          else
+            Continue;
+        end;
         PrevHms := HmsVal;
         TimesList.Add((HmsVal + DayOffset) - FirstHms);
       end;
@@ -1335,13 +1451,19 @@ begin
       Dt[N - 1] := 0.5;
 
     PRaw := PList.ToArray;
-    PClean := Hampel3Pt(PRaw, 0.0, 50.0, Spikes);
+    PClean := Hampel3Pt(PRaw, 0.0, 1000.0, Spikes);
+    if Spikes > 0 then
+      AddUniqueNote(Notes, Format('pressure_spikes_%d', [Spikes]));
     TSubRaw := TSubList.ToArray;
     TSubClean := Hampel3Pt(TSubRaw, -50.0, 500.0, Spikes);
+    if Spikes > 0 then
+      AddUniqueNote(Notes, Format('tsub_spikes_%d', [Spikes]));
     for K := 0 to 3 do
     begin
       MfcRaw[K] := MfcLists[K].ToArray;
       MfcClean[K] := Hampel3Pt(MfcRaw[K], 0.0, 500.0, Spikes);
+      if Spikes > 0 then
+        AddUniqueNote(Notes, Format('mfc%d_spikes_%d', [K + 1, Spikes]));
     end;
 
     if Layout.IsTsv then
@@ -1353,8 +1475,8 @@ begin
     Result.Schema := Layout.Schema;
     Result.TotalRows := N;
     Result.DurationSec := Max(0.0, Times[N - 1] - Times[0]);
-    if Result.DurationSec > 0.0 then
-      Result.SampleRateHz := N / Result.DurationSec;
+    if (N >= 2) and (Result.DurationSec > 0.0) then
+      Result.SampleRateHz := (N - 1) / Result.DurationSec;
 
     CleanPsuChannelAndSummarize(Times, Dt, DcAI, DcAV, AWarmUpTrimSec, 'dc_a', Notes,
       DcAIClean, DcAVClean, Result.DcA, DcAMask);
@@ -1696,6 +1818,8 @@ begin
     ACanonicalUnit := 'nm';
     Exit(10.0);
   end;
+  if (U = 'nm') then
+    Exit(1.0e-6);
   if (U = 'um') or (U = #$00B5 + 'm') or (U = #$03BC + 'm') or (U = 'micron') or (U = 'microns') then
   begin
     ACanonicalUnit := 'um';
@@ -1720,6 +1844,8 @@ var
   U: string;
 begin
   U := LowerCase(Trim(AUnitStr));
+  if (U = 'nm') then
+    Exit(1.0e-6);
   if (U = 'um') or (U = #$00B5 + 'm') or (U = #$03BC + 'm') or (U = 'micron') or (U = 'microns') then
     Exit(0.001);
   if U = 'cm' then
@@ -2040,7 +2166,11 @@ begin
   if Pair = nil then
     Exit;
   if Pair.JsonValue is TJSONNumber then
-    Result := (Pair.JsonValue as TJSONNumber).AsDouble
+  begin
+    Val := (Pair.JsonValue as TJSONNumber).AsDouble;
+    if IsFiniteDouble(Val) then
+      Result := Val;
+  end
   else if (Pair.JsonValue <> nil) and TryParseInvariantDouble(Pair.JsonValue.Value, Val) then
     Result := Val;
 end;
@@ -2056,12 +2186,17 @@ begin
   if Pair = nil then
     Exit;
   if Pair.JsonValue is TJSONNumber then
-    Result := Round((Pair.JsonValue as TJSONNumber).AsDouble)
+  begin
+    VDbl := (Pair.JsonValue as TJSONNumber).AsDouble;
+    if IsFiniteDouble(VDbl) and (VDbl >= Low(Integer)) and (VDbl <= High(Integer)) then
+      Result := Round(VDbl);
+  end
   else if Pair.JsonValue <> nil then
   begin
     if TryStrToInt(Trim(Pair.JsonValue.Value), VInt) then
       Result := VInt
-    else if TryParseInvariantDouble(Pair.JsonValue.Value, VDbl) then
+    else if TryParseInvariantDouble(Pair.JsonValue.Value, VDbl) and
+            (VDbl >= Low(Integer)) and (VDbl <= High(Integer)) then
       Result := Round(VDbl);
   end;
 end;
@@ -2104,14 +2239,31 @@ begin
       Exit;
     X := APeriodIdx - 1;
     PowerVal := X;
-    for I := 0 to Arr.Count - 1 do
+    if Val is TJSONObject then
     begin
-      if Arr.Items[I] is TJSONNumber then
+      for I := 1 to Arr.Count - 1 do
       begin
-        C := (Arr.Items[I] as TJSONNumber).AsDouble;
-        Result := Result + C * PowerVal;
+        if Arr.Items[I] is TJSONNumber then
+        begin
+          C := (Arr.Items[I] as TJSONNumber).AsDouble;
+          if IsFiniteDouble(C) then
+            Result := Result + C * PowerVal;
+        end;
+        PowerVal := PowerVal * X;
       end;
-      PowerVal := PowerVal * X;
+    end
+    else
+    begin
+      for I := 0 to Arr.Count - 1 do
+      begin
+        if Arr.Items[I] is TJSONNumber then
+        begin
+          C := (Arr.Items[I] as TJSONNumber).AsDouble;
+          if IsFiniteDouble(C) then
+            Result := Result + C * PowerVal;
+        end;
+        PowerVal := PowerVal * X;
+      end;
     end;
   finally
     Val.Free;

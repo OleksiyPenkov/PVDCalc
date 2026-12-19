@@ -88,6 +88,8 @@ type
     destructor Destroy; override;
     procedure BindPipelineResult(const APipe: TPvdGuiPipelineResult);
     procedure BindReactiveSweep(const ASweep: TPvdGuiReactiveSweepResult);
+    procedure ClearResults;
+    procedure SetBusy(ABusy: Boolean);
     property OnRequestReactiveSweep: TProc<Boolean, Double, Integer>
       read FOnRequestReactiveSweep write FOnRequestReactiveSweep;
     property OnRequestExportLammps: TProc<Integer, Integer, string>
@@ -105,6 +107,32 @@ uses
   System.Math, System.Generics.Collections;
 
 {$R *.dfm}
+
+procedure TframeSheathView.ClearResults;
+begin
+  FHasPipe := False;
+  FHasSweep := False;
+  FPipe := Default(TPvdGuiPipelineResult);
+  FSweep := Default(TPvdGuiReactiveSweepResult);
+  FProbeIdx := 0;
+  FProbeSpeciesIdx := 0;
+  UpdateWarningBanner([]);
+  grdSheathMetrics.RowCount := 2;
+  grdSheathMetrics.Cells[0, 1] := '';
+  grdSheathMetrics.Cells[1, 1] := '';
+  FreeAndNil(FSheathIedBitmap);
+  FreeAndNil(FProbeEadBitmap);
+  FreeAndNil(FReactiveCurveBitmap);
+  pbSheathIed.Invalidate;
+  pbProbeEad.Invalidate;
+  pbReactive.Invalidate;
+end;
+
+procedure TframeSheathView.SetBusy(ABusy: Boolean);
+begin
+  btnRunSweep.Enabled := not ABusy;
+  btnExportLammps.Enabled := not ABusy;
+end;
 
 procedure TframeSheathView.CreateParams(var Params: TCreateParams);
 begin

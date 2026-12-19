@@ -109,6 +109,12 @@ begin
   Candidate := TPath.Combine(ExeDir, 'PVDCalc.exe');
   if TFile.Exists(Candidate) then
     Exit(Candidate);
+  Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\Release\PVDCalc.exe'));
+  if TFile.Exists(Candidate) then
+    Exit(Candidate);
+  Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\..\..\out\bin\Win64\Release\PVDCalc.exe'));
+  if TFile.Exists(Candidate) then
+    Exit(Candidate);
   Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\out\bin\PVDCalc.exe'));
   Result := Candidate;
 end;

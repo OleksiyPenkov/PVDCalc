@@ -44,7 +44,7 @@ object frameSheathView: TframeSheathView
     TabOrder = 1
     FixedDimension = 19
     object tsSheathIed: TRzTabSheet
-      Caption = 'Bipolar Sheath & IED'
+      Caption = 'Bipolar Sheath && IED'
       object pnlSheathPlot: TRzPanel
         AlignWithMargins = True
         Left = 3
@@ -52,6 +52,8 @@ object frameSheathView: TframeSheathView
         Width = 640
         Height = 555
         Align = alClient
+        DoubleBuffered = True
+        ParentDoubleBuffered = False
         BorderOuter = fsFlatRounded
         TabOrder = 0
         Transparent = True
@@ -119,7 +121,7 @@ object frameSheathView: TframeSheathView
       end
     end
     object tsProbeEad: TRzTabSheet
-      Caption = '3D Probe EAD & LAMMPS'
+      Caption = '3D Probe EAD && LAMMPS'
       object pnlProbeControls: TRzPanel
         AlignWithMargins = True
         Left = 3
@@ -213,6 +215,8 @@ object frameSheathView: TframeSheathView
         Width = 964
         Height = 505
         Align = alClient
+        DoubleBuffered = True
+        ParentDoubleBuffered = False
         BorderOuter = fsFlatRounded
         TabOrder = 1
         Transparent = True
@@ -309,6 +313,8 @@ object frameSheathView: TframeSheathView
         Width = 964
         Height = 505
         Align = alClient
+        DoubleBuffered = True
+        ParentDoubleBuffered = False
         BorderOuter = fsFlatRounded
         TabOrder = 1
         Transparent = True

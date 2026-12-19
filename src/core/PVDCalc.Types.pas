@@ -83,6 +83,7 @@ function EvToVelocityMmPerUs(AEnergyEv, AMassAmu: Double): Double;
 function VelocityMmPerUsToEv(AVelMmPerUs, AMassAmu: Double): Double;
 function EvToVelocityAps(AEnergyEv, AMassAmu: Double): Double; inline;
 function VelocityApsToEv(AVelAps, AMassAmu: Double): Double; inline;
+function DeriveStreamSeed(ABaseSeed, AIndex: UInt64): UInt64;
 function ResolveDataFilePath(const AFileName: string): string;
 
 implementation
@@ -303,20 +304,30 @@ begin
   Result := VelocityMmPerUsToEv(AVelAps * 0.1, AMassAmu);
 end;
 
+function DeriveStreamSeed(ABaseSeed, AIndex: UInt64): UInt64;
+{$IFOPT Q+}{$DEFINE PVDCALC_SEED_HAD_Q}{$Q-}{$ENDIF}
+{$IFOPT R+}{$DEFINE PVDCALC_SEED_HAD_R}{$R-}{$ENDIF}
+begin
+  Result := ABaseSeed + AIndex * UInt64($9E3779B97F4A7C15);
+{$IFDEF PVDCALC_SEED_HAD_R}{$R+}{$UNDEF PVDCALC_SEED_HAD_R}{$ENDIF}
+{$IFDEF PVDCALC_SEED_HAD_Q}{$Q+}{$UNDEF PVDCALC_SEED_HAD_Q}{$ENDIF}
+end;
+
 function ResolveDataFilePath(const AFileName: string): string;
 var
   ExeDir: string;
-  Candidates: array[0..3] of string;
+  Candidates: array[0..4] of string;
   I: Integer;
 begin
-  if TPath.IsPathRooted(AFileName) and TFile.Exists(AFileName) then
+  if TPath.IsPathRooted(AFileName) then
     Exit(AFileName);
 
   ExeDir := ExtractFilePath(ParamStr(0));
   Candidates[0] := TPath.Combine(TPath.Combine(ExeDir, 'data'), AFileName);
-  Candidates[1] := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\data\' + AFileName));
-  Candidates[2] := TPath.GetFullPath(TPath.Combine('..\..\data', AFileName));
-  Candidates[3] := TPath.GetFullPath(TPath.Combine('data', AFileName));
+  Candidates[1] := TPath.GetFullPath(TPath.Combine(TPath.Combine(ExeDir, '..\..\data'), AFileName));
+  Candidates[2] := TPath.GetFullPath(TPath.Combine(TPath.Combine(ExeDir, '..\..\..\..\data'), AFileName));
+  Candidates[3] := TPath.GetFullPath(TPath.Combine('..\..\data', AFileName));
+  Candidates[4] := TPath.GetFullPath(TPath.Combine('data', AFileName));
 
   for I := Low(Candidates) to High(Candidates) do
     if TFile.Exists(Candidates[I]) then

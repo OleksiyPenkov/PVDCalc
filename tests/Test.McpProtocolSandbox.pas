@@ -3,6 +3,7 @@ unit Test.McpProtocolSandbox;
 interface
 
 uses
+  Winapi.Windows,
   System.SysUtils, System.Classes, System.IOUtils, System.JSON, System.Math,
   System.Generics.Collections,
   DUnitX.TestFramework,
@@ -20,6 +21,8 @@ type
     procedure TestWorkDirSandboxAllowReadAndInboxGuard;
     [Test]
     procedure TestProtocolNotificationsPingErrorsAndJournalCompaction;
+    [Test]
+    procedure TestP0PathHardeningAndJunctionEscape;
   end;
 
 implementation
@@ -43,7 +46,8 @@ end;
 procedure TMcpProtocolSandboxTests.TestWorkDirSandboxAllowReadAndInboxGuard;
 var
   TempRoot, WorkRoot, ExtDir, ExtEvilDir, WorkEvilDir: string;
-  ExtFile, ExtEvilFile, ExtMissingFile, InboxFile, RelResolved: string;
+  ExtFile, ExtEvilFile, ExtMissingFile, InboxFile, RelResolved, UnmappedDrive: string;
+  DriveCh: Char;
   WorkDir: TWorkDir;
   Proj: TPvdProject;
   Utf8NoBom: TUTF8Encoding;
@@ -212,18 +216,27 @@ begin
       WorkDir.Free;
     end;
 
-    WorkDir := TWorkDir.Create('Z:\');
+    UnmappedDrive := '';
+    for DriveCh := 'Z' downto 'D' do
+      if GetDriveTypeW(PWideChar(string(DriveCh) + ':\')) = DRIVE_NO_ROOT_DIR then
+      begin
+        UnmappedDrive := DriveCh + ':';
+        Break;
+      end;
+    Assert.IsTrue(UnmappedDrive <> '', 'No unmapped drive letter available for drive-root sandbox test');
+
+    WorkDir := TWorkDir.Create(UnmappedDrive + '\');
     try
-      Assert.AreEqual('Z:', WorkDir.Root);
-      Assert.AreEqual('Z:\projects', WorkDir.ProjectsDir);
-      Assert.AreEqual('Z:\jobs', WorkDir.JobsDir);
-      Assert.AreEqual('Z:\inbox', WorkDir.InboxDir);
-      Assert.AreEqual('Z:\outputs', WorkDir.OutputsDir);
-      Assert.AreEqual('Z:\log', WorkDir.LogDir);
-      Assert.AreEqual('Z:\projects\a.pvdx', WorkDir.ResolvePath('projects\a.pvdx', False));
-      Assert.AreEqual('Z:\projects\a.pvdx', WorkDir.ResolvePath('projects\a.pvdx', True));
-      Assert.AreEqual('Z:\projects\a.pvdx', WorkDir.ResolveProjectReadPath(WorkDir.Root, 'projects\a.pvdx'));
-      Assert.AreEqual('projects\a.pvdx', WorkDir.RelativePath('Z:\projects\a.pvdx'));
+      Assert.AreEqual(UnmappedDrive, WorkDir.Root);
+      Assert.AreEqual(UnmappedDrive + '\projects', WorkDir.ProjectsDir);
+      Assert.AreEqual(UnmappedDrive + '\jobs', WorkDir.JobsDir);
+      Assert.AreEqual(UnmappedDrive + '\inbox', WorkDir.InboxDir);
+      Assert.AreEqual(UnmappedDrive + '\outputs', WorkDir.OutputsDir);
+      Assert.AreEqual(UnmappedDrive + '\log', WorkDir.LogDir);
+      Assert.AreEqual(UnmappedDrive + '\projects\a.pvdx', WorkDir.ResolvePath('projects\a.pvdx', False));
+      Assert.AreEqual(UnmappedDrive + '\projects\a.pvdx', WorkDir.ResolvePath('projects\a.pvdx', True));
+      Assert.AreEqual(UnmappedDrive + '\projects\a.pvdx', WorkDir.ResolveProjectReadPath(WorkDir.Root, 'projects\a.pvdx'));
+      Assert.AreEqual('projects\a.pvdx', WorkDir.RelativePath(UnmappedDrive + '\projects\a.pvdx'));
     finally
       WorkDir.Free;
     end;
@@ -357,16 +370,9 @@ begin
         Assert.IsTrue(Handled);
         RespObj := TJSONObject.ParseJSONValue(Resp) as TJSONObject;
         try
-          ResultObj := RespObj.GetValue<TJSONObject>('result');
-          Assert.IsTrue(ResultObj.GetValue<Boolean>('isError'));
-          ContentArr := ResultObj.GetValue<TJSONArray>('content');
-          ItemObj := ContentArr.Items[0] as TJSONObject;
-          ToolPayload := TJSONObject.ParseJSONValue(ItemObj.GetValue<string>('text')) as TJSONObject;
-          try
-            Assert.AreEqual('tool_not_found', ToolPayload.GetValue<string>('code'));
-          finally
-            ToolPayload.Free;
-          end;
+          ErrObj := RespObj.GetValue<TJSONObject>('error');
+          Assert.IsNotNull(ErrObj);
+          Assert.AreEqual(-32602, ErrObj.GetValue<Integer>('code'));
         finally
           RespObj.Free;
         end;
@@ -382,8 +388,15 @@ begin
         end;
 
         Handled := Session.HandleLine('{malformed json', Resp, Diag);
-        Assert.IsFalse(Handled);
-        Assert.AreEqual('', Resp);
+        Assert.IsTrue(Handled);
+        RespObj := TJSONObject.ParseJSONValue(Resp) as TJSONObject;
+        try
+          ErrObj := RespObj.GetValue<TJSONObject>('error');
+          Assert.IsNotNull(ErrObj);
+          Assert.AreEqual(-32700, ErrObj.GetValue<Integer>('code'));
+        finally
+          RespObj.Free;
+        end;
         Assert.IsTrue(Diag <> '');
 
         Assert.AreEqual(1, Session.Registry.Count);
@@ -539,6 +552,78 @@ begin
     end;
   finally
     Utf8NoBom.Free;
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+procedure TMcpProtocolSandboxTests.TestP0PathHardeningAndJunctionEscape;
+var
+  TempRoot, WorkRoot, OutsideDir, LinkPath, CmdLine: string;
+  WorkDir: TWorkDir;
+  SI: TStartupInfoW;
+  PI: TProcessInformation;
+  ExitCode: DWORD;
+  JunctionCreated: Boolean;
+begin
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcMcpP0_' + TGUID.NewGuid.ToString);
+  WorkRoot := TPath.Combine(TempRoot, 'work');
+  OutsideDir := TPath.Combine(TempRoot, 'outside');
+  TDirectory.CreateDirectory(WorkRoot);
+  TDirectory.CreateDirectory(OutsideDir);
+  TFile.WriteAllText(TPath.Combine(OutsideDir, 'secret.pvdx'), '{}');
+  LinkPath := '';
+  JunctionCreated := False;
+  try
+    WorkDir := TWorkDir.Create(WorkRoot);
+    try
+      WorkDir.EnsureLayout;
+
+      AssertMcpErrorCode('invalid_argument',
+        procedure begin WorkDir.ResolvePath('inbox.\evil.pvdx', True); end);
+      AssertMcpErrorCode('invalid_argument',
+        procedure begin WorkDir.ResolvePath('inbox \evil.pvdx', True); end);
+      AssertMcpErrorCode('invalid_argument',
+        procedure begin WorkDir.ResolvePath('projects\a.pvdx:stream', False); end);
+      AssertMcpErrorCode('invalid_argument',
+        procedure begin WorkDir.ResolvePath('projects\CON.pvdx', True); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('\\.\C:\Windows\win.ini', False); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('log\calls.jsonl', True); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('jobs\x', True); end);
+
+      LinkPath := TPath.Combine(WorkDir.ProjectsDir, 'junc_escape');
+      CmdLine := Format('cmd.exe /c mklink /J "%s" "%s"', [LinkPath, OutsideDir]);
+      UniqueString(CmdLine);
+      SI := Default(TStartupInfoW);
+      SI.cb := SizeOf(SI);
+      PI := Default(TProcessInformation);
+      if CreateProcessW(nil, PWideChar(CmdLine), nil, nil, False, CREATE_NO_WINDOW, nil, nil, SI, PI) then
+      begin
+        try
+          WaitForSingleObject(PI.hProcess, 5000);
+          ExitCode := 1;
+          GetExitCodeProcess(PI.hProcess, ExitCode);
+          JunctionCreated := (ExitCode = 0) and TDirectory.Exists(LinkPath);
+        finally
+          CloseHandle(PI.hThread);
+          CloseHandle(PI.hProcess);
+        end;
+      end;
+
+      Assert.IsTrue(JunctionCreated, 'Failed to create NTFS test junction');
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('projects\junc_escape\secret.pvdx', False); end);
+      AssertMcpErrorCode('path_outside_workdir',
+        procedure begin WorkDir.ResolvePath('projects\junc_escape\new.pvdx', True); end);
+    finally
+      WorkDir.Free;
+    end;
+  finally
+    if JunctionCreated and (LinkPath <> '') and TDirectory.Exists(LinkPath) then
+      RemoveDirectoryW(PWideChar(LinkPath));
     if TDirectory.Exists(TempRoot) then
       TDirectory.Delete(TempRoot, True);
   end;

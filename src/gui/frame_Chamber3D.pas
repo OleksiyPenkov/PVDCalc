@@ -3,7 +3,7 @@ unit frame_Chamber3D;
 interface
 
 uses
-  Winapi.Windows, System.SysUtils, System.Classes, System.Types,
+  Winapi.Windows, System.SysUtils, System.Classes, System.Types, System.UITypes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls, Vcl.Grids,
   Vcl.StdCtrls,
   RzCommon, RzPanel, RzLabel, RzEdit, RzRadChk, RzButton,
@@ -297,7 +297,15 @@ end;
 procedure TframeChamber3D.btnExportPngClick(Sender: TObject);
 begin
   if dlgSavePng.Execute then
-    ExportCurrentPng(dlgSavePng.FileName);
+  begin
+    try
+      ExportCurrentPng(dlgSavePng.FileName);
+    except
+      on E: Exception do
+        if Visible then
+          MessageDlg('Failed to export PNG: ' + E.Message, mtError, [mbOK], 0);
+    end;
+  end;
 end;
 
 procedure TframeChamber3D.pbChamberMouseDown(Sender: TObject;

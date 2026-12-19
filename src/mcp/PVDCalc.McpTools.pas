@@ -26,6 +26,17 @@ uses
   PVDCalc.LFPSO,
   PVDCalc.LammpsExport;
 
+const
+  MAX_MCP_PARTICLES = 50000000;
+  MAX_MCP_GRID_DIM = 2048;
+  MAX_MCP_GRID_CELLS = 1000000;
+  MAX_MCP_LFPSO_POP = 200;
+  MAX_MCP_LFPSO_ITERS = 500;
+  MAX_MCP_SWEEP_STEPS = 2000;
+  MAX_MCP_IMPACTS = 1000000;
+  MAX_MCP_BLADE_SEGMENTS = 2000;
+  MAX_MCP_TARGET_POINTS = 10000;
+
 type
   TMcpPipelineOutput = record
     Project: TPvdProject;
@@ -92,7 +103,7 @@ var
   Ix, Iy, Idx: Integer;
 begin
   InvFS := TFormatSettings.Invariant;
-  SB := TStringBuilder.Create(AGridNx * AGridNy * 12);
+  SB := TStringBuilder.Create(Integer(Min(Int64(AGridNx) * Int64(AGridNy) * 12, Int64(16 * 1024 * 1024))));
   try
     for Iy := 0 to AGridNy - 1 do
     begin
@@ -208,7 +219,7 @@ function BuildDefaultSetpointControls(const AProj: TPvdProject;
   const ATargets: TProcessSetpointTargets): TArray<TSetpointControlBound>;
 var
   List: TArray<TSetpointControlBound>;
-  Count: Integer;
+  Count, S: Integer;
   CurP, CurZ, CurI, CurW, CurB: Double;
 
   procedure AddBound(ACtrl: TSetpointControlId; ASrcIdx: Integer;
@@ -228,20 +239,20 @@ begin
   CurP := Max(0.5, AProj.Gas.PressureArMTorr);
   AddBound(scPressureArMTorr, 0, Max(0.3, 0.25 * CurP), Max(10.0, 3.0 * CurP), CurP);
 
-  if Length(AProj.Sources) > 0 then
+  for S := 0 to High(AProj.Sources) do
   begin
-    CurZ := Max(30.0, AProj.Sources[0].Pose.LiftZMm);
-    AddBound(scLiftZMm, 0, Max(30.0, 0.5 * CurZ), Min(250.0, 1.8 * CurZ), CurZ);
+    CurZ := Max(30.0, AProj.Sources[S].Pose.LiftZMm);
+    AddBound(scLiftZMm, S, Max(30.0, 0.5 * CurZ), Min(250.0, 1.8 * CurZ), CurZ);
 
-    CurI := Max(0.1, AProj.Sources[0].IonCurrentA);
-    AddBound(scIonCurrentA, 0, Max(0.1, 0.3 * CurI), Max(3.0, 2.5 * CurI), CurI);
+    CurI := Max(0.1, AProj.Sources[S].IonCurrentA);
+    AddBound(scIonCurrentA, S, Max(0.1, 0.3 * CurI), Max(3.0, 2.5 * CurI), CurI);
 
     if (ATargets.HasTargetIonToNeutral or ATargets.HasTargetDepEnergy or
         AProj.Substrate.IncludeIonBiasResputtering) and
-       (AProj.Sources[0].DischargePowerW > 0.0) then
+       (AProj.Sources[S].DischargePowerW > 0.0) then
     begin
-      CurW := AProj.Sources[0].DischargePowerW;
-      AddBound(scDischargePowerW, 0, Max(50.0, 0.4 * CurW), Max(1000.0, 2.5 * CurW), CurW);
+      CurW := AProj.Sources[S].DischargePowerW;
+      AddBound(scDischargePowerW, S, Max(50.0, 0.4 * CurW), Max(1000.0, 2.5 * CurW), CurW);
     end;
   end;
 
@@ -257,14 +268,27 @@ end;
 function BuildNamedPvdxRelPath(const AName: string): string;
 var
   S: string;
+  BaseName: string;
+  DotPos: Integer;
 begin
   S := Trim(AName);
   if S = '' then
     raise EMCPError.Create('invalid_argument', '"name" must not be empty');
   if (Pos('\', S) > 0) or (Pos('/', S) > 0) or (Pos(':', S) > 0) or (Pos('..', S) > 0) then
     raise EMCPError.Create('invalid_argument', '"name" must not contain path separators', AName);
+  if S.EndsWith('.') or S.EndsWith(' ') then
+    raise EMCPError.Create('invalid_argument', '"name" must not end with a dot or space', AName);
   if not TPath.HasValidFileNameChars(S, False) then
     raise EMCPError.Create('invalid_argument', '"name" contains invalid filename characters', AName);
+  DotPos := Pos('.', S);
+  if DotPos > 0 then
+    BaseName := UpperCase(Copy(S, 1, DotPos - 1))
+  else
+    BaseName := UpperCase(S);
+  if (BaseName = 'CON') or (BaseName = 'PRN') or (BaseName = 'AUX') or (BaseName = 'NUL') or
+     ((Length(BaseName) = 4) and (BaseName.StartsWith('COM') or BaseName.StartsWith('LPT')) and
+       CharInSet(BaseName[4], ['1'..'9'])) then
+    raise EMCPError.Create('invalid_argument', '"name" must not be a reserved Windows device name', AName);
   if not SameText(ExtractFileExt(S), '.pvdx') then
     S := S + '.pvdx';
   Result := TPath.Combine('projects', S);
@@ -294,13 +318,21 @@ var
 
   procedure CheckFallback(var AField: string);
   var
-    S, Candidate, Fallback: string;
+    S, Seg, Candidate, Fallback: string;
   begin
     S := StringReplace(Trim(AField), '/', '\', [rfReplaceAll]);
     if (S = '') or S.StartsWith('\') or (Pos(':', S) > 0) or (not TPath.HasValidPathChars(S, False)) then
       Exit;
-    Candidate := ExpandFileName(TPath.Combine(EnsureBaseDirForCombine(AProjectBaseDir), S));
-    if TFile.Exists(Candidate) then
+    for Seg in S.Split(['\']) do
+      if Seg = '..' then
+        Exit;
+    try
+      Candidate := AWorkDir.ResolveProjectReadPath(AProjectBaseDir, S);
+    except
+      on EMCPError do
+        Candidate := '';
+    end;
+    if (Candidate <> '') and TFile.Exists(Candidate) then
       Exit;
     if TryResolveWorkdirRelative(AWorkDir, S, Fallback) then
       AField := Fallback;
@@ -403,6 +435,9 @@ begin
   Result := JSONArgs.OptInt64(AParams, AKey, 0);
   if Result <= 0 then
     raise EMCPError.Create('invalid_argument', Format('"%s" must be positive', [AKey]));
+  if Result > MAX_MCP_PARTICLES then
+    raise EMCPError.Create('invalid_argument',
+      Format('"%s" exceeds maximum allowed limit (%d)', [AKey, MAX_MCP_PARTICLES]));
 end;
 
 function ParseOptionalSeed(const AParams: TJSONObject; out AHasSeed: Boolean): UInt64;
@@ -447,15 +482,17 @@ begin
   if JSONArgs.Has(AParams, 'population') then
   begin
     PopOverride := JSONArgs.ReqInt(AParams, 'population');
-    if PopOverride <= 0 then
-      raise EMCPError.Create('invalid_argument', '"population" must be positive');
+    if (PopOverride <= 0) or (PopOverride > MAX_MCP_LFPSO_POP) then
+      raise EMCPError.Create('invalid_argument',
+        Format('"population" must be in [1..%d]', [MAX_MCP_LFPSO_POP]));
     AProj.Lfpso.Population := PopOverride;
   end;
   if JSONArgs.Has(AParams, 'iterations') then
   begin
     ItersOverride := JSONArgs.ReqInt(AParams, 'iterations');
-    if ItersOverride <= 0 then
-      raise EMCPError.Create('invalid_argument', '"iterations" must be positive');
+    if (ItersOverride <= 0) or (ItersOverride > MAX_MCP_LFPSO_ITERS) then
+      raise EMCPError.Create('invalid_argument',
+        Format('"iterations" must be in [1..%d]', [MAX_MCP_LFPSO_ITERS]));
     AProj.Lfpso.MaxIterations := ItersOverride;
   end;
   if AAllowTolerance and JSONArgs.Has(AParams, 'tolerance') then
@@ -723,7 +760,7 @@ begin
           AOut.Transport.Probe3DEad[P].XMm - AProj.Sources[0].Pose.CenterXMm,
           AOut.Transport.Probe3DEad[P].YMm - AProj.Sources[0].Pose.CenterYMm);
       ProbeMetalFlux := ComputeProbeMetalFlux(AOut.Transport.Probe3DEad[P], MeanMetalFlux);
-      SheathSeed := TransportCfg.Seed xor (UInt64(P + 1) * UInt64($9E3779B97F4A7C15));
+      SheathSeed := DeriveStreamSeed(TransportCfg.Seed, UInt64(P + 1));
       AOut.SheathResults[P] := SolveBipolarSheath(SheathIn, ProbeMetalFlux, SheathSeed);
       ApplySheathToProbeEad(AOut.SheathResults[P], AOut.Transport.Probe3DEad[P]);
     end;
@@ -1290,8 +1327,8 @@ begin
   LoadProjectMaterialsOrRaise(Proj, Mats);
 
   ExecuteForwardPipeline(Proj, Mats, ParticlesOverride, HasSeedOverride, SeedOverride, UseGpu, Pipe);
-  if DemandGpu and (Pipe.GpuError <> '') then
-    raise EMCPError.Create('gpu_unavailable', 'GPU transport failed: ' + Pipe.GpuError, Pipe.GpuError);
+  if DemandGpu and (not StartsText('GPU:', Pipe.DeviceUsed)) then
+    raise EMCPError.Create('gpu_unavailable', 'GPU transport unavailable: ' + Pipe.DeviceUsed + ' ' + Pipe.GpuError, Pipe.GpuError);
 
   if OutDir = '' then
     OutDir := NewStampFolder(AWorkDir.OutputsDir, 'calc', StampId)
@@ -1527,8 +1564,8 @@ begin
     raise EMCPError.Create('invalid_argument', '"max_sccm" must be non-negative');
 
   Steps := JSONArgs.OptInt(AParams, 'steps', 40);
-  if Steps < 1 then
-    raise EMCPError.Create('invalid_argument', '"steps" must be >= 1');
+  if (Steps < 1) or (Steps > MAX_MCP_SWEEP_STEPS) then
+    raise EMCPError.Create('invalid_argument', Format('"steps" must be in [1..%d]', [MAX_MCP_SWEEP_STEPS]));
 
   SourceIdx := JSONArgs.OptInt(AParams, 'source_index', 0);
   MaxInline := JSONArgs.OptInt(AParams, 'max_inline_points', 200);
@@ -1561,7 +1598,7 @@ begin
   RunBergHysteresisSweep(BergIn, GasStr = 'N2', MaxSccm, Steps, UpSweep, DownSweep);
 
   InvFS := TFormatSettings.Invariant;
-  SB := TStringBuilder.Create((Length(UpSweep) + Length(DownSweep) + 2) * 120);
+  SB := TStringBuilder.Create(Integer(Min(Int64(Length(UpSweep) + Length(DownSweep) + 2) * 120, Int64(16 * 1024 * 1024))));
   try
     SB.AppendLine('direction,flow_sccm,theta_t_O,theta_t_N,theta_w_O,theta_w_N,p_O2_Pa,p_N2_Pa,V_discharge_V,residual_norm');
     for I := 0 to High(UpSweep) do
@@ -1799,8 +1836,8 @@ begin
 
         if AJob.CancelRequested then
           Exit;
-        if DemandGpu and (not StartsText('GPU:', FitRes.DeviceUsed)) and (FitRes.GpuError <> '') then
-          raise EMCPError.Create('gpu_unavailable', 'GPU transport failed: ' + FitRes.GpuError, FitRes.GpuError);
+        if DemandGpu and (not StartsText('GPU:', FitRes.DeviceUsed)) then
+          raise EMCPError.Create('gpu_unavailable', 'GPU transport unavailable: ' + FitRes.DeviceUsed + ' ' + FitRes.GpuError, FitRes.GpuError);
 
         CalProjPath := TPath.Combine(AJob.Dir, 'calibrated_project.pvdx');
         ReportPath := TPath.Combine(AJob.Dir, 'fit_report.json');
@@ -1857,8 +1894,9 @@ begin
   Result := Default(TBladeRampOptimizeInput);
   BladeObj := JSONArgs.OptObj(AParams, 'blade_ramp');
   Segments := JSONArgs.OptInt(BladeObj, 'segments', 24);
-  if Segments < 1 then
-    raise EMCPError.Create('invalid_argument', 'blade_ramp.segments must be >= 1');
+  if (Segments < 1) or (Segments > MAX_MCP_BLADE_SEGMENTS) then
+    raise EMCPError.Create('invalid_argument',
+      Format('blade_ramp.segments must be in [1..%d]', [MAX_MCP_BLADE_SEGMENTS]));
   Result.NumSegments := Segments;
   Result.MaxSpeedMmPerS := JSONArgs.OptFloat(BladeObj, 'max_speed_mms', 2.0);
   if Result.MaxSpeedMmPerS <= 0.0 then
@@ -1918,8 +1956,9 @@ begin
   begin
     ProfArr := JSONArgs.ReqArr(BladeObj, 'target_profile');
     NumTargets := ProfArr.Count;
-    if NumTargets < 2 then
-      raise EMCPError.Create('invalid_argument', 'blade_ramp.target_profile must contain at least 2 points');
+    if (NumTargets < 2) or (NumTargets > MAX_MCP_TARGET_POINTS) then
+      raise EMCPError.Create('invalid_argument',
+        Format('blade_ramp.target_profile must contain [2..%d] points', [MAX_MCP_TARGET_POINTS]));
     SetLength(Result.TargetXMm, NumTargets);
     SetLength(Result.TargetThicknessAngstrom, NumTargets);
     for I := 0 to NumTargets - 1 do
@@ -1961,6 +2000,8 @@ begin
   Result.BladeStartXMm := JSONArgs.OptFloat(BladeObj, 'blade_start_x_mm', MinX - Margin);
   Result.BladeEndXMm := JSONArgs.OptFloat(BladeObj, 'blade_end_x_mm', MaxX + Margin);
   EffPitch := IfThen(Result.StepPitchMm > 0.0, Result.StepPitchMm, 0.0025);
+  if (Abs(Result.BladeStartXMm / EffPitch) > 1.0e8) or (Abs(Result.BladeEndXMm / EffPitch) > 1.0e8) then
+    raise EMCPError.Create('invalid_argument', 'Blade travel coordinates exceed precision bounds relative to step_pitch_mm');
   if Abs(Round(Result.BladeEndXMm / EffPitch) - Round(Result.BladeStartXMm / EffPitch)) < Segments then
     raise EMCPError.Create('optimizer_error', 'Blade travel span is smaller than segments');
 end;
@@ -1982,26 +2023,32 @@ begin
   begin
     ATargets.TargetRateAngstromPerS := JSONArgs.ReqFloat(TargetsObj, 'target_rate_As');
     ATargets.RateWeight := JSONArgs.OptFloat(TargetsObj, 'rate_weight', 1.0);
+    if (ATargets.TargetRateAngstromPerS < 0.0) or (ATargets.RateWeight < 0.0) then
+      raise EMCPError.Create('invalid_argument', 'target_rate_As and rate_weight must be non-negative');
   end;
   ATargets.HasMaxNonUniformity := JSONArgs.Has(TargetsObj, 'max_nonunif_pct');
   if ATargets.HasMaxNonUniformity then
   begin
     ATargets.MaxNonUniformityPct := JSONArgs.ReqFloat(TargetsObj, 'max_nonunif_pct');
-    if ATargets.MaxNonUniformityPct < 0.0 then
-      raise EMCPError.Create('invalid_argument', 'max_nonunif_pct must be non-negative');
     ATargets.UniformityWeight := JSONArgs.OptFloat(TargetsObj, 'uniformity_weight', 1.0);
+    if (ATargets.MaxNonUniformityPct < 0.0) or (ATargets.UniformityWeight < 0.0) then
+      raise EMCPError.Create('invalid_argument', 'max_nonunif_pct and uniformity_weight must be non-negative');
   end;
   ATargets.HasTargetDepEnergy := JSONArgs.Has(TargetsObj, 'target_edep_eV');
   if ATargets.HasTargetDepEnergy then
   begin
     ATargets.TargetDepEnergyEv := JSONArgs.ReqFloat(TargetsObj, 'target_edep_eV');
     ATargets.DepEnergyWeight := JSONArgs.OptFloat(TargetsObj, 'dep_energy_weight', 1.0);
+    if (ATargets.TargetDepEnergyEv < 0.0) or (ATargets.DepEnergyWeight < 0.0) then
+      raise EMCPError.Create('invalid_argument', 'target_edep_eV and dep_energy_weight must be non-negative');
   end;
   ATargets.HasTargetIonToNeutral := JSONArgs.Has(TargetsObj, 'target_ji_jn');
   if ATargets.HasTargetIonToNeutral then
   begin
     ATargets.TargetIonToNeutralRatio := JSONArgs.ReqFloat(TargetsObj, 'target_ji_jn');
     ATargets.IonToNeutralWeight := JSONArgs.OptFloat(TargetsObj, 'ion_to_neutral_weight', 1.0);
+    if (ATargets.TargetIonToNeutralRatio < 0.0) or (ATargets.IonToNeutralWeight < 0.0) then
+      raise EMCPError.Create('invalid_argument', 'target_ji_jn and ion_to_neutral_weight must be non-negative');
   end;
 
   if (not ATargets.HasTargetRate) and (not ATargets.HasMaxNonUniformity) and
@@ -2237,7 +2284,7 @@ begin
         begin
           AJob.MaxIterations := 1;
           try
-            BladeRes := OptimizeBladeRampNNLS(WorkProj, BladeIn);
+            BladeRes := OptimizeBladeRampNNLS(WorkProj, BladeIn, nil, BaseDir, AJob.CancelFlagPtr);
           except
             on E: EInvertedFitRange do
               raise EMCPError.Create('invalid_project', E.Message);
@@ -2246,8 +2293,8 @@ begin
           end;
           if AJob.CancelRequested then
             Exit;
-          if DemandGpu and (not StartsText('GPU:', BladeRes.DeviceUsed)) and (BladeRes.GpuError <> '') then
-            raise EMCPError.Create('gpu_unavailable', 'GPU transport failed: ' + BladeRes.GpuError, BladeRes.GpuError);
+          if DemandGpu and (not StartsText('GPU:', BladeRes.DeviceUsed)) then
+            raise EMCPError.Create('gpu_unavailable', 'GPU transport unavailable: ' + BladeRes.DeviceUsed + ' ' + BladeRes.GpuError, BladeRes.GpuError);
           AJob.Progress(1, BladeRes.RmseAngstrom, 'device=' + BladeRes.DeviceUsed);
 
           SaveProjectToFile(BladeRes.UpdatedProject, OptProjPath);
@@ -2296,7 +2343,7 @@ begin
 
           try
             SetRes := OptimizeProcessSetpoints(WorkProj, Controls, Targets,
-              ProgressCb, AJob.CancelFlagPtr);
+              ProgressCb, AJob.CancelFlagPtr, BaseDir);
           except
             on E: EInvertedFitRange do
               raise EMCPError.Create('invalid_project', E.Message);
@@ -2306,8 +2353,8 @@ begin
 
           if AJob.CancelRequested then
             Exit;
-          if DemandGpu and (not StartsText('GPU:', SetRes.DeviceUsed)) and (SetRes.GpuError <> '') then
-            raise EMCPError.Create('gpu_unavailable', 'GPU transport failed: ' + SetRes.GpuError, SetRes.GpuError);
+          if DemandGpu and (not StartsText('GPU:', SetRes.DeviceUsed)) then
+            raise EMCPError.Create('gpu_unavailable', 'GPU transport unavailable: ' + SetRes.DeviceUsed + ' ' + SetRes.GpuError, SetRes.GpuError);
 
           SaveProjectToFile(SetRes.OptimizedProject, OptProjPath);
           if SaveOptPath <> '' then
@@ -2351,8 +2398,8 @@ begin
 
   ProbeIdx := JSONArgs.OptInt(AParams, 'probe_index', 0);
   NumImpacts := JSONArgs.OptInt(AParams, 'impacts', 10000);
-  if NumImpacts <= 0 then
-    raise EMCPError.Create('invalid_argument', '"impacts" must be positive');
+  if (NumImpacts <= 0) or (NumImpacts > MAX_MCP_IMPACTS) then
+    raise EMCPError.Create('invalid_argument', Format('"impacts" must be in [1..%d]', [MAX_MCP_IMPACTS]));
 
   ParticlesOverride := ParseOptionalPositiveParticles(AParams, 'particles');
   SeedOverride := ParseOptionalSeed(AParams, HasSeedOverride);
@@ -2372,8 +2419,8 @@ begin
   LoadProjectMaterialsOrRaise(Proj, Mats);
 
   ExecuteForwardPipeline(Proj, Mats, ParticlesOverride, HasSeedOverride, SeedOverride, UseGpu, Pipe);
-  if DemandGpu and (Pipe.GpuError <> '') then
-    raise EMCPError.Create('gpu_unavailable', 'GPU transport failed: ' + Pipe.GpuError, Pipe.GpuError);
+  if DemandGpu and (not StartsText('GPU:', Pipe.DeviceUsed)) then
+    raise EMCPError.Create('gpu_unavailable', 'GPU transport unavailable: ' + Pipe.DeviceUsed + ' ' + Pipe.GpuError, Pipe.GpuError);
 
   if (ProbeIdx < 0) or (ProbeIdx >= Length(Pipe.Transport.Probe3DEad)) or
      (ProbeIdx >= Length(Pipe.SheathResults)) then

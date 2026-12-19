@@ -80,7 +80,7 @@ var
   AppExHandler: THeadlessAppExceptionHandler;
 begin
   {$IFDEF DEBUG}
-  ReportMemoryLeaksOnShutdown := True;
+  ReportMemoryLeaksOnShutdown := FindCmdLineSwitch('leak-dialog', ['-', '/'], True);
   {$ENDIF}
   AppExHandler := THeadlessAppExceptionHandler.Create;
   Application.OnException := AppExHandler.OnAppException;
@@ -92,7 +92,7 @@ begin
       {$ENDIF}
       TDUnitX.CheckCommandLine;
       Runner := TDUnitX.CreateRunner;
-      Runner.FailsOnNoAsserts := False;
+      Runner.FailsOnNoAsserts := True;
 
       Logger := TDUnitXConsoleLogger.Create(True);
       Runner.AddLogger(Logger);

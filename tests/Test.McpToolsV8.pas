@@ -48,6 +48,8 @@ type
     procedure TestFitChamberCancelSettlesCancelledFast;
     [Test]
     procedure TestBenchmarkV8StdioProcessAndGpuSelfCheck;
+    [Test]
+    procedure TestCalcFluxGpuDemandFailsWithMdProbes;
   end;
 
 implementation
@@ -1720,6 +1722,50 @@ begin
       CloseHandle(PI.hProcess);
     end;
     if PI.hThread <> 0 then CloseHandle(PI.hThread);
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+procedure TTestMcpToolsV8.TestCalcFluxGpuDemandFailsWithMdProbes;
+var
+  TempRoot, WorkRoot: string;
+  WorkDir: TWorkDir;
+  Session: TMcpSession;
+  Proj: TPvdProject;
+  Args: TJSONObject;
+begin
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcMcpGpuProbe_' + TGUID.NewGuid.ToString);
+  WorkRoot := TPath.Combine(TempRoot, 'work');
+  TDirectory.CreateDirectory(WorkRoot);
+  try
+    WorkDir := TWorkDir.Create(WorkRoot);
+    try
+      WorkDir.EnsureLayout;
+      Session := TMcpSession.Create(WorkDir, True);
+      try
+        Proj := CreateDefaultAdsC310Project;
+        Proj.Simulation.NumParticles := 1000;
+        Proj.Simulation.GridNx := 8;
+        Proj.Simulation.GridNy := 8;
+        SetLength(Proj.MdProbes, 1);
+        Proj.MdProbes[0] := Default(TMdProbeSpec);
+        Proj.MdProbes[0].Name := 'center';
+        Proj.MdProbes[0].XMm := 0.0;
+        Proj.MdProbes[0].YMm := 0.0;
+        Proj.MdProbes[0].RadiusMm := 5.0;
+
+        Args := TJSONObject.Create;
+        Args.AddPair('project', ProjectToJsonObject(Proj));
+        Args.AddPair('device', 'gpu');
+        CallToolExpectCode(Session, 1, 'calc_flux', Args, 'gpu_unavailable');
+      finally
+        Session.Free;
+      end;
+    finally
+      WorkDir.Free;
+    end;
+  finally
     if TDirectory.Exists(TempRoot) then
       TDirectory.Delete(TempRoot, True);
   end;

@@ -144,8 +144,12 @@ begin
   TopZ := AGeom.ChamberHeightMm;
   if TopZ <= 0.0 then
     TopZ := Max(ASourcePose.LiftZMm * 1.5, 500.0)
-  else if TopZ < ASourcePose.LiftZMm then
-    TopZ := ASourcePose.LiftZMm;
+  else
+  begin
+    ZLoc := ASourcePose.LiftZMm + Max(0.0, ASourcePose.TargetRadiusMm) * Abs(Sin(ASourcePose.TiltThetaRad)) + 1.0;
+    if TopZ < ZLoc then
+      TopZ := ZLoc;
+  end;
 
   if ADirUnit.Z < -DIR_EPS then
   begin

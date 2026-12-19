@@ -3,7 +3,7 @@ unit PVDCalc.BergReactive;
 interface
 
 uses
-  System.SysUtils, System.Math,
+  System.SysUtils, System.Math, System.SyncObjs,
   PVDCalc.Types, PVDCalc.Materials;
 
 type
@@ -49,7 +49,8 @@ function SolveBergSteadyState(const AInput: TBergInput;
 
 procedure RunBergHysteresisSweep(const AInput: TBergInput;
   AGasIsN2: Boolean; AMaxFlowSccm: Double; ASteps: Integer;
-  out AUpSweep, ADownSweep: TArray<TBergSweepPoint>);
+  out AUpSweep, ADownSweep: TArray<TBergSweepPoint>;
+  ATerminated: PInteger = nil);
 
 function IntegrateBergTransient(const AInput: TBergInput;
   const AInitial: TBergState; ADurationSec, ADtSec: Double): TArray<TBergState>;
@@ -637,7 +638,7 @@ begin
 
   for Iter := 0 to 79 do
   begin
-    if (Sqrt(R1 * R1 + R2 * R2) < 1.0e-12) or (Ev.ResidualNorm < 1.0e-11) then
+    if Sqrt(R1 * R1 + R2 * R2) < 1.0e-12 then
       Break;
 
     Eps := 1.0e-6;
@@ -707,7 +708,7 @@ begin
   AOutPO2 := Exp(U);
   AOutPN2 := Exp(V);
   AOutEval := Ev;
-  Result := Ev.ResidualNorm < 1.0e-6;
+  Result := (Sqrt(R1 * R1 + R2 * R2) < 1.0e-6) and (Ev.ResidualNorm < 1.0e-6);
 end;
 
 function SolveDualGas(const AP: TBergParams;
@@ -814,12 +815,14 @@ end;
 
 procedure RunBergHysteresisSweep(const AInput: TBergInput;
   AGasIsN2: Boolean; AMaxFlowSccm: Double; ASteps: Integer;
-  out AUpSweep, ADownSweep: TArray<TBergSweepPoint>);
+  out AUpSweep, ADownSweep: TArray<TBergSweepPoint>;
+  ATerminated: PInteger = nil);
 var
-  Steps, I: Integer;
+  Steps, I, UpCount, DownCount: Integer;
   Work: TBergInput;
   Flow, InitO, InitN: Double;
   St: TBergState;
+  Cancelled: Boolean;
 begin
   if ASteps < 1 then
     Steps := 1
@@ -829,11 +832,18 @@ begin
   SetLength(AUpSweep, Steps + 1);
   SetLength(ADownSweep, Steps + 1);
 
+  Cancelled := False;
+  UpCount := 0;
   Work := AInput;
   InitO := 0.0;
   InitN := 0.0;
   for I := 0 to Steps do
   begin
+    if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
+    begin
+      Cancelled := True;
+      Break;
+    end;
     Flow := Max(0.0, AMaxFlowSccm) * (I / Steps);
     if AGasIsN2 then
       Work.FlowN2Sccm := Flow
@@ -845,33 +855,46 @@ begin
     AUpSweep[I].State := St;
     InitO := St.ThetaTargetO;
     InitN := St.ThetaTargetN;
+    Inc(UpCount);
   end;
 
-  Work := AInput;
-  if AGasIsN2 then
+  DownCount := 0;
+  if not Cancelled then
   begin
-    InitO := 0.0;
-    InitN := 1.0;
-  end
-  else
-  begin
-    InitO := 1.0;
-    InitN := 0.0;
-  end;
-
-  for I := 0 to Steps do
-  begin
-    Flow := Max(0.0, AMaxFlowSccm) * ((Steps - I) / Steps);
+    Work := AInput;
     if AGasIsN2 then
-      Work.FlowN2Sccm := Flow
+    begin
+      InitO := 0.0;
+      InitN := 1.0;
+    end
     else
-      Work.FlowO2Sccm := Flow;
+    begin
+      InitO := 1.0;
+      InitN := 0.0;
+    end;
 
-    St := SolveBergSteadyState(Work, InitO, InitN);
-    ADownSweep[I].FlowSccm := Flow;
-    ADownSweep[I].State := St;
-    InitO := St.ThetaTargetO;
-    InitN := St.ThetaTargetN;
+    for I := 0 to Steps do
+    begin
+      if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
+        Break;
+      Flow := Max(0.0, AMaxFlowSccm) * ((Steps - I) / Steps);
+      if AGasIsN2 then
+        Work.FlowN2Sccm := Flow
+      else
+        Work.FlowO2Sccm := Flow;
+
+      St := SolveBergSteadyState(Work, InitO, InitN);
+      ADownSweep[I].FlowSccm := Flow;
+      ADownSweep[I].State := St;
+      InitO := St.ThetaTargetO;
+      InitN := St.ThetaTargetN;
+      Inc(DownCount);
+    end;
+  end;
+  if Cancelled or (DownCount < Steps + 1) then
+  begin
+    SetLength(AUpSweep, UpCount);
+    SetLength(ADownSweep, DownCount);
   end;
 end;
 

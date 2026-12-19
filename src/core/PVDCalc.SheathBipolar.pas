@@ -133,7 +133,7 @@ var
 begin
   if (ATeEv <= 0.0) or (AEffectiveIonMassAmu <= 0.0) then
     Exit(AVpV);
-  MassRatio := (AEffectiveIonMassAmu * AMU_KG) / (2.0 * Pi * ME_KG);
+  MassRatio := (AEffectiveIonMassAmu * AMU_KG) / (2.0 * Pi * Sqr(0.61) * ME_KG);
   if MassRatio <= 1.0 then
     Exit(AVpV);
   Result := AVpV - 0.5 * ATeEv * Ln(MassRatio);
@@ -169,13 +169,13 @@ begin
   Result.Vp0V := AInput.PlasmaVp0V;
   Result.AreaRatioRhoA := Max(0.0, AInput.HolderAreaMm2) / Max(AInput.WallAreaMm2, 1.0);
 
-  if AInput.NiScale > 0.0 then
+  if (AInput.NiScale > 0.0) and (AInput.DischargePowerW > 0.0) then
   begin
     if PTot <= 0.0 then
       PressFactor := 1.0
     else
       PressFactor := Sqrt(Max(PTot, 0.05) / REF_PRESSURE_PA);
-    PowerFactor := Max(AInput.DischargePowerW, 1.0) / REF_POWER_W;
+    PowerFactor := AInput.DischargePowerW / REF_POWER_W;
     DistFactor := Power(REF_LIFT_MM / Max(AInput.LiftDMm, 20.0), 1.5);
     RadFactor := Exp(-Sqr(AInput.RadialOffsetMm) / (2.0 * Sqr(RADIAL_SIGMA_MM)));
     Result.NiM3 := AInput.NiScale * PowerFactor * PressFactor * DistFactor * RadFactor;
@@ -284,7 +284,7 @@ begin
   end
   else
   begin
-    MassRatio := (ACtx.MeffAmu * AMU_KG) / (2.0 * Pi * ME_KG);
+    MassRatio := (ACtx.MeffAmu * AMU_KG) / (2.0 * Pi * Sqr(0.61) * ME_KG);
     AVpV := ASurfV + 0.5 * ACtx.TeEv * Ln(Max(1.0, MassRatio));
     ADeltaVsV := AVpV - ASurfV;
     Include(AFlags, sfGlobalAnodeLock);
@@ -504,6 +504,7 @@ var
   VrfEff, Vdc, DeltaVs, SclMm, Omega, IonVelMs, TauI, DeltaERf: Double;
   Iter, J: Integer;
 begin
+  Result := Default(TSheathResult);
   Ctx := BuildSheathContext(AInput);
 
   case AInput.BiasMode of
@@ -647,6 +648,8 @@ begin
         Result := EvaluateSingleSurfacePotential(Ctx, Vdc, DeltaERf, 0.0, ASeed);
         Result.RfBimodalWidthEv := DeltaERf;
       end;
+  else
+    raise EArgumentOutOfRangeException.Create('Unsupported bias mode');
   end;
 
   if AArrivingMetalFluxMm2S > 0.0 then

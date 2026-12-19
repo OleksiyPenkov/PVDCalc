@@ -42,6 +42,8 @@ type
     procedure TestOneMillionParticlesDeterminismAndTiming;
     [Test]
     procedure TestWorkerFatalExceptionPropagation;
+    [Test]
+    procedure TestDeriveStreamSeedAndRotateProbeSymmetry;
   end;
 
 implementation
@@ -951,6 +953,61 @@ begin
     Format('Expected worker exception class in message, got: %s', [CaughtMsg]));
   Assert.IsTrue(Pos('Mass must be positive', CaughtMsg) > 0,
     Format('Expected worker exception detail in message, got: %s', [CaughtMsg]));
+end;
+
+procedure TTransportGeometryTests.TestDeriveStreamSeedAndRotateProbeSymmetry;
+var
+  SiMat: TMaterialEntry;
+  Cfg: TTransportConfig;
+  Res: TTransportResult;
+  S1, S2: UInt64;
+  F0, F1: Double;
+begin
+  {$Q+}
+  S1 := DeriveStreamSeed(42, 3);
+  S2 := DeriveStreamSeed(42, 4);
+  {$Q-}
+  Assert.AreNotEqual(S1, S2);
+
+  SiMat := LoadMaterial('Si');
+  Cfg := Default(TTransportConfig);
+  Cfg.Geometry := MakeDefaultGeometry(80.0, 80.0);
+  Cfg.SourceMode := srmSequential;
+  SetLength(Cfg.Sources, 1);
+  Cfg.Sources[0] := MakeDefaultSource(SiMat, 100.0, 30.0, 5.0, 600.0, 1.0);
+  Cfg.Sources[0].Pose.CenterXMm := 35.0;
+  Cfg.Sources[0].Pose.CenterYMm := 0.0;
+  Cfg.SubstrateMotion := smRotate;
+  Cfg.PressureArPa := 0.0;
+  Cfg.GasTempK := 300.0;
+  Cfg.GridNx := 16;
+  Cfg.GridNy := 16;
+  Cfg.NumParticles := 200000;
+  Cfg.DepositionTimeSec := 10.0;
+  Cfg.Seed := 12345;
+  Cfg.NumThreads := 0;
+  SetLength(Cfg.MdProbes, 2);
+  Cfg.MdProbes[0] := Default(TMdProbeSpec);
+  Cfg.MdProbes[0].Name := 'plus_x';
+  Cfg.MdProbes[0].XMm := 20.0;
+  Cfg.MdProbes[0].YMm := 0.0;
+  Cfg.MdProbes[0].RadiusMm := 5.0;
+  Cfg.MdProbes[1] := Default(TMdProbeSpec);
+  Cfg.MdProbes[1].Name := 'minus_x';
+  Cfg.MdProbes[1].XMm := -20.0;
+  Cfg.MdProbes[1].YMm := 0.0;
+  Cfg.MdProbes[1].RadiusMm := 5.0;
+
+  Res := RunTransportMC(Cfg);
+  Assert.AreEqual<Integer>(2, Length(Res.Probe3DEad));
+  Assert.IsTrue(Length(Res.Probe3DEad[0].Species) >= 1);
+  Assert.IsTrue(Length(Res.Probe3DEad[1].Species) >= 1);
+  F0 := Res.Probe3DEad[0].Species[0].FluxMm2S;
+  F1 := Res.Probe3DEad[1].Species[0].FluxMm2S;
+  Assert.IsTrue(F0 > 0.0);
+  Assert.IsTrue(F1 > 0.0);
+  Assert.IsTrue(Abs(F0 - F1) / Max(F0, F1) < 0.25,
+    Format('Rotated probe fluxes diverge: (20,0)=%.4e vs (-20,0)=%.4e', [F0, F1]));
 end;
 
 initialization

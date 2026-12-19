@@ -350,7 +350,7 @@ begin
   Proj.Simulation.SplitMolecularImpacts := False;
 
   TempPath := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_roundtrip_%d.pvdx', [Random(1000000)]));
+    Format('pvdcalc_roundtrip_%s.pvdx', [TGUID.NewGuid.ToString]));
   try
     SaveProjectToFile(Proj, TempPath);
     Assert.IsTrue(TFile.Exists(TempPath));
@@ -513,9 +513,9 @@ begin
   SheathRes := SolveBipolarSheath(SheathIn, 1.2e14, 42);
 
   OutDirUnsplit := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_v6_unsplit_%d', [Random(1000000)]));
+    Format('pvdcalc_v6_unsplit_%s', [TGUID.NewGuid.ToString]));
   OutDirSplit := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_v6_split_%d', [Random(1000000)]));
+    Format('pvdcalc_v6_split_%s', [TGUID.NewGuid.ToString]));
   try
     SummaryUnsplit := ExportLammpsBundle(OutDirUnsplit, Proj, Transport, SheathRes, 0, 10000, 42);
 
@@ -597,6 +597,18 @@ begin
     Assert.IsTrue(Pos('run ${STEPS_PER_IMPACT}', ScriptText) > 0);
     Assert.IsTrue(Pos('next v_sp v_vx v_vy v_vz i_imp' + sLineBreak + 'jump SELF dep_loop', ScriptText) > 0,
       'Expected combined next statement immediately before jump SELF dep_loop');
+    Assert.IsTrue(Pos('thermo_modify lost ignore', ScriptText) > 0,
+      'Expected thermo_modify lost ignore');
+    Assert.IsTrue(Pos('variable v_seed format v_seed_raw %.0f', ScriptText) > 0,
+      'Expected integer-formatted v_seed variable');
+    Assert.IsTrue(Pos('group prior_atoms union all', ScriptText) > 0,
+      'Expected prior_atoms snapshot group');
+    Assert.IsTrue(Pos('group newatom subtract all prior_atoms', ScriptText) > 0,
+      'Expected newatom difference group');
+    Assert.AreEqual<Integer>(0, Pos(': M (', ScriptText),
+      'Found unmapped generic M species type');
+    Assert.AreEqual<Integer>(0, Pos(': SheathCX (', ScriptText),
+      'Found unmapped SheathCX species type');
 
     JsonText := TFile.ReadAllText(SummaryUnsplit.SummaryJsonPath, TEncoding.UTF8);
     JsonVal := TJSONObject.ParseJSONValue(JsonText);
@@ -845,7 +857,7 @@ begin
   Transport.Probe3DEad[0] := Probe;
 
   OutDir := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_multikind_%d', [Random(1000000)]));
+    Format('pvdcalc_multikind_%s', [TGUID.NewGuid.ToString]));
   Seen3D := TDictionary<string, Boolean>.Create(TIStringComparer.Ordinal);
   Seen2D := TDictionary<string, Boolean>.Create(TIStringComparer.Ordinal);
   try
@@ -1040,9 +1052,9 @@ begin
   ApplySheathToProbeEad(SheathNeg, TransportNeg.Probe3DEad[0]);
 
   OutDirFloat := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_stress_float_%d', [Random(1000000)]));
+    Format('pvdcalc_stress_float_%s', [TGUID.NewGuid.ToString]));
   OutDirNeg := TPath.Combine(TPath.GetTempPath,
-    Format('pvdcalc_stress_neg_%d', [Random(1000000)]));
+    Format('pvdcalc_stress_neg_%s', [TGUID.NewGuid.ToString]));
   try
     SummaryFloat := ExportLammpsBundle(OutDirFloat, Proj, TransportFloat, SheathFloat, 0, 500, 42);
     SummaryNeg := ExportLammpsBundle(OutDirNeg, Proj, TransportNeg, SheathNeg, 0, 500, LARGE_SEED);
@@ -1079,7 +1091,7 @@ begin
 
     ParseLeditHeaders(SummaryNeg.DepositScriptPath, CmdKeys, CmdVals, EmbKeys, EmbVals);
     Assert.AreEqual(Length(CmdKeys), Length(EmbKeys));
-    ExpectedScriptSeed := (LARGE_SEED mod UInt64(800000000)) + 1;
+    ExpectedScriptSeed := (LARGE_SEED mod UInt64(900000)) + 1;
     FoundSeed := False;
     for I := 0 to High(CmdKeys) do
     begin
@@ -1089,8 +1101,8 @@ begin
       begin
         FoundSeed := True;
         ParsedSeed := StrToUInt64(CmdVals[I]);
-        Assert.IsTrue((ParsedSeed >= 1) and (ParsedSeed <= 800000000),
-          Format('deposit_stream.in SEED %d outside [1, 800000000]', [ParsedSeed]));
+        Assert.IsTrue((ParsedSeed >= 1) and (ParsedSeed <= 900000),
+          Format('deposit_stream.in SEED %d outside [1, 900000]', [ParsedSeed]));
         Assert.AreEqual(ExpectedScriptSeed, ParsedSeed);
       end;
     end;

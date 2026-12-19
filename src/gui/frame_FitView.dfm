@@ -288,6 +288,8 @@ object frameFitView: TframeFitView
           Width = 672
           Height = 328
           Align = alClient
+          DoubleBuffered = True
+          ParentDoubleBuffered = False
           BorderOuter = fsFlatRounded
           TabOrder = 0
           Transparent = True
@@ -562,6 +564,8 @@ object frameFitView: TframeFitView
         Width = 1004
         Height = 512
         Align = alClient
+        DoubleBuffered = True
+        ParentDoubleBuffered = False
         BorderOuter = fsFlatRounded
         TabOrder = 1
         Transparent = True
@@ -727,28 +731,45 @@ object frameFitView: TframeFitView
           Text = '1.0'
           TabOrder = 11
         end
+        object lblSetpointScope: TRzLabel
+          Left = 10
+          Top = 72
+          Width = 126
+          Height = 15
+          Caption = 'Optimize Scope:'
+          Transparent = True
+        end
+        object cmbSetpointScope: TRzComboBox
+          Left = 142
+          Top = 68
+          Width = 330
+          Height = 23
+          Style = csDropDownList
+          TabOrder = 12
+          OnChange = cmbSetpointScopeChange
+        end
         object btnRunSetpoints: TRzButton
           Left = 10
-          Top = 98
+          Top = 102
           Width = 148
           Height = 25
           Caption = 'Optimize Setpoints'
-          TabOrder = 12
+          TabOrder = 13
           OnClick = btnRunSetpointsClick
         end
         object btnApplySetpoints: TRzButton
           Left = 168
-          Top = 98
+          Top = 102
           Width = 148
           Height = 25
           Caption = 'Apply Setpoints'
           Enabled = False
-          TabOrder = 13
+          TabOrder = 14
           OnClick = btnApplySetpointsClick
         end
         object lblSetpointsStatus: TRzLabel
           Left = 332
-          Top = 103
+          Top = 107
           Width = 520
           Height = 15
           Caption = 'Ready'

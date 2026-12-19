@@ -21,6 +21,8 @@ type
     procedure TestQueueLimitUnknownIdsAndFailedJobErrors;
     [Test]
     procedure TestQueuedAndRunningCancellationAndShutdownJoin;
+    [Test]
+    procedure TestTerminalJobEviction;
   end;
 
 implementation
@@ -544,6 +546,81 @@ begin
   finally
     Job3Started.Free;
     Job1Started.Free;
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+procedure TMcpJobsTests.TestTerminalJobEviction;
+const
+  TotalJobs = MAX_TERMINAL_JOBS + 10;
+var
+  TempRoot, WorkRoot: string;
+  WorkDir: TWorkDir;
+  Manager: TJobManager;
+  Req, WaitObj, StatusObj: TJSONObject;
+  Ids: TArray<string>;
+  I: Integer;
+  J: TJob;
+begin
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcMcpEvict_' + TGUID.NewGuid.ToString);
+  WorkRoot := TPath.Combine(TempRoot, 'work');
+  TDirectory.CreateDirectory(WorkRoot);
+  try
+    WorkDir := TWorkDir.Create(WorkRoot);
+    try
+      WorkDir.EnsureLayout;
+      Manager := TJobManager.Create(WorkDir, nil);
+      try
+        SetLength(Ids, TotalJobs);
+        Req := TJSONObject.Create;
+        try
+          for I := 0 to TotalJobs - 1 do
+          begin
+            J := Manager.Submit(jkFitChamber, I + 1,
+              procedure(AJob: TJob)
+              var
+                OutObj: TJSONObject;
+              begin
+                OutObj := TJSONObject.Create;
+                OutObj.AddPair('i', TJSONNumber.Create(AJob.Seed));
+                AJob.ResultObj := OutObj;
+              end,
+              Req);
+            Ids[I] := J.Id;
+            WaitObj := Manager.WaitFor(Ids[I], 5000);
+            try
+              Assert.AreEqual('finished', WaitObj.GetValue<string>('state'));
+            finally
+              WaitObj.Free;
+            end;
+          end;
+        finally
+          Req.Free;
+        end;
+
+        StatusObj := Manager.Status(Ids[0]);
+        try
+          Assert.AreEqual('unknown', StatusObj.GetValue<string>('state'),
+            'Oldest terminal job must be evicted beyond MAX_TERMINAL_JOBS');
+        finally
+          StatusObj.Free;
+        end;
+
+        StatusObj := Manager.Status(Ids[TotalJobs - 1]);
+        try
+          Assert.AreEqual('finished', StatusObj.GetValue<string>('state'),
+            'Newest terminal job must remain retained');
+        finally
+          StatusObj.Free;
+        end;
+      finally
+        Manager.Free;
+      end;
+    finally
+      WorkDir.Free;
+    end;
+  finally
     if TDirectory.Exists(TempRoot) then
       TDirectory.Delete(TempRoot, True);
   end;

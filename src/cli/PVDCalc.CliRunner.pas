@@ -392,7 +392,7 @@ begin
   end;
 
   if Proj.Substrate.IncludeIonBiasResputtering and (NumSources > 0) then
-    ApplySheathIonResputteringToMap(Proj, Mats[0], TotalPowerW,
+    ApplySheathResputteringForProject(Proj, Mats, TotalPowerW,
       PressureArPa, PressureO2Pa, PressureN2Pa, AOut.Transport);
 
   SheathIn := Default(TSheathInput);
@@ -431,7 +431,7 @@ begin
         AOut.Transport.Probe3DEad[P].XMm - Proj.Sources[0].Pose.CenterXMm,
         AOut.Transport.Probe3DEad[P].YMm - Proj.Sources[0].Pose.CenterYMm);
       ProbeMetalFlux := ComputeProbeMetalFlux(AOut.Transport.Probe3DEad[P], MeanMetalFlux);
-      SheathSeed := TransportCfg.Seed xor (UInt64(P + 1) * UInt64($9E3779B97F4A7C15));
+      SheathSeed := DeriveStreamSeed(TransportCfg.Seed, UInt64(P + 1));
       AOut.SheathResults[P] := SolveBipolarSheath(SheathIn, ProbeMetalFlux, SheathSeed);
       ApplySheathToProbeEad(AOut.SheathResults[P], AOut.Transport.Probe3DEad[P]);
     end;
@@ -456,7 +456,7 @@ var
   Ix, Iy, Idx: Integer;
 begin
   InvFS := TFormatSettings.Invariant;
-  SB := TStringBuilder.Create(AGridNx * AGridNy * 12);
+  SB := TStringBuilder.Create(Integer(Min(Int64(AGridNx) * Int64(AGridNy) * 12, Int64(16 * 1024 * 1024))));
   try
     for Iy := 0 to AGridNy - 1 do
     begin
@@ -1268,7 +1268,7 @@ function BuildDefaultSetpointControls(const AProj: TPvdProject;
   const ATargets: TProcessSetpointTargets): TArray<TSetpointControlBound>;
 var
   List: TArray<TSetpointControlBound>;
-  Count: Integer;
+  Count, S: Integer;
   CurP, CurZ, CurI, CurW, CurB: Double;
 
   procedure AddBound(ACtrl: TSetpointControlId; ASrcIdx: Integer;
@@ -1288,20 +1288,20 @@ begin
   CurP := Max(0.5, AProj.Gas.PressureArMTorr);
   AddBound(scPressureArMTorr, 0, Max(0.3, 0.25 * CurP), Max(10.0, 3.0 * CurP), CurP);
 
-  if Length(AProj.Sources) > 0 then
+  for S := 0 to High(AProj.Sources) do
   begin
-    CurZ := Max(30.0, AProj.Sources[0].Pose.LiftZMm);
-    AddBound(scLiftZMm, 0, Max(30.0, 0.5 * CurZ), Min(250.0, 1.8 * CurZ), CurZ);
+    CurZ := Max(30.0, AProj.Sources[S].Pose.LiftZMm);
+    AddBound(scLiftZMm, S, Max(30.0, 0.5 * CurZ), Max(250.0, 1.8 * CurZ), CurZ);
 
-    CurI := Max(0.1, AProj.Sources[0].IonCurrentA);
-    AddBound(scIonCurrentA, 0, Max(0.1, 0.3 * CurI), Max(3.0, 2.5 * CurI), CurI);
+    CurI := Max(0.1, AProj.Sources[S].IonCurrentA);
+    AddBound(scIonCurrentA, S, Max(0.1, 0.3 * CurI), Max(3.0, 2.5 * CurI), CurI);
 
     if (ATargets.HasTargetIonToNeutral or ATargets.HasTargetDepEnergy or
         AProj.Substrate.IncludeIonBiasResputtering) and
-       (AProj.Sources[0].DischargePowerW > 0.0) then
+       (AProj.Sources[S].DischargePowerW > 0.0) then
     begin
-      CurW := AProj.Sources[0].DischargePowerW;
-      AddBound(scDischargePowerW, 0, Max(50.0, 0.4 * CurW), Max(1000.0, 2.5 * CurW), CurW);
+      CurW := AProj.Sources[S].DischargePowerW;
+      AddBound(scDischargePowerW, S, Max(50.0, 0.4 * CurW), Max(1000.0, 2.5 * CurW), CurW);
     end;
   end;
 
@@ -1823,6 +1823,12 @@ begin
   Candidate := TPath.Combine(ExeDir, 'PVDCalc.exe');
   if TFile.Exists(Candidate) then
     Exit(TPath.GetFullPath(Candidate));
+  Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\Release\PVDCalc.exe'));
+  if TFile.Exists(Candidate) then
+    Exit(Candidate);
+  Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\..\..\out\bin\Win64\Release\PVDCalc.exe'));
+  if TFile.Exists(Candidate) then
+    Exit(Candidate);
   Candidate := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\out\bin\PVDCalc.exe'));
   if TFile.Exists(Candidate) then
     Exit(Candidate);

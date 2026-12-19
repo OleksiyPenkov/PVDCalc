@@ -167,6 +167,12 @@ type
     Lfpso: TPvdLfpsoOptions;
   end;
 
+  TDemoProjectEntry = record
+    DisplayName: string;
+    FileName: string;
+    FilePath: string;
+  end;
+
 function FitParamIdToStr(AParam: TFitParamId): string;
 function TryStrToFitParamId(const AStr: string; out AParam: TFitParamId): Boolean;
 function CreateDefaultAdsC310Project: TPvdProject;
@@ -175,14 +181,22 @@ function LoadProjectFromJsonObject(const ARoot: TJSONObject): TPvdProject;
 function LoadProjectFromFile(const AFilePath: string): TPvdProject;
 procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
 function ValidateProject(const AProject: TPvdProject; out AErrors: TArray<string>): Boolean;
+function ResolveDataDemosDir: string;
+function GetUserProjectsDir: string;
+function GetUserDemosDir: string;
+function EnsureUserDemosSeeded(const AUserDemosDir: string = ''): string;
+function ListDemoProjects(const ADemosDir: string): TArray<TDemoProjectEntry>;
 
 implementation
 
 uses
-  System.Generics.Collections;
+  Winapi.Windows, System.Generics.Collections, System.Generics.Defaults;
 
 const
   PVDX_UNITS_TAG = 'canonical_mm_A_eV_V';
+  MAX_PROJECT_FILE_BYTES = 64 * 1024 * 1024;
+  MAX_PROJECT_GRID_DIM = 2048;
+  MAX_PROJECT_GRID_CELLS = 1000000;
   FIT_PARAM_KEYS: array[TFitParamId] of string = (
     'racetrack_r0',
     'racetrack_sigma',
@@ -477,13 +491,31 @@ begin
   end;
 end;
 
+function SafeJsonFloat(AValue: Double): Double; inline;
+begin
+  if IsNan(AValue) or IsInfinite(AValue) then
+    Result := 0.0
+  else
+    Result := AValue;
+end;
+
+function SafeJsonNum(AValue: Double): TJSONNumber; inline;
+begin
+  Result := TJSONNumber.Create(SafeJsonFloat(AValue));
+end;
+
 function WriteDoubleArray(const AValues: TArray<Double>): TJSONArray;
 var
   I: Integer;
 begin
   Result := TJSONArray.Create;
-  for I := 0 to High(AValues) do
-    Result.Add(AValues[I]);
+  try
+    for I := 0 to High(AValues) do
+      Result.Add(SafeJsonFloat(AValues[I]));
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 function CreateDefaultAdsC310Project: TPvdProject;
@@ -610,20 +642,20 @@ begin
     Result.AddPair('name', AProject.Name);
 
     ChamberObj := TJSONObject.Create;
-    ChamberObj.AddPair('chamber_radius_mm', TJSONNumber.Create(AProject.Chamber.ChamberRadiusMm));
-    ChamberObj.AddPair('chamber_height_mm', TJSONNumber.Create(AProject.Chamber.ChamberHeightMm));
-    ChamberObj.AddPair('A_wall_mm2', TJSONNumber.Create(AProject.Chamber.WallAreaMm2));
+    ChamberObj.AddPair('chamber_radius_mm', SafeJsonNum(AProject.Chamber.ChamberRadiusMm));
+    ChamberObj.AddPair('chamber_height_mm', SafeJsonNum(AProject.Chamber.ChamberHeightMm));
+    ChamberObj.AddPair('A_wall_mm2', SafeJsonNum(AProject.Chamber.WallAreaMm2));
     ChamberObj.AddPair('chimney_enabled', TJSONBool.Create(AProject.Chamber.ChimneyEnabled));
-    ChamberObj.AddPair('chimney_radius_mm', TJSONNumber.Create(AProject.Chamber.ChimneyRadiusMm));
-    ChamberObj.AddPair('chimney_height_mm', TJSONNumber.Create(AProject.Chamber.ChimneyHeightMm));
+    ChamberObj.AddPair('chimney_radius_mm', SafeJsonNum(AProject.Chamber.ChimneyRadiusMm));
+    ChamberObj.AddPair('chimney_height_mm', SafeJsonNum(AProject.Chamber.ChimneyHeightMm));
     ChamberObj.AddPair('shutter_open', TJSONBool.Create(AProject.Chamber.ShutterOpen));
-    ChamberObj.AddPair('shutter_z_mm', TJSONNumber.Create(AProject.Chamber.ShutterZMm));
-    ChamberObj.AddPair('substrate_width_x_mm', TJSONNumber.Create(AProject.Chamber.SubstrateWidthXMm));
-    ChamberObj.AddPair('substrate_width_y_mm', TJSONNumber.Create(AProject.Chamber.SubstrateWidthYMm));
-    ChamberObj.AddPair('A_holder_mm2', TJSONNumber.Create(AProject.Chamber.HolderAreaMm2));
+    ChamberObj.AddPair('shutter_z_mm', SafeJsonNum(AProject.Chamber.ShutterZMm));
+    ChamberObj.AddPair('substrate_width_x_mm', SafeJsonNum(AProject.Chamber.SubstrateWidthXMm));
+    ChamberObj.AddPair('substrate_width_y_mm', SafeJsonNum(AProject.Chamber.SubstrateWidthYMm));
+    ChamberObj.AddPair('A_holder_mm2', SafeJsonNum(AProject.Chamber.HolderAreaMm2));
     ChamberObj.AddPair('blade_enabled', TJSONBool.Create(AProject.Chamber.BladeEnabled));
-    ChamberObj.AddPair('blade_gap_z_mm', TJSONNumber.Create(AProject.Chamber.BladeGapZMm));
-    ChamberObj.AddPair('blade_edge_x_mm', TJSONNumber.Create(AProject.Chamber.BladeEdgeXMm));
+    ChamberObj.AddPair('blade_gap_z_mm', SafeJsonNum(AProject.Chamber.BladeGapZMm));
+    ChamberObj.AddPair('blade_edge_x_mm', SafeJsonNum(AProject.Chamber.BladeEdgeXMm));
     Result.AddPair('chamber', ChamberObj);
 
     Result.AddPair('source_mode', SourceModeToStr(AProject.SourceMode));
@@ -637,74 +669,74 @@ begin
       SrcObj.AddPair('material_symbol', AProject.Sources[I].MaterialSymbol);
 
       PoseObj := TJSONObject.Create;
-      PoseObj.AddPair('center_x_mm', TJSONNumber.Create(AProject.Sources[I].Pose.CenterXMm));
-      PoseObj.AddPair('center_y_mm', TJSONNumber.Create(AProject.Sources[I].Pose.CenterYMm));
-      PoseObj.AddPair('lift_z_mm', TJSONNumber.Create(AProject.Sources[I].Pose.LiftZMm));
-      PoseObj.AddPair('tilt_theta_rad', TJSONNumber.Create(AProject.Sources[I].Pose.TiltThetaRad));
-      PoseObj.AddPair('tilt_phi_rad', TJSONNumber.Create(AProject.Sources[I].Pose.TiltPhiRad));
-      PoseObj.AddPair('target_radius_mm', TJSONNumber.Create(AProject.Sources[I].Pose.TargetRadiusMm));
+      PoseObj.AddPair('center_x_mm', SafeJsonNum(AProject.Sources[I].Pose.CenterXMm));
+      PoseObj.AddPair('center_y_mm', SafeJsonNum(AProject.Sources[I].Pose.CenterYMm));
+      PoseObj.AddPair('lift_z_mm', SafeJsonNum(AProject.Sources[I].Pose.LiftZMm));
+      PoseObj.AddPair('tilt_theta_rad', SafeJsonNum(AProject.Sources[I].Pose.TiltThetaRad));
+      PoseObj.AddPair('tilt_phi_rad', SafeJsonNum(AProject.Sources[I].Pose.TiltPhiRad));
+      PoseObj.AddPair('target_radius_mm', SafeJsonNum(AProject.Sources[I].Pose.TargetRadiusMm));
       SrcObj.AddPair('pose', PoseObj);
 
       SrcObj.AddPair('use_imported_b_field', TJSONBool.Create(AProject.Sources[I].UseImportedBField));
       SrcObj.AddPair('b_field_csv_path', AProject.Sources[I].BFieldCsvPath);
-      SrcObj.AddPair('racetrack_r0_mm', TJSONNumber.Create(AProject.Sources[I].RacetrackR0Mm));
-      SrcObj.AddPair('racetrack_sigma_r_mm', TJSONNumber.Create(AProject.Sources[I].RacetrackSigmaRMm));
-      SrcObj.AddPair('ion_current_A', TJSONNumber.Create(AProject.Sources[I].IonCurrentA));
-      SrcObj.AddPair('discharge_power_W', TJSONNumber.Create(AProject.Sources[I].DischargePowerW));
-      SrcObj.AddPair('neg_ion_yield_override', TJSONNumber.Create(AProject.Sources[I].NegIonYieldOverride));
+      SrcObj.AddPair('racetrack_r0_mm', SafeJsonNum(AProject.Sources[I].RacetrackR0Mm));
+      SrcObj.AddPair('racetrack_sigma_r_mm', SafeJsonNum(AProject.Sources[I].RacetrackSigmaRMm));
+      SrcObj.AddPair('ion_current_A', SafeJsonNum(AProject.Sources[I].IonCurrentA));
+      SrcObj.AddPair('discharge_power_W', SafeJsonNum(AProject.Sources[I].DischargePowerW));
+      SrcObj.AddPair('neg_ion_yield_override', SafeJsonNum(AProject.Sources[I].NegIonYieldOverride));
       SourcesArr.AddElement(SrcObj);
     end;
     Result.AddPair('sources', SourcesArr);
 
     GasObj := TJSONObject.Create;
-    GasObj.AddPair('pressure_Ar_mTorr', TJSONNumber.Create(AProject.Gas.PressureArMTorr));
-    GasObj.AddPair('pressure_O2_mTorr', TJSONNumber.Create(AProject.Gas.PressureO2MTorr));
-    GasObj.AddPair('pressure_N2_mTorr', TJSONNumber.Create(AProject.Gas.PressureN2MTorr));
-    GasObj.AddPair('flow_Ar_sccm', TJSONNumber.Create(AProject.Gas.FlowArSccm));
-    GasObj.AddPair('flow_O2_sccm', TJSONNumber.Create(AProject.Gas.FlowO2Sccm));
-    GasObj.AddPair('flow_N2_sccm', TJSONNumber.Create(AProject.Gas.FlowN2Sccm));
-    GasObj.AddPair('pump_speed_Lps', TJSONNumber.Create(AProject.Gas.PumpSpeedLps));
-    GasObj.AddPair('gas_temp_K', TJSONNumber.Create(AProject.Gas.GasTempK));
-    GasObj.AddPair('rarefaction_alpha', TJSONNumber.Create(AProject.Gas.RarefactionAlpha));
+    GasObj.AddPair('pressure_Ar_mTorr', SafeJsonNum(AProject.Gas.PressureArMTorr));
+    GasObj.AddPair('pressure_O2_mTorr', SafeJsonNum(AProject.Gas.PressureO2MTorr));
+    GasObj.AddPair('pressure_N2_mTorr', SafeJsonNum(AProject.Gas.PressureN2MTorr));
+    GasObj.AddPair('flow_Ar_sccm', SafeJsonNum(AProject.Gas.FlowArSccm));
+    GasObj.AddPair('flow_O2_sccm', SafeJsonNum(AProject.Gas.FlowO2Sccm));
+    GasObj.AddPair('flow_N2_sccm', SafeJsonNum(AProject.Gas.FlowN2Sccm));
+    GasObj.AddPair('pump_speed_Lps', SafeJsonNum(AProject.Gas.PumpSpeedLps));
+    GasObj.AddPair('gas_temp_K', SafeJsonNum(AProject.Gas.GasTempK));
+    GasObj.AddPair('rarefaction_alpha', SafeJsonNum(AProject.Gas.RarefactionAlpha));
     Result.AddPair('gas', GasObj);
 
     ReactiveObj := TJSONObject.Create;
     ReactiveObj.AddPair('enabled', TJSONBool.Create(AProject.Reactive.Enabled));
-    ReactiveObj.AddPair('init_theta_O', TJSONNumber.Create(AProject.Reactive.InitThetaO));
-    ReactiveObj.AddPair('init_theta_N', TJSONNumber.Create(AProject.Reactive.InitThetaN));
+    ReactiveObj.AddPair('init_theta_O', SafeJsonNum(AProject.Reactive.InitThetaO));
+    ReactiveObj.AddPair('init_theta_N', SafeJsonNum(AProject.Reactive.InitThetaN));
     ReactiveObj.AddPair('oxide_over_nitride_displacement_rate',
-      TJSONNumber.Create(AProject.Reactive.OxideOverNitrideDisplacementRate));
-    ReactiveObj.AddPair('alpha_target_O2', TJSONNumber.Create(AProject.Reactive.AlphaTargetO2));
-    ReactiveObj.AddPair('alpha_wall_O2', TJSONNumber.Create(AProject.Reactive.AlphaWallO2));
-    ReactiveObj.AddPair('alpha_target_N2', TJSONNumber.Create(AProject.Reactive.AlphaTargetN2));
-    ReactiveObj.AddPair('alpha_wall_N2', TJSONNumber.Create(AProject.Reactive.AlphaWallN2));
-    ReactiveObj.AddPair('yield_voltage_exp', TJSONNumber.Create(AProject.Reactive.YieldVoltageExp));
+      SafeJsonNum(AProject.Reactive.OxideOverNitrideDisplacementRate));
+    ReactiveObj.AddPair('alpha_target_O2', SafeJsonNum(AProject.Reactive.AlphaTargetO2));
+    ReactiveObj.AddPair('alpha_wall_O2', SafeJsonNum(AProject.Reactive.AlphaWallO2));
+    ReactiveObj.AddPair('alpha_target_N2', SafeJsonNum(AProject.Reactive.AlphaTargetN2));
+    ReactiveObj.AddPair('alpha_wall_N2', SafeJsonNum(AProject.Reactive.AlphaWallN2));
+    ReactiveObj.AddPair('yield_voltage_exp', SafeJsonNum(AProject.Reactive.YieldVoltageExp));
     Result.AddPair('reactive', ReactiveObj);
 
     SubObj := TJSONObject.Create;
-    SubObj.AddPair('width_x_mm', TJSONNumber.Create(AProject.Substrate.WidthXMm));
-    SubObj.AddPair('width_y_mm', TJSONNumber.Create(AProject.Substrate.WidthYMm));
-    SubObj.AddPair('A_holder_mm2', TJSONNumber.Create(AProject.Substrate.HolderAreaMm2));
+    SubObj.AddPair('width_x_mm', SafeJsonNum(AProject.Substrate.WidthXMm));
+    SubObj.AddPair('width_y_mm', SafeJsonNum(AProject.Substrate.WidthYMm));
+    SubObj.AddPair('A_holder_mm2', SafeJsonNum(AProject.Substrate.HolderAreaMm2));
     SubObj.AddPair('motion', SubstrateMotionToStr(AProject.Substrate.Motion));
     SubObj.AddPair('is_insulating', TJSONBool.Create(AProject.Substrate.IsInsulating));
-    SubObj.AddPair('thickness_mm', TJSONNumber.Create(AProject.Substrate.ThicknessMm));
-    SubObj.AddPair('epsilon_r', TJSONNumber.Create(AProject.Substrate.EpsilonR));
+    SubObj.AddPair('thickness_mm', SafeJsonNum(AProject.Substrate.ThicknessMm));
+    SubObj.AddPair('epsilon_r', SafeJsonNum(AProject.Substrate.EpsilonR));
     SubObj.AddPair('bias_mode', BiasModeToStr(AProject.Substrate.BiasMode));
-    SubObj.AddPair('bias_V', TJSONNumber.Create(AProject.Substrate.BiasV));
-    SubObj.AddPair('bias_V_off', TJSONNumber.Create(AProject.Substrate.BiasOffV));
-    SubObj.AddPair('bias_freq_kHz', TJSONNumber.Create(AProject.Substrate.BiasFreqKHz));
-    SubObj.AddPair('bias_duty', TJSONNumber.Create(AProject.Substrate.BiasDuty));
+    SubObj.AddPair('bias_V', SafeJsonNum(AProject.Substrate.BiasV));
+    SubObj.AddPair('bias_V_off', SafeJsonNum(AProject.Substrate.BiasOffV));
+    SubObj.AddPair('bias_freq_kHz', SafeJsonNum(AProject.Substrate.BiasFreqKHz));
+    SubObj.AddPair('bias_duty', SafeJsonNum(AProject.Substrate.BiasDuty));
     SubObj.AddPair('include_resputtering', TJSONBool.Create(AProject.Substrate.IncludeResputtering));
     SubObj.AddPair('include_ion_bias_resputtering', TJSONBool.Create(AProject.Substrate.IncludeIonBiasResputtering));
     Result.AddPair('substrate', SubObj);
 
     PlasmaObj := TJSONObject.Create;
-    PlasmaObj.AddPair('Vp0_V', TJSONNumber.Create(AProject.Plasma.Vp0V));
-    PlasmaObj.AddPair('electron_temp_eV', TJSONNumber.Create(AProject.Plasma.ElectronTempEv));
-    PlasmaObj.AddPair('ni_scale', TJSONNumber.Create(AProject.Plasma.NiScale));
-    PlasmaObj.AddPair('metal_ion_frac', TJSONNumber.Create(AProject.Plasma.MetalIonFrac));
-    PlasmaObj.AddPair('dissoc_O2_frac', TJSONNumber.Create(AProject.Plasma.DissocO2Frac));
-    PlasmaObj.AddPair('dissoc_N2_frac', TJSONNumber.Create(AProject.Plasma.DissocN2Frac));
+    PlasmaObj.AddPair('Vp0_V', SafeJsonNum(AProject.Plasma.Vp0V));
+    PlasmaObj.AddPair('electron_temp_eV', SafeJsonNum(AProject.Plasma.ElectronTempEv));
+    PlasmaObj.AddPair('ni_scale', SafeJsonNum(AProject.Plasma.NiScale));
+    PlasmaObj.AddPair('metal_ion_frac', SafeJsonNum(AProject.Plasma.MetalIonFrac));
+    PlasmaObj.AddPair('dissoc_O2_frac', SafeJsonNum(AProject.Plasma.DissocO2Frac));
+    PlasmaObj.AddPair('dissoc_N2_frac', SafeJsonNum(AProject.Plasma.DissocN2Frac));
     Result.AddPair('plasma', PlasmaObj);
 
     ProbesArr := TJSONArray.Create;
@@ -712,9 +744,9 @@ begin
     begin
       ProbeObj := TJSONObject.Create;
       ProbeObj.AddPair('name', AProject.MdProbes[I].Name);
-      ProbeObj.AddPair('x_mm', TJSONNumber.Create(AProject.MdProbes[I].XMm));
-      ProbeObj.AddPair('y_mm', TJSONNumber.Create(AProject.MdProbes[I].YMm));
-      ProbeObj.AddPair('radius_mm', TJSONNumber.Create(AProject.MdProbes[I].RadiusMm));
+      ProbeObj.AddPair('x_mm', SafeJsonNum(AProject.MdProbes[I].XMm));
+      ProbeObj.AddPair('y_mm', SafeJsonNum(AProject.MdProbes[I].YMm));
+      ProbeObj.AddPair('radius_mm', SafeJsonNum(AProject.MdProbes[I].RadiusMm));
       ProbesArr.AddElement(ProbeObj);
     end;
     Result.AddPair('md_probes', ProbesArr);
@@ -726,11 +758,11 @@ begin
 
     SimObj := TJSONObject.Create;
     SimObj.AddPair('potential', PotentialModelToStr(AProject.Simulation.Potential));
-    SimObj.AddPair('chi_min_deg', TJSONNumber.Create(AProject.Simulation.ChiMinDeg));
+    SimObj.AddPair('chi_min_deg', SafeJsonNum(AProject.Simulation.ChiMinDeg));
     SimObj.AddPair('grid_nx', TJSONNumber.Create(AProject.Simulation.GridNx));
     SimObj.AddPair('grid_ny', TJSONNumber.Create(AProject.Simulation.GridNy));
     SimObj.AddPair('num_particles', TJSONNumber.Create(AProject.Simulation.NumParticles));
-    SimObj.AddPair('deposition_time_sec', TJSONNumber.Create(AProject.Simulation.DepositionTimeSec));
+    SimObj.AddPair('deposition_time_sec', SafeJsonNum(AProject.Simulation.DepositionTimeSec));
     SimObj.AddPair('record_blade_packets', TJSONBool.Create(AProject.Simulation.RecordBladePackets));
     SimObj.AddPair('use_time_sliced_blade', TJSONBool.Create(AProject.Simulation.UseTimeSlicedBlade));
     SimObj.AddPair('split_molecular_impacts', TJSONBool.Create(AProject.Simulation.SplitMolecularImpacts));
@@ -746,7 +778,7 @@ begin
       CalObj.AddPair('name', AProject.CalibrationDatasets[I].Name);
       CalObj.AddPair('kind', CalDatasetKindToStr(AProject.CalibrationDatasets[I].Kind));
       CalObj.AddPair('enabled', TJSONBool.Create(AProject.CalibrationDatasets[I].Enabled));
-      CalObj.AddPair('weight', TJSONNumber.Create(AProject.CalibrationDatasets[I].Weight));
+      CalObj.AddPair('weight', SafeJsonNum(AProject.CalibrationDatasets[I].Weight));
       CalObj.AddPair('file_path', AProject.CalibrationDatasets[I].FilePath);
       CalObj.AddPair('telemetry_log_path', AProject.CalibrationDatasets[I].TelemetryLogPath);
       CalObj.AddPair('recipe_path', AProject.CalibrationDatasets[I].RecipePath);
@@ -754,13 +786,13 @@ begin
       CalObj.AddPair('target_layer_material', AProject.CalibrationDatasets[I].TargetLayerMaterial);
       CalObj.AddPair('gas_mfc1', AdsGasRoleToStr(AProject.CalibrationDatasets[I].GasMfc1));
       CalObj.AddPair('gas_mfc4', AdsGasRoleToStr(AProject.CalibrationDatasets[I].GasMfc4));
-      CalObj.AddPair('lift_z_mm_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].LiftZMmOverride));
-      CalObj.AddPair('pressure_Ar_mTorr_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].PressureArMTorrOverride));
-      CalObj.AddPair('discharge_power_W_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].DischargePowerWOverride));
-      CalObj.AddPair('ion_current_A_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].IonCurrentAOverride));
-      CalObj.AddPair('deposition_time_sec_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].DepositionTimeSecOverride));
+      CalObj.AddPair('lift_z_mm_override', SafeJsonNum(AProject.CalibrationDatasets[I].LiftZMmOverride));
+      CalObj.AddPair('pressure_Ar_mTorr_override', SafeJsonNum(AProject.CalibrationDatasets[I].PressureArMTorrOverride));
+      CalObj.AddPair('discharge_power_W_override', SafeJsonNum(AProject.CalibrationDatasets[I].DischargePowerWOverride));
+      CalObj.AddPair('ion_current_A_override', SafeJsonNum(AProject.CalibrationDatasets[I].IonCurrentAOverride));
+      CalObj.AddPair('deposition_time_sec_override', SafeJsonNum(AProject.CalibrationDatasets[I].DepositionTimeSecOverride));
       CalObj.AddPair('has_bias_V_override', TJSONBool.Create(AProject.CalibrationDatasets[I].HasBiasVOverride));
-      CalObj.AddPair('bias_V_override', TJSONNumber.Create(AProject.CalibrationDatasets[I].BiasVOverride));
+      CalObj.AddPair('bias_V_override', SafeJsonNum(AProject.CalibrationDatasets[I].BiasVOverride));
       CalArr.AddElement(CalObj);
     end;
     Result.AddPair('calibration_datasets', CalArr);
@@ -772,9 +804,9 @@ begin
       BoundObj.AddPair('param', FitParamIdToStr(AProject.FitBounds[I].Param));
       BoundObj.AddPair('source_index', TJSONNumber.Create(AProject.FitBounds[I].SourceIndex));
       BoundObj.AddPair('enabled', TJSONBool.Create(AProject.FitBounds[I].Enabled));
-      BoundObj.AddPair('min', TJSONNumber.Create(AProject.FitBounds[I].MinVal));
-      BoundObj.AddPair('max', TJSONNumber.Create(AProject.FitBounds[I].MaxVal));
-      BoundObj.AddPair('init', TJSONNumber.Create(AProject.FitBounds[I].InitVal));
+      BoundObj.AddPair('min', SafeJsonNum(AProject.FitBounds[I].MinVal));
+      BoundObj.AddPair('max', SafeJsonNum(AProject.FitBounds[I].MaxVal));
+      BoundObj.AddPair('init', SafeJsonNum(AProject.FitBounds[I].InitVal));
       BoundObj.AddPair('log_scale', TJSONBool.Create(AProject.FitBounds[I].LogScale));
       BoundsArr.AddElement(BoundObj);
     end;
@@ -783,9 +815,9 @@ begin
     LfpsoObj := TJSONObject.Create;
     LfpsoObj.AddPair('population', TJSONNumber.Create(AProject.Lfpso.Population));
     LfpsoObj.AddPair('max_iterations', TJSONNumber.Create(AProject.Lfpso.MaxIterations));
-    LfpsoObj.AddPair('tolerance', TJSONNumber.Create(AProject.Lfpso.Tolerance));
+    LfpsoObj.AddPair('tolerance', SafeJsonNum(AProject.Lfpso.Tolerance));
     LfpsoObj.AddPair('fit_particles', TJSONNumber.Create(AProject.Lfpso.FitParticles));
-    LfpsoObj.AddPair('rel_sigma', TJSONNumber.Create(AProject.Lfpso.RelSigma));
+    LfpsoObj.AddPair('rel_sigma', SafeJsonNum(AProject.Lfpso.RelSigma));
     LfpsoObj.AddPair('use_constriction', TJSONBool.Create(AProject.Lfpso.UseConstriction));
     LfpsoObj.AddPair('shake', TJSONBool.Create(AProject.Lfpso.Shake));
     Result.AddPair('lfpso', LfpsoObj);
@@ -798,7 +830,7 @@ end;
 procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
 var
   Root: TJSONObject;
-  ParentDir, JsonText: string;
+  ParentDir, TmpPath, JsonText: string;
   Utf8NoBom: TUTF8Encoding;
 begin
   Root := ProjectToJsonObject(AProject);
@@ -808,9 +840,19 @@ begin
     if (ParentDir <> '') and (not TDirectory.Exists(ParentDir)) then
       TDirectory.CreateDirectory(ParentDir);
 
+    TmpPath := AFilePath + '.' + IntToHex(TGUID.NewGuid.D1, 8) + '.tmp';
     Utf8NoBom := TUTF8Encoding.Create(False);
     try
-      TFile.WriteAllText(AFilePath, JsonText, Utf8NoBom);
+      try
+        TFile.WriteAllText(TmpPath, JsonText, Utf8NoBom);
+        if not MoveFileExW(PChar(TmpPath), PChar(AFilePath),
+          MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+          RaiseLastOSError;
+      except
+        if TFile.Exists(TmpPath) then
+          TFile.Delete(TmpPath);
+        raise;
+      end;
     finally
       Utf8NoBom.Free;
     end;
@@ -1075,9 +1117,15 @@ function LoadProjectFromFile(const AFilePath: string): TPvdProject;
 var
   Content: string;
   JsonVal: TJSONValue;
+  FileSize: Int64;
 begin
   if not TFile.Exists(AFilePath) then
     raise EFileNotFoundException.CreateFmt('Project file not found: %s', [AFilePath]);
+
+  FileSize := TFile.GetSize(AFilePath);
+  if FileSize > MAX_PROJECT_FILE_BYTES then
+    raise EArgumentException.CreateFmt('Project file exceeds maximum allowed size (%d bytes): %s',
+      [MAX_PROJECT_FILE_BYTES, AFilePath]);
 
   Content := TFile.ReadAllText(AFilePath, TEncoding.UTF8);
   JsonVal := TJSONObject.ParseJSONValue(Content);
@@ -1259,9 +1307,16 @@ begin
         ErrList.Add('substrate.epsilon_r must be positive when is_insulating is true');
     end;
     if AProject.Simulation.GridNx <= 0 then
-      ErrList.Add('grid_nx must be positive');
+      ErrList.Add('grid_nx must be positive')
+    else if AProject.Simulation.GridNx > MAX_PROJECT_GRID_DIM then
+      ErrList.Add(Format('grid_nx exceeds maximum (%d)', [MAX_PROJECT_GRID_DIM]));
     if AProject.Simulation.GridNy <= 0 then
-      ErrList.Add('grid_ny must be positive');
+      ErrList.Add('grid_ny must be positive')
+    else if AProject.Simulation.GridNy > MAX_PROJECT_GRID_DIM then
+      ErrList.Add(Format('grid_ny exceeds maximum (%d)', [MAX_PROJECT_GRID_DIM]));
+    if (AProject.Simulation.GridNx > 0) and (AProject.Simulation.GridNy > 0) and
+       (Int64(AProject.Simulation.GridNx) * Int64(AProject.Simulation.GridNy) > MAX_PROJECT_GRID_CELLS) then
+      ErrList.Add(Format('grid_nx * grid_ny exceeds maximum (%d)', [MAX_PROJECT_GRID_CELLS]));
     if AProject.Simulation.NumParticles <= 0 then
       ErrList.Add('num_particles must be positive');
     if (AProject.Simulation.ChiMinDeg <= 0.0) or (AProject.Simulation.ChiMinDeg >= 180.0) then
@@ -1337,7 +1392,7 @@ begin
            IsFiniteDouble(AProject.FitBounds[I].MaxVal) and
            (AProject.FitBounds[I].MinVal > AProject.FitBounds[I].MaxVal) then
           ErrList.Add(Format('fit_bounds[%d] (%s): inverted range min (%g) > max (%g)',
-            [I, ParamKey, AProject.FitBounds[I].MinVal, AProject.FitBounds[I].MaxVal]));
+            [I, ParamKey, AProject.FitBounds[I].MinVal, AProject.FitBounds[I].MaxVal], TFormatSettings.Invariant));
         if AProject.FitBounds[I].LogScale then
         begin
           if IsFiniteDouble(AProject.FitBounds[I].MinVal) and (AProject.FitBounds[I].MinVal <= 0.0) then
@@ -1352,6 +1407,128 @@ begin
     Result := Length(AErrors) = 0;
   finally
     ErrList.Free;
+  end;
+end;
+
+function ResolveDataDemosDir: string;
+var
+  ExeDir: string;
+  Candidates: array[0..3] of string;
+  I: Integer;
+begin
+  ExeDir := ExtractFilePath(ParamStr(0));
+  Candidates[0] := TPath.Combine(ExeDir, 'data\demos');
+  Candidates[1] := TPath.GetFullPath(TPath.Combine(ExeDir, '..\..\data\demos'));
+  Candidates[2] := TPath.GetFullPath('..\..\data\demos');
+  Candidates[3] := TPath.GetFullPath('data\demos');
+
+  for I := Low(Candidates) to High(Candidates) do
+    if TDirectory.Exists(Candidates[I]) then
+      Exit(Candidates[I]);
+
+  Result := Candidates[0];
+end;
+
+function GetUserProjectsDir: string;
+var
+  DocsDir: string;
+begin
+  DocsDir := Trim(TPath.GetDocumentsPath);
+  if DocsDir = '' then
+    Result := ''
+  else
+    Result := TPath.Combine(DocsDir, 'PVDCalc');
+end;
+
+function GetUserDemosDir: string;
+var
+  ProjDir: string;
+begin
+  ProjDir := GetUserProjectsDir;
+  if ProjDir = '' then
+    Result := ''
+  else
+    Result := TPath.Combine(ProjDir, 'Demos');
+end;
+
+function EnsureUserDemosSeeded(const AUserDemosDir: string): string;
+var
+  SourceDir, TargetDir, SrcFile, DestFile: string;
+  SrcFiles: TArray<string>;
+begin
+  SourceDir := ResolveDataDemosDir;
+  TargetDir := Trim(AUserDemosDir);
+  if TargetDir = '' then
+    TargetDir := GetUserDemosDir;
+  if TargetDir = '' then
+    Exit(SourceDir);
+
+  try
+    TDirectory.CreateDirectory(TargetDir);
+    if TDirectory.Exists(SourceDir) then
+    begin
+      SrcFiles := TDirectory.GetFiles(SourceDir, '*.pvdx');
+      for SrcFile in SrcFiles do
+      begin
+        DestFile := TPath.Combine(TargetDir, ExtractFileName(SrcFile));
+        if not TFile.Exists(DestFile) then
+          TFile.Copy(SrcFile, DestFile, False);
+      end;
+    end;
+  except
+    Exit(SourceDir);
+  end;
+
+  if TDirectory.Exists(TargetDir) then
+    Result := TargetDir
+  else
+    Result := SourceDir;
+end;
+
+function ListDemoProjects(const ADemosDir: string): TArray<TDemoProjectEntry>;
+var
+  Files: TArray<string>;
+  I: Integer;
+  FilePath, DisplayName: string;
+  JsonVal: TJSONValue;
+begin
+  Result := nil;
+  if (Trim(ADemosDir) = '') or (not TDirectory.Exists(ADemosDir)) then
+    Exit;
+
+  Files := TDirectory.GetFiles(ADemosDir, '*.pvdx');
+  if Length(Files) = 0 then
+    Exit;
+
+  TArray.Sort<string>(Files, TComparer<string>.Construct(
+    function(const L, R: string): Integer
+    begin
+      Result := CompareText(ExtractFileName(L), ExtractFileName(R));
+    end));
+
+  SetLength(Result, Length(Files));
+  for I := 0 to High(Files) do
+  begin
+    FilePath := Files[I];
+    DisplayName := '';
+    try
+      JsonVal := TJSONObject.ParseJSONValue(TFile.ReadAllText(FilePath, TEncoding.UTF8));
+      try
+        if JsonVal is TJSONObject then
+          TJSONObject(JsonVal).TryGetValue<string>('name', DisplayName);
+      finally
+        JsonVal.Free;
+      end;
+    except
+      DisplayName := '';
+    end;
+    DisplayName := Trim(DisplayName);
+    if DisplayName = '' then
+      DisplayName := TPath.GetFileNameWithoutExtension(FilePath);
+
+    Result[I].DisplayName := DisplayName;
+    Result[I].FileName := ExtractFileName(FilePath);
+    Result[I].FilePath := FilePath;
   end;
 end;
 

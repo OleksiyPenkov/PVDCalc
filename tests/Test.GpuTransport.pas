@@ -440,7 +440,10 @@ var
   NrmseVac, NrmseGas: Double;
 begin
   if not HasHardwareDx11Adapter then
+  begin
+    Assert.Pass('Skipped: no hardware DX11 adapter');
     Exit;
+  end;
 
   SiMat := LoadMaterial('Si');
 
@@ -517,7 +520,10 @@ var
   CenterIdx, CxIdx: Integer;
 begin
   if not HasHardwareDx11Adapter then
+  begin
+    Assert.Pass('Skipped: no hardware DX11 adapter');
     Exit;
+  end;
 
   SiMat := LoadMaterial('Si');
   TiMat := LoadMaterial('Ti');

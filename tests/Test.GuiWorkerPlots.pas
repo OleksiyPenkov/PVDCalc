@@ -33,6 +33,10 @@ type
     procedure TestWorkerAsyncFitCancelAndRapidTeardownNoLeaks;
     [Test]
     procedure TestPlotRendererAllEightBitmapsAndZeroSpanGuards;
+    [Test]
+    procedure TestForwardPipelineProgressCallbacksAndCancel;
+    [Test]
+    procedure TestPlotExtremeRangesAndBladeRampCancel;
   end;
 
 implementation
@@ -607,6 +611,121 @@ begin
   finally
     Bmp.Free;
   end;
+end;
+
+procedure TGuiWorkerPlotsTests.TestForwardPipelineProgressCallbacksAndCancel;
+var
+  Proj: TPvdProject;
+  Pipe: TPvdGuiPipelineResult;
+  Pcts: TArray<Integer>;
+  Stages: TArray<string>;
+  SawLayer1, SawLayer2: Boolean;
+  I: Integer;
+begin
+  Proj := LoadProjectFromFile(TPath.Combine(ResolveDataDemosDir, '03_w_b4c_xray_mirror_sequential.pvdx'));
+  Proj.Simulation.NumParticles := 12000;
+  Proj.Simulation.GridNx := 16;
+  Proj.Simulation.GridNy := 16;
+  Proj.MdProbes := nil;
+
+  Pcts := nil;
+  Stages := nil;
+  Pipe := RunGuiForwardPipeline(Proj, '', False,
+    procedure(APercent: Integer; const AStage: string)
+    var
+      N: Integer;
+    begin
+      N := Length(Pcts);
+      SetLength(Pcts, N + 1);
+      SetLength(Stages, N + 1);
+      Pcts[N] := APercent;
+      Stages[N] := AStage;
+    end, nil);
+
+  Assert.IsTrue(Length(Pcts) >= 4, Format('Expected >= 4 progress callbacks, got %d', [Length(Pcts)]));
+  Assert.IsTrue(Pcts[0] <= 10, Format('Initial percent should be <= 10, got %d', [Pcts[0]]));
+  Assert.AreEqual(100, Pcts[High(Pcts)], 'Final percent must reach 100');
+
+  SawLayer1 := False;
+  SawLayer2 := False;
+  for I := 0 to High(Pcts) do
+  begin
+    if I > 0 then
+      Assert.IsTrue(Pcts[I] >= Pcts[I - 1],
+        Format('Progress decreased from %d to %d at index %d', [Pcts[I - 1], Pcts[I], I]));
+    if Pos('Layer 1/2', Stages[I]) > 0 then
+      SawLayer1 := True;
+    if Pos('Layer 2/2', Stages[I]) > 0 then
+      SawLayer2 := True;
+  end;
+  Assert.IsTrue(SawLayer1, 'Progress stages must report Layer 1/2');
+  Assert.IsTrue(SawLayer2, 'Progress stages must report Layer 2/2');
+  Assert.AreEqual(2, Integer(Length(Pipe.Transport.SourceThicknessAngstrom)));
+end;
+
+procedure TGuiWorkerPlotsTests.TestPlotExtremeRangesAndBladeRampCancel;
+var
+  Pipe: TPvdGuiPipelineResult;
+  Proj: TPvdProject;
+  Bmp: TBitmap;
+  I: Integer;
+  CancelFlag: Integer;
+  BladeIn: TBladeRampOptimizeInput;
+  BladeRes: TBladeRampOptimizeResult;
+begin
+  Pipe := Default(TPvdGuiPipelineResult);
+  Pipe.Project := CreateDefaultAdsC310Project;
+  Pipe.Project.Substrate.WidthXMm := 1.0e20;
+  Pipe.Project.Substrate.WidthYMm := 1.0e20;
+  Pipe.Project.Chamber.ChamberRadiusMm := 1.0e20;
+  Pipe.Project.Chamber.ChamberHeightMm := 1.0e20;
+  Pipe.Transport.GridNx := 4;
+  Pipe.Transport.GridNy := 4;
+  SetLength(Pipe.Transport.ThicknessAngstrom, 16);
+  for I := 0 to 15 do
+    Pipe.Transport.ThicknessAngstrom[I] := 1.0e16;
+
+  Bmp := RenderFluxMapBitmap(Pipe, fmfThicknessA, 0, 320, 240);
+  try
+    AssertValidBitmap(Bmp, 'FluxMap 1e16 constant field');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderLinecutBitmap(Pipe, fmfThicknessA, 0, 320, 180);
+  try
+    AssertValidBitmap(Bmp, 'Linecut 1e16 constant field');
+  finally
+    Bmp.Free;
+  end;
+
+  Bmp := RenderChamber3DBitmap(Pipe.Project, 35.0, 25.0, False, 320, 240);
+  try
+    AssertValidBitmap(Bmp, 'Chamber3D 1e20 coordinates');
+  finally
+    Bmp.Free;
+  end;
+
+  Proj := CreateDefaultAdsC310Project;
+  Proj.Chamber.BladeEnabled := True;
+  Proj.Simulation.NumParticles := 10000;
+  Proj.Simulation.GridNx := 16;
+  Proj.Simulation.GridNy := 16;
+  Proj.Simulation.UseGPU := False;
+  BladeIn := Default(TBladeRampOptimizeInput);
+  BladeIn.TargetXMm := TArray<Double>.Create(-5.0, 0.0, 5.0);
+  BladeIn.TargetThicknessAngstrom := TArray<Double>.Create(100.0, 200.0, 300.0);
+  BladeIn.BladeStartXMm := -10.0;
+  BladeIn.BladeEndXMm := 10.0;
+  BladeIn.NumSegments := 8;
+  BladeIn.MaxSpeedMmPerS := 20.0;
+  BladeIn.MinSpeedMmPerS := 0.1;
+  BladeIn.MaxAccelMmPerS2 := 50.0;
+  BladeIn.StepPitchMm := 0.5;
+  BladeIn.SmoothnessLambda := 1.0e-3;
+  CancelFlag := 1;
+  BladeRes := OptimizeBladeRampNNLS(Proj, BladeIn, nil, '', @CancelFlag);
+  Assert.IsTrue(BladeRes.ElapsedMs >= 0.0);
 end;
 
 initialization

@@ -3,7 +3,7 @@ unit frame_FluxMap;
 interface
 
 uses
-  Winapi.Windows, System.SysUtils, System.Classes, System.IOUtils,
+  Winapi.Windows, System.SysUtils, System.Classes, System.IOUtils, System.UITypes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls, Vcl.Grids,
   Vcl.StdCtrls,
   RzCommon, RzPanel, RzLabel, RzCmboBx, RzButton,
@@ -17,6 +17,8 @@ type
     pnlControls: TRzPanel;
     lblField: TRzLabel;
     cmbField: TRzComboBox;
+    lblLayer: TRzLabel;
+    cmbLayer: TRzComboBox;
     lblSpecies: TRzLabel;
     cmbSpecies: TRzComboBox;
     btnExportCsv: TRzButton;
@@ -35,6 +37,7 @@ type
     dlgSaveCsv: TSaveDialog;
     dlgSavePng: TSaveDialog;
     procedure cmbFieldChange(Sender: TObject);
+    procedure cmbLayerChange(Sender: TObject);
     procedure cmbSpeciesChange(Sender: TObject);
     procedure btnExportCsvClick(Sender: TObject);
     procedure btnExportPngClick(Sender: TObject);
@@ -45,6 +48,7 @@ type
     FPipe: TPvdGuiPipelineResult;
     FHasPipe: Boolean;
     FField: TFluxMapField;
+    FLayerIdx: Integer;
     FSpeciesIdx: Integer;
     FHeatmapBitmap: TBitmap;
     FLinecutBitmap: TBitmap;
@@ -59,7 +63,9 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure BindPipelineResult(const APipe: TPvdGuiPipelineResult);
+    procedure ClearResults;
     procedure SelectField(AField: TFluxMapField; ASpeciesIdx: Integer = 0);
+    procedure SelectLayer(ALayerIdx: Integer);
     procedure ExportMapCsv(const APath: string);
     procedure ExportMapPng(const APath: string);
     property HeatmapBitmap: TBitmap read FHeatmapBitmap;
@@ -94,6 +100,7 @@ constructor TframeFluxMap.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   FField := fmfThicknessA;
+  FLayerIdx := 0;
   FSpeciesIdx := 0;
   FHasPipe := False;
   grdFluxStats.Cells[0, 0] := 'Metric';
@@ -107,15 +114,52 @@ begin
   inherited Destroy;
 end;
 
+procedure TframeFluxMap.ClearResults;
+begin
+  FHasPipe := False;
+  FPipe := Default(TPvdGuiPipelineResult);
+  FSpeciesIdx := 0;
+  FLayerIdx := 0;
+  grdFluxStats.RowCount := 2;
+  grdFluxStats.Cells[0, 1] := '';
+  grdFluxStats.Cells[1, 1] := '';
+  FreeAndNil(FHeatmapBitmap);
+  FreeAndNil(FLinecutBitmap);
+  pbHeatmap.Invalidate;
+  pbLinecut.Invalidate;
+end;
+
 procedure TframeFluxMap.BindPipelineResult(const APipe: TPvdGuiPipelineResult);
 var
   I: Integer;
+  LayerLabel: string;
 begin
   FPipe := APipe;
   FHasPipe := True;
 
   FUpdatingControls := True;
   try
+    cmbLayer.Items.BeginUpdate;
+    try
+      cmbLayer.Items.Clear;
+      cmbLayer.Items.Add('All Layers (Total)');
+      for I := 0 to High(FPipe.Transport.SourceThicknessAngstrom) do
+      begin
+        if I <= High(FPipe.Project.Sources) then
+          LayerLabel := Format('Layer %d: %s (%s)',
+            [I, FPipe.Project.Sources[I].Name, FPipe.Project.Sources[I].MaterialSymbol])
+        else if I <= High(FPipe.Transport.SourceNames) then
+          LayerLabel := Format('Layer %d: %s', [I, FPipe.Transport.SourceNames[I]])
+        else
+          LayerLabel := Format('Layer %d', [I]);
+        cmbLayer.Items.Add(LayerLabel);
+      end;
+      FLayerIdx := EnsureRange(FLayerIdx, 0, cmbLayer.Items.Count - 1);
+      cmbLayer.ItemIndex := FLayerIdx;
+    finally
+      cmbLayer.Items.EndUpdate;
+    end;
+
     cmbSpecies.Items.BeginUpdate;
     try
       cmbSpecies.Items.Clear;
@@ -132,6 +176,7 @@ begin
       cmbSpecies.Items.EndUpdate;
     end;
     cmbField.ItemIndex := Ord(FField);
+    cmbLayer.Enabled := (FField = fmfThicknessA) and (Length(FPipe.Transport.SourceThicknessAngstrom) > 1);
     cmbSpecies.Enabled := (FField = fmfSpeciesFlux) and (cmbSpecies.Items.Count > 0);
   finally
     FUpdatingControls := False;
@@ -155,7 +200,29 @@ begin
       cmbField.ItemIndex := Ord(FField);
     if (FSpeciesIdx >= 0) and (FSpeciesIdx < cmbSpecies.Items.Count) then
       cmbSpecies.ItemIndex := FSpeciesIdx;
+    cmbLayer.Enabled := (FField = fmfThicknessA) and (Length(FPipe.Transport.SourceThicknessAngstrom) > 1);
     cmbSpecies.Enabled := (FField = fmfSpeciesFlux) and (cmbSpecies.Items.Count > 0);
+  finally
+    FUpdatingControls := False;
+  end;
+
+  if FHasPipe then
+    PopulateStatsGrid;
+  RebuildPlots;
+end;
+
+procedure TframeFluxMap.SelectLayer(ALayerIdx: Integer);
+begin
+  if cmbLayer.Items.Count > 0 then
+    FLayerIdx := EnsureRange(ALayerIdx, 0, cmbLayer.Items.Count - 1)
+  else
+    FLayerIdx := Max(0, ALayerIdx);
+
+  FUpdatingControls := True;
+  try
+    if (FLayerIdx >= 0) and (FLayerIdx < cmbLayer.Items.Count) then
+      cmbLayer.ItemIndex := FLayerIdx;
+    cmbLayer.Enabled := (FField = fmfThicknessA) and (Length(FPipe.Transport.SourceThicknessAngstrom) > 1);
   finally
     FUpdatingControls := False;
   end;
@@ -176,7 +243,10 @@ begin
   case FField of
     fmfThicknessA:
       begin
-        AData := FPipe.Transport.ThicknessAngstrom;
+        if (FLayerIdx > 0) and ((FLayerIdx - 1) <= High(FPipe.Transport.SourceThicknessAngstrom)) then
+          AData := FPipe.Transport.SourceThicknessAngstrom[FLayerIdx - 1]
+        else
+          AData := FPipe.Transport.ThicknessAngstrom;
         AUnit := #$00C5;
       end;
     fmfBladeRampA:
@@ -290,10 +360,10 @@ procedure TframeFluxMap.PopulateStatsGrid;
 var
   InvFS: TFormatSettings;
   Rows: TArray<TPair<string, string>>;
-  Count, I, S, NumCells: Integer;
+  Count, I, L, S, NumCells, LayerLen: Integer;
   FieldData: TArray<Double>;
-  UnitStr: string;
-  FMin, FMax, FSum, Val, SpecSum: Double;
+  UnitStr, LayerName, LayerVal: string;
+  FMin, FMax, FSum, Val, SpecSum, LMin, LMax, LSum, LMean, LNu, DepSec, SubWx, SubWy: Double;
 
   procedure AddRow(const AKey, AVal: string);
   begin
@@ -311,6 +381,52 @@ begin
   AddRow('Min / Max ('#$00C5')', Format('%.2f / %.2f '#$00C5,
     [FPipe.MinThicknessA, FPipe.MaxThicknessA], InvFS));
   AddRow('Non-Uniformity (%)', Format('%.2f %%', [FPipe.NonUniformityPct], InvFS));
+  if Length(FPipe.Transport.SourceThicknessAngstrom) > 1 then
+  begin
+    DepSec := FPipe.Project.Simulation.DepositionTimeSec;
+    for L := 0 to High(FPipe.Transport.SourceThicknessAngstrom) do
+    begin
+      LayerLen := Length(FPipe.Transport.SourceThicknessAngstrom[L]);
+      if LayerLen = 0 then
+        Continue;
+      LMin := FPipe.Transport.SourceThicknessAngstrom[L][0];
+      LMax := LMin;
+      LSum := 0.0;
+      for I := 0 to LayerLen - 1 do
+      begin
+        Val := FPipe.Transport.SourceThicknessAngstrom[L][I];
+        if Val < LMin then LMin := Val;
+        if Val > LMax then LMax := Val;
+        LSum := LSum + Val;
+      end;
+      LMean := LSum / LayerLen;
+      if LMean > 0.0 then
+        LNu := ((LMax - LMin) / (2.0 * LMean)) * 100.0
+      else
+        LNu := 0.0;
+      if L <= High(FPipe.Project.Sources) then
+        LayerName := Format('Layer %d: %s (%s)',
+          [L, FPipe.Project.Sources[L].Name, FPipe.Project.Sources[L].MaterialSymbol])
+      else if L <= High(FPipe.Transport.SourceNames) then
+        LayerName := Format('Layer %d: %s', [L, FPipe.Transport.SourceNames[L]])
+      else
+        LayerName := Format('Layer %d', [L]);
+      if DepSec > 0.0 then
+        LayerVal := Format('Mean %.2f '#$00C5' (%.3f '#$00C5'/s, NU %.2f%%)',
+          [LMean, LMean / DepSec, LNu], InvFS)
+      else
+        LayerVal := Format('Mean %.2f '#$00C5' (NU %.2f%%)',
+          [LMean, LNu], InvFS);
+      AddRow(LayerName, LayerVal);
+    end;
+  end;
+  SubWx := FPipe.Project.Substrate.WidthXMm;
+  if SubWx <= 0.0 then
+    SubWx := FPipe.Project.Chamber.SubstrateWidthXMm;
+  SubWy := FPipe.Project.Substrate.WidthYMm;
+  if SubWy <= 0.0 then
+    SubWy := FPipe.Project.Chamber.SubstrateWidthYMm;
+  AddRow('Substrate (mm)', Format('%.4g '#$00D7' %.4g mm', [SubWx, SubWy], InvFS));
   AddRow('Grid (Nx '#$00D7' Ny)', Format('%d '#$00D7' %d',
     [FPipe.Transport.GridNx, FPipe.Transport.GridNy]));
   AddRow('Device', FPipe.DeviceUsed);
@@ -368,11 +484,11 @@ begin
   WLine := Max(200, pbLinecut.Width);
   HLine := Max(160, pbLinecut.Height);
 
-  NewHeat := RenderFluxMapBitmap(FPipe, FField, FSpeciesIdx, WHeat, HHeat);
+  NewHeat := RenderFluxMapBitmap(FPipe, FField, FSpeciesIdx, WHeat, HHeat, FLayerIdx);
   FHeatmapBitmap.Free;
   FHeatmapBitmap := NewHeat;
 
-  NewLine := RenderLinecutBitmap(FPipe, FField, FSpeciesIdx, WLine, HLine);
+  NewLine := RenderLinecutBitmap(FPipe, FField, FSpeciesIdx, WLine, HLine, FLayerIdx);
   FLinecutBitmap.Free;
   FLinecutBitmap := NewLine;
 
@@ -387,6 +503,13 @@ begin
   SelectField(TFluxMapField(cmbField.ItemIndex), FSpeciesIdx);
 end;
 
+procedure TframeFluxMap.cmbLayerChange(Sender: TObject);
+begin
+  if FUpdatingControls or (cmbLayer.ItemIndex < 0) then
+    Exit;
+  SelectLayer(cmbLayer.ItemIndex);
+end;
+
 procedure TframeFluxMap.cmbSpeciesChange(Sender: TObject);
 begin
   if FUpdatingControls or (cmbSpecies.ItemIndex < 0) then
@@ -397,13 +520,29 @@ end;
 procedure TframeFluxMap.btnExportCsvClick(Sender: TObject);
 begin
   if FHasPipe and dlgSaveCsv.Execute then
-    ExportMapCsv(dlgSaveCsv.FileName);
+  begin
+    try
+      ExportMapCsv(dlgSaveCsv.FileName);
+    except
+      on E: Exception do
+        if Visible then
+          MessageDlg('Failed to export CSV: ' + E.Message, mtError, [mbOK], 0);
+    end;
+  end;
 end;
 
 procedure TframeFluxMap.btnExportPngClick(Sender: TObject);
 begin
   if dlgSavePng.Execute then
-    ExportMapPng(dlgSavePng.FileName);
+  begin
+    try
+      ExportMapPng(dlgSavePng.FileName);
+    except
+      on E: Exception do
+        if Visible then
+          MessageDlg('Failed to export PNG: ' + E.Message, mtError, [mbOK], 0);
+    end;
+  end;
 end;
 
 procedure TframeFluxMap.pbHeatmapPaint(Sender: TObject);

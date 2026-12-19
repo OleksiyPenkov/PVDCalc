@@ -21,6 +21,8 @@ uses
   PVDCalc.McpJobs in 'src\mcp\PVDCalc.McpJobs.pas',
   PVDCalc.McpTools in 'src\mcp\PVDCalc.McpTools.pas';
 
+{$R *.res}
+
 begin
   {$IFDEF DEBUG}
   ReportMemoryLeaksOnShutdown := True;

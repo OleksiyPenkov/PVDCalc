@@ -1,6 +1,7 @@
 program PVDCalc;
 
 uses
+  Winapi.Windows,
   System.SysUtils,
   System.IOUtils,
   Vcl.Forms,
@@ -112,7 +113,23 @@ begin
   end;
 
   Application.CreateForm(TfrmMain, frmMain);
-  if (StartupPath <> '') and TFile.Exists(StartupPath) then
-    frmMain.OpenProjectFile(StartupPath);
+  if StartupPath <> '' then
+  begin
+    if TFile.Exists(StartupPath) then
+    begin
+      try
+        frmMain.OpenProjectFile(StartupPath);
+      except
+        on E: Exception do
+          Application.MessageBox(
+            PChar('Failed to open project file:' + sLineBreak + StartupPath + sLineBreak + E.Message),
+            'PVDCalc', MB_OK or MB_ICONERROR);
+      end;
+    end
+    else
+      Application.MessageBox(
+        PChar('Project file not found:' + sLineBreak + StartupPath),
+        'PVDCalc', MB_OK or MB_ICONWARNING);
+  end;
   Application.Run;
 end.
