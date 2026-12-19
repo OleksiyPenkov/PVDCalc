@@ -7,6 +7,7 @@ program PVDCalcTests;
 
 uses
   System.SysUtils,
+  Vcl.Forms,
   {$IFDEF TESTINSIGHT}
   TestInsight.DUnitX,
   {$ENDIF}
@@ -36,6 +37,7 @@ uses
   frame_FluxMap in '..\src\gui\frame_FluxMap.pas' {frameFluxMap: TFrame},
   frame_SheathView in '..\src\gui\frame_SheathView.pas' {frameSheathView: TFrame},
   frame_FitView in '..\src\gui\frame_FitView.pas' {frameFitView: TFrame},
+  frm_Main in '..\src\gui\frm_Main.pas' {frmMain},
   Test.TypesMaterials in 'Test.TypesMaterials.pas',
   Test.BergReactive in 'Test.BergReactive.pas',
   Test.TargetBCA in 'Test.TargetBCA.pas',
@@ -54,40 +56,61 @@ uses
   Test.McpJobs in 'Test.McpJobs.pas',
   Test.McpToolsV8 in 'Test.McpToolsV8.pas',
   Test.GuiWorkerPlots in 'Test.GuiWorkerPlots.pas',
-  Test.GuiFrames in 'Test.GuiFrames.pas';
+  Test.GuiFrames in 'Test.GuiFrames.pas',
+  Test.GuiMainForm in 'Test.GuiMainForm.pas';
+
+type
+  THeadlessAppExceptionHandler = class
+  public
+    procedure OnAppException(Sender: TObject; E: Exception);
+  end;
+
+procedure THeadlessAppExceptionHandler.OnAppException(Sender: TObject; E: Exception);
+begin
+  System.Writeln(System.ErrOutput, '[Application.OnException] ', E.ClassName, ': ', E.Message);
+  System.ExitCode := 1;
+end;
 
 var
   Runner: ITestRunner;
   Results: IRunResults;
   Logger: ITestLogger;
   NUnitLogger: ITestLogger;
+  AppExHandler: THeadlessAppExceptionHandler;
 begin
   {$IFDEF DEBUG}
   ReportMemoryLeaksOnShutdown := True;
   {$ENDIF}
+  AppExHandler := THeadlessAppExceptionHandler.Create;
+  Application.OnException := AppExHandler.OnAppException;
   try
-    {$IFDEF TESTINSIGHT}
-    TestInsight.DUnitX.RunRegisteredTests;
-    Exit;
-    {$ENDIF}
-    TDUnitX.CheckCommandLine;
-    Runner := TDUnitX.CreateRunner;
-    Runner.FailsOnNoAsserts := False;
+    try
+      {$IFDEF TESTINSIGHT}
+      TestInsight.DUnitX.RunRegisteredTests;
+      Exit;
+      {$ENDIF}
+      TDUnitX.CheckCommandLine;
+      Runner := TDUnitX.CreateRunner;
+      Runner.FailsOnNoAsserts := False;
 
-    Logger := TDUnitXConsoleLogger.Create(True);
-    Runner.AddLogger(Logger);
+      Logger := TDUnitXConsoleLogger.Create(True);
+      Runner.AddLogger(Logger);
 
-    NUnitLogger := TDUnitXXMLNUnitFileLogger.Create(TDUnitX.Options.XMLOutputFile);
-    Runner.AddLogger(NUnitLogger);
+      NUnitLogger := TDUnitXXMLNUnitFileLogger.Create(TDUnitX.Options.XMLOutputFile);
+      Runner.AddLogger(NUnitLogger);
 
-    Results := Runner.Execute;
-    if not Results.AllPassed then
-      System.ExitCode := 1;
-  except
-    on E: Exception do
-    begin
-      System.Writeln(E.ClassName, ': ', E.Message);
-      System.ExitCode := 1;
+      Results := Runner.Execute;
+      if not Results.AllPassed then
+        System.ExitCode := 1;
+    except
+      on E: Exception do
+      begin
+        System.Writeln(E.ClassName, ': ', E.Message);
+        System.ExitCode := 1;
+      end;
     end;
+  finally
+    Application.OnException := nil;
+    AppExHandler.Free;
   end;
 end.

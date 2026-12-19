@@ -125,6 +125,10 @@
             <FormType>dfm</FormType>
             <DesignClass>TFrame</DesignClass>
         </DCCReference>
+        <DCCReference Include="..\src\gui\frm_Main.pas">
+            <Form>frmMain</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
         <DCCReference Include="Test.TypesMaterials.pas"/>
         <DCCReference Include="Test.BergReactive.pas"/>
         <DCCReference Include="Test.TargetBCA.pas"/>
@@ -144,6 +148,7 @@
         <DCCReference Include="Test.McpToolsV8.pas"/>
         <DCCReference Include="Test.GuiWorkerPlots.pas"/>
         <DCCReference Include="Test.GuiFrames.pas"/>
+        <DCCReference Include="Test.GuiMainForm.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

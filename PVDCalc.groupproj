@@ -1,0 +1,72 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{A6F3C914-8B52-4D7E-A130-6E4F92C5B821}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="PVDCalc.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="PVDCalcCLI.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="PVDCalcMCP.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="tests\PVDCalcTests.dproj">
+            <Dependencies/>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="PVDCalc">
+        <MSBuild Projects="PVDCalc.dproj"/>
+    </Target>
+    <Target Name="PVDCalc:Clean">
+        <MSBuild Projects="PVDCalc.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="PVDCalc:Make">
+        <MSBuild Projects="PVDCalc.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="PVDCalcCLI">
+        <MSBuild Projects="PVDCalcCLI.dproj"/>
+    </Target>
+    <Target Name="PVDCalcCLI:Clean">
+        <MSBuild Projects="PVDCalcCLI.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="PVDCalcCLI:Make">
+        <MSBuild Projects="PVDCalcCLI.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="PVDCalcMCP">
+        <MSBuild Projects="PVDCalcMCP.dproj"/>
+    </Target>
+    <Target Name="PVDCalcMCP:Clean">
+        <MSBuild Projects="PVDCalcMCP.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="PVDCalcMCP:Make">
+        <MSBuild Projects="PVDCalcMCP.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="PVDCalcTests">
+        <MSBuild Projects="tests\PVDCalcTests.dproj"/>
+    </Target>
+    <Target Name="PVDCalcTests:Clean">
+        <MSBuild Projects="tests\PVDCalcTests.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="PVDCalcTests:Make">
+        <MSBuild Projects="tests\PVDCalcTests.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="PVDCalc;PVDCalcCLI;PVDCalcMCP;PVDCalcTests"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="PVDCalc:Clean;PVDCalcCLI:Clean;PVDCalcMCP:Clean;PVDCalcTests:Clean"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="PVDCalc:Make;PVDCalcCLI:Make;PVDCalcMCP:Make;PVDCalcTests:Make"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>

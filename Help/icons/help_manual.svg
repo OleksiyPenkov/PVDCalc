@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+  <defs>
+    <filter id="sh" x="-10%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="1" dy="1.5" stdDeviation="1.2" flood-color="#0a1a2e" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+  <rect x="2" y="2" width="36" height="36" rx="6" fill="none" stroke="#19375F" stroke-width="2"/>
+  <g filter="url(#sh)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 12 C14 10 18 11 20 14 C22 11 26 10 31 12 V29 C26 27 22 28 20 30 C18 28 14 27 9 29 Z" fill="#EBF4FC" stroke="#19375F" stroke-width="2"/>
+    <line x1="20" y1="14" x2="20" y2="30" stroke="#2D64AA" stroke-width="1.8"/>
+    <path d="M12 17 H17 M12 22 H17 M23 17 H28 M23 22 H28" stroke="#3CB4DC" stroke-width="1.8"/>
+  </g>
+</svg>
