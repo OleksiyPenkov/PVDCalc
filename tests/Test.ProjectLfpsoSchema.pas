@@ -77,6 +77,7 @@ begin
 
   Proj := CreateDefaultAdsC310Project;
   Proj.Simulation.UseGPU := True;
+  Proj.Simulation.StaticFilterMode := sfmAdaptiveStrong;
   Proj.Reactive.YieldVoltageExp := 0.65;
   Proj.Substrate.IncludeIonBiasResputtering := True;
 
@@ -156,6 +157,7 @@ begin
     Assert.IsTrue(ValidateProject(Reloaded, Errors), 'Reloaded project should pass ValidateProject');
 
     Assert.AreEqual(Proj.Simulation.UseGPU, Reloaded.Simulation.UseGPU);
+    Assert.AreEqual(Ord(Proj.Simulation.StaticFilterMode), Ord(Reloaded.Simulation.StaticFilterMode));
     Assert.AreEqual(Proj.Reactive.YieldVoltageExp, Reloaded.Reactive.YieldVoltageExp, 1.0e-12);
     Assert.AreEqual(Proj.Substrate.IncludeIonBiasResputtering, Reloaded.Substrate.IncludeIonBiasResputtering);
 

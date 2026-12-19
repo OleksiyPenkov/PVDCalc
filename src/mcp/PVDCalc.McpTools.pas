@@ -671,6 +671,7 @@ begin
   end;
 
   TransportCfg.SubstrateMotion := AProj.Substrate.Motion;
+  TransportCfg.StaticFilterMode := AProj.Simulation.StaticFilterMode;
   TransportCfg.PressureArPa := PressureArPa;
   TransportCfg.PressureO2Pa := PressureO2Pa;
   TransportCfg.PressureN2Pa := PressureN2Pa;

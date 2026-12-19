@@ -1575,7 +1575,7 @@ object frmMain: TfrmMain
               Left = 3
               Top = 3
               Width = 346
-              Height = 326
+              Height = 358
               Align = alTop
               BorderOuter = fsFlatRounded
               Caption = 'Monte Carlo Transport Solver'
@@ -1748,11 +1748,34 @@ object frmMain: TfrmMain
                 TabOrder = 11
                 Transparent = True
               end
+              object lblStaticFilter: TRzLabel
+                Left = 10
+                Top = 324
+                Width = 120
+                Height = 15
+                Caption = 'Static Map Filter:'
+                Transparent = True
+              end
+              object cmbStaticFilter: TRzComboBox
+                Left = 186
+                Top = 320
+                Width = 148
+                Height = 23
+                Style = csDropDownList
+                TabOrder = 12
+                Items.Strings = (
+                  '2D Light (80 hits)'
+                  '2D Strong (1000 hits)'
+                  'On-Axis Symmetry'
+                  'Both (Sym + Strong)'
+                  'Off (Raw MC)')
+                ItemIndex = 3
+              end
             end
             object grpProbes: TRzGroupBox
               AlignWithMargins = True
               Left = 3
-              Top = 335
+              Top = 367
               Width = 346
               Height = 168
               Align = alTop

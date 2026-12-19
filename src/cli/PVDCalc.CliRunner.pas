@@ -346,6 +346,7 @@ begin
   end;
 
   TransportCfg.SubstrateMotion := Proj.Substrate.Motion;
+  TransportCfg.StaticFilterMode := Proj.Simulation.StaticFilterMode;
   TransportCfg.PressureArPa := PressureArPa;
   TransportCfg.PressureO2Pa := PressureO2Pa;
   TransportCfg.PressureN2Pa := PressureN2Pa;

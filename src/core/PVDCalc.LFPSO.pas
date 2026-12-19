@@ -1711,6 +1711,7 @@ begin
   end;
 
   Result.SubstrateMotion := AProject.Substrate.Motion;
+  Result.StaticFilterMode := AProject.Simulation.StaticFilterMode;
   Result.PressureArPa := APressureArPa;
   Result.PressureO2Pa := APressureO2Pa;
   Result.PressureN2Pa := APressureN2Pa;

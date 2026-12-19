@@ -41,6 +41,8 @@ type
     procedure TestSpatialSymmetriesAndStaticRotateFluxConservation;
     [Test]
     procedure TestAllShippedDemosPhysicalSanity;
+    [Test]
+    procedure TestStaticFilterModesMatchRotateOnAxisAndReduceOffAxisNoise;
   end;
 
 implementation
@@ -729,6 +731,154 @@ begin
         Format('%s: floating sheath current imbalance Je=%.4e Ji=%.4e',
           [DemoPath, Pipe.PrimarySheath.ElectronFluxMm2S, Pipe.PrimarySheath.EffectivePosIonFluxMm2S]));
   end;
+end;
+
+procedure TPhysicsInvariantsTests.TestStaticFilterModesMatchRotateOnAxisAndReduceOffAxisNoise;
+var
+  BaseProj, Proj: TPvdProject;
+  PipeRot, PipeSym, PipeBoth, PipeStrong, PipeLight, PipeOff: TPvdGuiPipelineResult;
+  SiMat: TMaterialEntry;
+  Cfg: TTransportConfig;
+  ResSym, ResBoth, ResLight: TTransportResult;
+  I, Ix, Iy, Third: Integer;
+  SpreadStrong, SpreadLight, SpreadOff, LeftMean, RightMean, SumBoth, SumLight: Double;
+  TvBoth, TvLight: Double;
+
+  function MapSpread(const AMap: TArray<Double>): Double;
+  var
+    K: Integer;
+    Mn, Mx: Double;
+  begin
+    Mn := AMap[0];
+    Mx := AMap[0];
+    for K := 1 to High(AMap) do
+    begin
+      if AMap[K] < Mn then Mn := AMap[K];
+      if AMap[K] > Mx then Mx := AMap[K];
+    end;
+    Result := Mx - Mn;
+  end;
+begin
+  BaseProj := LoadProjectFromFile(TPath.Combine(ResolveDataDemosDir, '03_w_b4c_xray_mirror_sequential.pvdx'));
+  BaseProj.MdProbes := nil;
+  BaseProj.Simulation.GridNx := 40;
+  BaseProj.Simulation.GridNy := 40;
+  BaseProj.Simulation.NumParticles := 200000;
+  BaseProj.Simulation.Seed := 65001;
+
+  Proj := BaseProj;
+  Proj.Substrate.Motion := smRotate;
+  PipeRot := RunGuiForwardPipeline(Proj, '', False);
+
+  Proj := BaseProj;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Simulation.StaticFilterMode := sfmAxisymmetricAuto;
+  PipeSym := RunGuiForwardPipeline(Proj, '', False);
+
+  Proj := BaseProj;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Simulation.StaticFilterMode := sfmBoth;
+  PipeBoth := RunGuiForwardPipeline(Proj, '', False);
+
+  Proj := BaseProj;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Simulation.StaticFilterMode := sfmAdaptiveStrong;
+  PipeStrong := RunGuiForwardPipeline(Proj, '', False);
+
+  Proj := BaseProj;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Simulation.StaticFilterMode := sfmAdaptiveLight;
+  PipeLight := RunGuiForwardPipeline(Proj, '', False);
+
+  Proj := BaseProj;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Simulation.StaticFilterMode := sfmOff;
+  PipeOff := RunGuiForwardPipeline(Proj, '', False);
+
+  for I := 0 to High(PipeRot.Transport.ThicknessAngstrom) do
+  begin
+    Assert.AreEqual(PipeRot.Transport.ThicknessAngstrom[I], PipeSym.Transport.ThicknessAngstrom[I], 1.0e-12,
+      Format('sfmAxisymmetricAuto must match smRotate at cell %d', [I]));
+    Assert.AreEqual(PipeRot.Transport.ThicknessAngstrom[I], PipeBoth.Transport.ThicknessAngstrom[I], 1.0e-12,
+      Format('sfmBoth must match smRotate on-axis at cell %d', [I]));
+  end;
+
+  SpreadStrong := MapSpread(PipeStrong.Transport.ThicknessAngstrom);
+  SpreadLight := MapSpread(PipeLight.Transport.ThicknessAngstrom);
+  SpreadOff := MapSpread(PipeOff.Transport.ThicknessAngstrom);
+  Assert.IsTrue(SpreadStrong < SpreadLight,
+    Format('sfmAdaptiveStrong spread %.3f must be below sfmAdaptiveLight %.3f', [SpreadStrong, SpreadLight]));
+  Assert.IsTrue(SpreadLight < SpreadOff,
+    Format('sfmAdaptiveLight spread %.3f must be below sfmOff %.3f', [SpreadLight, SpreadOff]));
+
+  Assert.IsTrue(Abs(PipeStrong.MeanThicknessA - PipeRot.MeanThicknessA) / PipeRot.MeanThicknessA < 1.0e-6,
+    Format('sfmAdaptiveStrong mean %.6f drifted from rotate %.6f', [PipeStrong.MeanThicknessA, PipeRot.MeanThicknessA]));
+  Assert.IsTrue(Abs(PipeLight.MeanThicknessA - PipeRot.MeanThicknessA) / PipeRot.MeanThicknessA < 1.0e-6,
+    Format('sfmAdaptiveLight mean %.6f drifted from rotate %.6f', [PipeLight.MeanThicknessA, PipeRot.MeanThicknessA]));
+  Assert.IsTrue(Abs(PipeOff.MeanThicknessA - PipeRot.MeanThicknessA) / PipeRot.MeanThicknessA < 0.05,
+    Format('sfmOff mean %.4f drifted >5%% from rotate %.4f', [PipeOff.MeanThicknessA, PipeRot.MeanThicknessA]));
+
+  SiMat := LoadMaterial('Si');
+  Cfg := Default(TTransportConfig);
+  Cfg.Geometry := MakeOpenChamber(50.0, 50.0);
+  Cfg.SourceMode := srmSequential;
+  SetLength(Cfg.Sources, 1);
+  Cfg.Sources[0] := MakeMagnetronSource(SiMat, 25.0, 100.0, 20.0, 5.0, 650.0, 1.0);
+  Cfg.SubstrateMotion := smStatic;
+  Cfg.PressureArPa := 0.0;
+  Cfg.GasTempK := 300.0;
+  Cfg.Potential := pmZBL;
+  Cfg.ChiMinDeg := 1.0;
+  Cfg.GridNx := 40;
+  Cfg.GridNy := 40;
+  Cfg.NumParticles := 200000;
+  Cfg.DepositionTimeSec := 10.0;
+  Cfg.Seed := 65002;
+  Cfg.NumThreads := 0;
+
+  Cfg.StaticFilterMode := sfmAxisymmetricAuto;
+  ResSym := RunTransportMC(Cfg);
+  Cfg.StaticFilterMode := sfmBoth;
+  ResBoth := RunTransportMC(Cfg);
+  Cfg.StaticFilterMode := sfmAdaptiveLight;
+  ResLight := RunTransportMC(Cfg);
+
+  Third := 40 div 3;
+  LeftMean := 0.0;
+  RightMean := 0.0;
+  for Iy := 0 to 39 do
+    for Ix := 0 to 39 do
+    begin
+      if Ix < Third then
+        LeftMean := LeftMean + ResSym.ThicknessAngstrom[Iy * 40 + Ix]
+      else if Ix >= 40 - Third then
+        RightMean := RightMean + ResSym.ThicknessAngstrom[Iy * 40 + Ix];
+    end;
+  Assert.IsTrue(RightMean > LeftMean * 1.20,
+    Format('Off-axis sfmAxisymmetricAuto must keep asymmetry: L=%.2f R=%.2f', [LeftMean, RightMean]));
+
+  LeftMean := 0.0;
+  RightMean := 0.0;
+  SumBoth := 0.0;
+  SumLight := 0.0;
+  for Iy := 0 to 39 do
+    for Ix := 0 to 39 do
+    begin
+      if Ix < Third then
+        LeftMean := LeftMean + ResBoth.ThicknessAngstrom[Iy * 40 + Ix]
+      else if Ix >= 40 - Third then
+        RightMean := RightMean + ResBoth.ThicknessAngstrom[Iy * 40 + Ix];
+      SumBoth := SumBoth + ResBoth.ThicknessAngstrom[Iy * 40 + Ix];
+      SumLight := SumLight + ResLight.ThicknessAngstrom[Iy * 40 + Ix];
+    end;
+  Assert.IsTrue(RightMean > LeftMean * 1.20,
+    Format('Off-axis sfmBoth must keep asymmetry: L=%.2f R=%.2f', [LeftMean, RightMean]));
+  TvBoth := CenterRowNormalizedTv(ResBoth.ThicknessAngstrom, 40, 40);
+  TvLight := CenterRowNormalizedTv(ResLight.ThicknessAngstrom, 40, 40);
+  Assert.IsTrue(TvBoth < TvLight,
+    Format('Off-axis sfmBoth TV %.4f must be lower than sfmAdaptiveLight %.4f', [TvBoth, TvLight]));
+  Assert.IsTrue(Abs(SumBoth - SumLight) / SumLight < 1.0e-6,
+    Format('Off-axis sfmBoth total flux mismatch: both=%.6e light=%.6e', [SumBoth, SumLight]));
 end;
 
 initialization

@@ -30,6 +30,7 @@ type
 
   TPvdSourceKind = (pskMagnetron, pskEvaporator);
   TSubstrateMotion = (smStatic, smRotate);
+  TStaticFilterMode = (sfmAdaptiveLight, sfmAdaptiveStrong, sfmAxisymmetricAuto, sfmBoth, sfmOff);
   TSourceMode = (srmSequential, srmCosputter);
   TBiasMode = (bmFloating, bmDC, bmPulsedDC, bmRF);
   TPotentialModel = (pmZBL, pmKrC);

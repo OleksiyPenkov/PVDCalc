@@ -227,6 +227,8 @@ type
     chkTimeSlicedBlade: TRzCheckBox;
     chkSplitMolecular: TRzCheckBox;
     chkUseGpu: TRzCheckBox;
+    lblStaticFilter: TRzLabel;
+    cmbStaticFilter: TRzComboBox;
     grpProbes: TRzGroupBox;
     pnlProbeBtns: TRzPanel;
     btnAddProbe: TRzButton;
@@ -991,6 +993,7 @@ begin
     chkTimeSlicedBlade.Checked := Cloned.Simulation.UseTimeSlicedBlade;
     chkSplitMolecular.Checked := Cloned.Simulation.SplitMolecularImpacts;
     chkUseGpu.Checked := Cloned.Simulation.UseGPU;
+    cmbStaticFilter.ItemIndex := Ord(Cloned.Simulation.StaticFilterMode);
 
     grdProbes.RowCount := Max(2, Length(Cloned.MdProbes) + 1);
     if Length(Cloned.MdProbes) = 0 then
@@ -1125,6 +1128,10 @@ begin
   Result.Simulation.UseTimeSlicedBlade := chkTimeSlicedBlade.Checked;
   Result.Simulation.SplitMolecularImpacts := chkSplitMolecular.Checked;
   Result.Simulation.UseGPU := chkUseGpu.Checked;
+  if (cmbStaticFilter.ItemIndex >= 0) and (cmbStaticFilter.ItemIndex <= Ord(High(TStaticFilterMode))) then
+    Result.Simulation.StaticFilterMode := TStaticFilterMode(cmbStaticFilter.ItemIndex)
+  else
+    Result.Simulation.StaticFilterMode := sfmBoth;
 
   Result.MdProbes := nil;
   Count := 0;

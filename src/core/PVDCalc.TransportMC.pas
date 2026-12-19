@@ -37,6 +37,7 @@ type
     SourceMode: TSourceMode;
     Sources: TArray<TSourceConfig>;
     SubstrateMotion: TSubstrateMotion;
+    StaticFilterMode: TStaticFilterMode;
     PressureArPa: Double;
     PressureO2Pa: Double;
     PressureN2Pa: Double;
@@ -92,8 +93,11 @@ function EvaluateBladeTrajectoryFast(const APackets: TArray<TBladePlanePacket>;
 procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
   AWidthXMm, AWidthYMm: Double; ATotalHits: Double = 0.0);
 
+function IsAxisymmetricStaticBatch(const AGeometry: TChamberGeometry;
+  const APoses: TArray<TSourcePose>): Boolean;
+
 procedure SmoothStaticGridAdaptive(var AGrid: TArray<Double>; ANx, ANy: Integer;
-  AHitsPerCell: Double);
+  AHitsPerCell: Double; ATargetCellHits: Double = 80.0);
 
 implementation
 
@@ -196,6 +200,7 @@ type
     CellAreaMm2: Double;
     DepositionTimeSec: Double;
     SubstrateMotion: TSubstrateMotion;
+    StaticFilterMode: TStaticFilterMode;
     IncludeResputtering: Boolean;
     RecordBladePackets: Boolean;
     UseTimeSlicedBlade: Boolean;
@@ -1585,9 +1590,11 @@ end;
 procedure Smooth1DLine(const AIn: TArray<Double>; var AOut: TArray<Double>;
   AN: Integer; AH: Double; AClampZero: Boolean);
 var
-  R, I, D, Lo, Hi, J: Integer;
+  R, I, D, Iter, RLoc, Lo, Hi, J: Integer;
   WTab: TArray<Double>;
+  S0Int, S0SqInt, EffInt, MaxHLoc, HLoc, VarSum, Coeff, EffLoc: Double;
   T, OneMinus, W, Du, S0, S1, S2, Sy0, Sy1, Det, Val: Double;
+  UseLinear: Boolean;
 begin
   R := Max(1, Ceil(AH) - 1);
   SetLength(WTab, R + 1);
@@ -1603,6 +1610,20 @@ begin
       WTab[D] := OneMinus * OneMinus * OneMinus;
     end;
   end;
+
+  S0Int := WTab[0];
+  S0SqInt := WTab[0] * WTab[0];
+  for D := 1 to R do
+  begin
+    W := WTab[D];
+    S0Int := S0Int + 2.0 * W;
+    S0SqInt := S0SqInt + 2.0 * W * W;
+  end;
+  if S0SqInt > 0.0 then
+    EffInt := (S0Int * S0Int) / S0SqInt
+  else
+    EffInt := 1.0;
+  MaxHLoc := Max(AH, Double(AN));
 
   for I := 0 to AN - 1 do
   begin
@@ -1626,34 +1647,64 @@ begin
     end
     else
     begin
-      Lo := Max(0, I - R);
-      Hi := Min(AN - 1, I + R);
-      S0 := 0.0;
-      S1 := 0.0;
-      S2 := 0.0;
-      Sy0 := 0.0;
-      Sy1 := 0.0;
-      for J := Lo to Hi do
+      HLoc := AH;
+      for Iter := 0 to 7 do
       begin
-        W := WTab[Abs(J - I)];
-        if W > 0.0 then
+        RLoc := Max(1, Ceil(HLoc) - 1);
+        Lo := Max(0, I - RLoc);
+        Hi := Min(AN - 1, I + RLoc);
+        S0 := 0.0;
+        S1 := 0.0;
+        S2 := 0.0;
+        Sy0 := 0.0;
+        Sy1 := 0.0;
+        for J := Lo to Hi do
         begin
-          Du := J - I;
-          S0 := S0 + W;
-          S1 := S1 + W * Du;
-          S2 := S2 + W * Du * Du;
-          Sy0 := Sy0 + W * AIn[J];
-          Sy1 := Sy1 + W * Du * AIn[J];
+          T := Abs(J - I) / HLoc;
+          if T < 1.0 then
+          begin
+            OneMinus := 1.0 - T * T * T;
+            W := OneMinus * OneMinus * OneMinus;
+            Du := J - I;
+            S0 := S0 + W;
+            S1 := S1 + W * Du;
+            S2 := S2 + W * Du * Du;
+            Sy0 := Sy0 + W * AIn[J];
+            Sy1 := Sy1 + W * Du * AIn[J];
+          end;
         end;
-      end;
-      if S0 > 0.0 then
-      begin
         Det := S0 * S2 - S1 * S1;
-        if Det > 1.0e-6 * S0 * S2 then
-          Val := (S2 * Sy0 - S1 * Sy1) / Det
+        UseLinear := (S0 > 0.0) and (Det > 1.0e-6 * S0 * S2);
+        VarSum := 0.0;
+        for J := Lo to Hi do
+        begin
+          T := Abs(J - I) / HLoc;
+          if T < 1.0 then
+          begin
+            OneMinus := 1.0 - T * T * T;
+            W := OneMinus * OneMinus * OneMinus;
+            Du := J - I;
+            if UseLinear then
+              Coeff := (W * (S2 - S1 * Du)) / Det
+            else if S0 > 0.0 then
+              Coeff := W / S0
+            else
+              Coeff := 0.0;
+            VarSum := VarSum + Coeff * Coeff;
+          end;
+        end;
+        if VarSum > 0.0 then
+          EffLoc := 1.0 / VarSum
         else
-          Val := Sy0 / S0;
-      end
+          EffLoc := 0.0;
+        if (EffLoc >= EffInt) or (HLoc >= MaxHLoc - 1.0e-12) then
+          Break;
+        HLoc := Min(MaxHLoc, HLoc * 1.45);
+      end;
+      if UseLinear then
+        Val := (S2 * Sy0 - S1 * Sy1) / Det
+      else if S0 > 0.0 then
+        Val := Sy0 / S0
       else
         Val := AIn[I];
     end;
@@ -1663,18 +1714,30 @@ begin
   end;
 end;
 
+function IsAxisymmetricStaticBatch(const AGeometry: TChamberGeometry;
+  const APoses: TArray<TSourcePose>): Boolean;
+var
+  I: Integer;
+begin
+  if AGeometry.BladeEnabled or (Length(APoses) = 0) then
+    Exit(False);
+  for I := 0 to High(APoses) do
+    if (Abs(APoses[I].CenterXMm) > 1.0e-6) or
+       (Abs(APoses[I].CenterYMm) > 1.0e-6) or
+       (Abs(APoses[I].TiltThetaRad) > 1.0e-6) then
+      Exit(False);
+  Result := True;
+end;
+
 procedure SmoothStaticGridAdaptive(var AGrid: TArray<Double>; ANx, ANy: Integer;
-  AHitsPerCell: Double);
-const
-  TARGET_CELL_HITS = 80.0;
-  MAX_HALF_WIN_FRAC = 0.25;
+  AHitsPerCell: Double; ATargetCellHits: Double = 80.0);
 var
   NumCells, I, Ix, Iy: Integer;
-  SumBefore, SumAfter, MinSrc, MaxSrc, H, Val, Scale: Double;
+  SumBefore, SumAfter, MinSrc, MaxSrc, MaxHalfWinFrac, H, Val, Scale: Double;
   ClampZero: Boolean;
   LineIn, LineOut, Tmp: TArray<Double>;
 begin
-  if (ANx < 3) or (ANy < 3) or (AHitsPerCell <= 0.0) or (AHitsPerCell >= TARGET_CELL_HITS) then
+  if (ANx < 3) or (ANy < 3) or (AHitsPerCell <= 0.0) or (ATargetCellHits <= 0.0) or (AHitsPerCell >= ATargetCellHits) then
     Exit;
   NumCells := ANx * ANy;
   if Length(AGrid) <> NumCells then
@@ -1694,8 +1757,12 @@ begin
     Exit;
 
   ClampZero := MinSrc >= 0.0;
-  H := EnsureRange(Sqrt(TARGET_CELL_HITS / (1.1 * AHitsPerCell)), 1.5,
-    Max(2.0, MAX_HALF_WIN_FRAC * Min(ANx, ANy)));
+  if ATargetCellHits > 200.0 then
+    MaxHalfWinFrac := 0.35
+  else
+    MaxHalfWinFrac := 0.25;
+  H := EnsureRange(Sqrt(ATargetCellHits / (1.1 * AHitsPerCell)), 1.5,
+    Max(2.0, MaxHalfWinFrac * Min(ANx, ANy)));
 
   SetLength(Tmp, NumCells);
   SetLength(LineIn, ANx);
@@ -1944,7 +2011,9 @@ var
   TotalProbeFlux, TotalProbeE, TotalProbePol: TArray<TArray<Double>>;
   TotalProbeCounts: TArray<TArray<TArray<Double>>>;
   MaxLiftZ, WeightedZ, WeightedM, WeightedUs, TotalRateAll: Double;
-  BatchTotalRate, SumBatchFlux, AvgWeightPerS, EstBatchHits, HitsPerCell: Double;
+  BatchTotalRate, SumBatchFlux, AvgWeightPerS, EstBatchHits, HitsPerCell, StaticTargetHits: Double;
+  BatchPoses: TArray<TSourcePose>;
+  BatchAxisymmetric, UseAzimuthal: Boolean;
   BatchStartPct, BatchEndPct, Pass1EndPct, Pass2StartPct: Integer;
   BatchLabel: string;
   Cancelled: Boolean;
@@ -2278,6 +2347,60 @@ begin
 
       if AConfig.SubstrateMotion = smRotate then
       begin
+        UseAzimuthal := True;
+        StaticTargetHits := 0.0;
+      end
+      else if AConfig.Geometry.BladeEnabled or (EstBatchHits <= 0.0) then
+      begin
+        UseAzimuthal := False;
+        StaticTargetHits := 0.0;
+      end
+      else
+      begin
+        SetLength(BatchPoses, Length(Shared.BatchSources));
+        for S := 0 to High(Shared.BatchSources) do
+          BatchPoses[S] := Shared.BatchSources[S].Config.Pose;
+        BatchAxisymmetric := IsAxisymmetricStaticBatch(AConfig.Geometry, BatchPoses);
+        case AConfig.StaticFilterMode of
+          sfmOff:
+            begin
+              UseAzimuthal := False;
+              StaticTargetHits := 0.0;
+            end;
+          sfmAdaptiveLight:
+            begin
+              UseAzimuthal := False;
+              StaticTargetHits := 80.0;
+            end;
+          sfmAdaptiveStrong:
+            begin
+              UseAzimuthal := False;
+              StaticTargetHits := 1000.0;
+            end;
+          sfmAxisymmetricAuto:
+            begin
+              UseAzimuthal := BatchAxisymmetric;
+              if UseAzimuthal then
+                StaticTargetHits := 0.0
+              else
+                StaticTargetHits := 80.0;
+            end;
+          sfmBoth:
+            begin
+              UseAzimuthal := BatchAxisymmetric;
+              if UseAzimuthal then
+                StaticTargetHits := 0.0
+              else
+                StaticTargetHits := 1000.0;
+            end;
+        else
+          UseAzimuthal := False;
+          StaticTargetHits := 80.0;
+        end;
+      end;
+
+      if UseAzimuthal then
+      begin
         for S := 0 to NumSpecies - 1 do
           AzimuthallyAverageGrid(BatchTally.FluxBySpecies[S], GridNx, GridNy,
             AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
@@ -2296,19 +2419,19 @@ begin
         AzimuthallyAverageGrid(BatchTally.SumMomentumFlux, GridNx, GridNy,
           AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
       end
-      else if (not AConfig.Geometry.BladeEnabled) and (EstBatchHits > 0.0) then
+      else if StaticTargetHits > 0.0 then
       begin
         HitsPerCell := EstBatchHits / NumCells;
         for S := 0 to NumSpecies - 1 do
-          SmoothStaticGridAdaptive(BatchTally.FluxBySpecies[S], GridNx, GridNy, HitsPerCell);
+          SmoothStaticGridAdaptive(BatchTally.FluxBySpecies[S], GridNx, GridNy, HitsPerCell, StaticTargetHits);
         for S := 0 to High(Shared.BatchSources) do
-          SmoothStaticGridAdaptive(BatchTally.SourceMetalFlux[S], GridNx, GridNy, HitsPerCell);
+          SmoothStaticGridAdaptive(BatchTally.SourceMetalFlux[S], GridNx, GridNy, HitsPerCell, StaticTargetHits);
         if AConfig.IncludeResputtering then
-          SmoothStaticGridAdaptive(BatchTally.ResputterFlux, GridNx, GridNy, HitsPerCell);
-        SmoothStaticGridAdaptive(BatchTally.SumFluxAll, GridNx, GridNy, HitsPerCell);
-        SmoothStaticGridAdaptive(BatchTally.SumEnergyFlux, GridNx, GridNy, HitsPerCell);
-        SmoothStaticGridAdaptive(BatchTally.SumPolarFlux, GridNx, GridNy, HitsPerCell);
-        SmoothStaticGridAdaptive(BatchTally.SumMomentumFlux, GridNx, GridNy, HitsPerCell);
+          SmoothStaticGridAdaptive(BatchTally.ResputterFlux, GridNx, GridNy, HitsPerCell, StaticTargetHits);
+        SmoothStaticGridAdaptive(BatchTally.SumFluxAll, GridNx, GridNy, HitsPerCell, StaticTargetHits);
+        SmoothStaticGridAdaptive(BatchTally.SumEnergyFlux, GridNx, GridNy, HitsPerCell, StaticTargetHits);
+        SmoothStaticGridAdaptive(BatchTally.SumPolarFlux, GridNx, GridNy, HitsPerCell, StaticTargetHits);
+        SmoothStaticGridAdaptive(BatchTally.SumMomentumFlux, GridNx, GridNy, HitsPerCell, StaticTargetHits);
       end;
 
       for S := 0 to NumSpecies - 1 do

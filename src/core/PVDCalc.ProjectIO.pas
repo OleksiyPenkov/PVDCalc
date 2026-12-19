@@ -106,6 +106,7 @@ type
     Seed: UInt64;
     NumThreads: Integer;
     UseGPU: Boolean;
+    StaticFilterMode: TStaticFilterMode;
   end;
 
   TCalibrationDatasetSpec = record
@@ -175,6 +176,8 @@ type
 
 function FitParamIdToStr(AParam: TFitParamId): string;
 function TryStrToFitParamId(const AStr: string; out AParam: TFitParamId): Boolean;
+function StaticFilterModeToStr(AMode: TStaticFilterMode): string;
+function StrToStaticFilterMode(const AStr: string): TStaticFilterMode;
 function CreateDefaultAdsC310Project: TPvdProject;
 function ProjectToJsonObject(const AProject: TPvdProject): TJSONObject;
 function LoadProjectFromJsonObject(const ARoot: TJSONObject): TPvdProject;
@@ -341,6 +344,36 @@ begin
     Result := smRotate
   else
     Result := smStatic;
+end;
+
+function StaticFilterModeToStr(AMode: TStaticFilterMode): string;
+begin
+  case AMode of
+    sfmAdaptiveLight: Result := 'adaptive_light';
+    sfmAdaptiveStrong: Result := 'adaptive_strong';
+    sfmAxisymmetricAuto: Result := 'axisymmetric_auto';
+    sfmBoth: Result := 'both';
+    sfmOff: Result := 'off';
+  else
+    Result := 'both';
+  end;
+end;
+
+function StrToStaticFilterMode(const AStr: string): TStaticFilterMode;
+var
+  LowS: string;
+begin
+  LowS := LowerCase(Trim(AStr));
+  if LowS = 'adaptive_light' then
+    Result := sfmAdaptiveLight
+  else if LowS = 'adaptive_strong' then
+    Result := sfmAdaptiveStrong
+  else if LowS = 'axisymmetric_auto' then
+    Result := sfmAxisymmetricAuto
+  else if LowS = 'off' then
+    Result := sfmOff
+  else
+    Result := sfmBoth;
 end;
 
 function SourceModeToStr(AMode: TSourceMode): string;
@@ -622,6 +655,7 @@ begin
   Result.Simulation.Seed := 42;
   Result.Simulation.NumThreads := 0;
   Result.Simulation.UseGPU := False;
+  Result.Simulation.StaticFilterMode := sfmBoth;
   Result.Lfpso := DefaultLfpsoOptions;
 end;
 
@@ -769,6 +803,7 @@ begin
     SimObj.AddPair('seed', TJSONNumber.Create(AProject.Simulation.Seed));
     SimObj.AddPair('num_threads', TJSONNumber.Create(AProject.Simulation.NumThreads));
     SimObj.AddPair('use_gpu', TJSONBool.Create(AProject.Simulation.UseGPU));
+    SimObj.AddPair('static_filter_mode', StaticFilterModeToStr(AProject.Simulation.StaticFilterMode));
     Result.AddPair('simulation', SimObj);
 
     CalArr := TJSONArray.Create;
@@ -1037,6 +1072,7 @@ begin
     Result.Simulation.Seed := ReadJsonUInt64(SimObj, 'seed', 42);
     Result.Simulation.NumThreads := ReadJsonInt(SimObj, 'num_threads', 0);
     Result.Simulation.UseGPU := ReadJsonBool(SimObj, 'use_gpu', False);
+    Result.Simulation.StaticFilterMode := StrToStaticFilterMode(ReadJsonString(SimObj, 'static_filter_mode', 'both'));
   end;
 
   CalArr := ARoot.GetValue<TJSONArray>('calibration_datasets', nil);

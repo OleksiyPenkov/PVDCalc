@@ -342,6 +342,7 @@ begin
   Proj.Simulation.Seed := 1337;
   Proj.Simulation.NumThreads := 4;
   Proj.Simulation.UseGPU := False;
+  Proj.Simulation.StaticFilterMode := sfmAxisymmetricAuto;
 
   SetLength(Proj.CalibrationDatasets, 2);
   Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
@@ -515,6 +516,7 @@ begin
     Assert.AreEqual(Proj.Simulation.Seed, OutProj.Simulation.Seed);
     Assert.AreEqual(Proj.Simulation.NumThreads, OutProj.Simulation.NumThreads);
     Assert.AreEqual(Proj.Simulation.UseGPU, OutProj.Simulation.UseGPU);
+    Assert.AreEqual(Ord(Proj.Simulation.StaticFilterMode), Ord(OutProj.Simulation.StaticFilterMode));
 
     Assert.AreEqual(2, Integer(Length(OutProj.CalibrationDatasets)), '2 CalibrationDatasets must round-trip');
     Assert.AreEqual('Cal_Profile_Si', OutProj.CalibrationDatasets[0].Name);

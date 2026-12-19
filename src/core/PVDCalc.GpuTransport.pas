@@ -2141,7 +2141,9 @@ var
   I, J, K, G, S, BatchIdx, NumBatches, BatchStart, BatchEnd, NumBatchSrc: Integer;
   BatchSources: TArray<TPreparedSource>;
   MaxLiftZ, WeightedZ, WeightedM, WeightedUs, TotalRateAll, MaxBatchRate: Double;
-  BatchTotalRate, SumBatchFlux, AvgWeightPerS, EstBatchHits, HitsPerCell: Double;
+  BatchTotalRate, SumBatchFlux, AvgWeightPerS, EstBatchHits, HitsPerCell, StaticTargetHits: Double;
+  BatchPoses: TArray<TSourcePose>;
+  BatchAxisymmetric, UseAzimuthal: Boolean;
   FilmZRef: Integer;
   FilmMassRef, FilmUsRef, TopZMm: Double;
   GasTempSlices: array[0..NUM_Z_SLICES - 1] of Double;
@@ -2984,6 +2986,60 @@ begin
 
     if AConfig.SubstrateMotion = smRotate then
     begin
+      UseAzimuthal := True;
+      StaticTargetHits := 0.0;
+    end
+    else if AConfig.Geometry.BladeEnabled or (EstBatchHits <= 0.0) then
+    begin
+      UseAzimuthal := False;
+      StaticTargetHits := 0.0;
+    end
+    else
+    begin
+      SetLength(BatchPoses, NumBatchSrc);
+      for J := 0 to NumBatchSrc - 1 do
+        BatchPoses[J] := BatchSources[J].Config.Pose;
+      BatchAxisymmetric := IsAxisymmetricStaticBatch(AConfig.Geometry, BatchPoses);
+      case AConfig.StaticFilterMode of
+        sfmOff:
+          begin
+            UseAzimuthal := False;
+            StaticTargetHits := 0.0;
+          end;
+        sfmAdaptiveLight:
+          begin
+            UseAzimuthal := False;
+            StaticTargetHits := 80.0;
+          end;
+        sfmAdaptiveStrong:
+          begin
+            UseAzimuthal := False;
+            StaticTargetHits := 1000.0;
+          end;
+        sfmAxisymmetricAuto:
+          begin
+            UseAzimuthal := BatchAxisymmetric;
+            if UseAzimuthal then
+              StaticTargetHits := 0.0
+            else
+              StaticTargetHits := 80.0;
+          end;
+        sfmBoth:
+          begin
+            UseAzimuthal := BatchAxisymmetric;
+            if UseAzimuthal then
+              StaticTargetHits := 0.0
+            else
+              StaticTargetHits := 1000.0;
+          end;
+      else
+        UseAzimuthal := False;
+        StaticTargetHits := 80.0;
+      end;
+    end;
+
+    if UseAzimuthal then
+    begin
       for S := 0 to NumSpecies - 1 do
         AzimuthallyAverageGrid(BatchFluxBySpecies[S], GridNx, GridNy,
           AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
@@ -3002,19 +3058,19 @@ begin
       AzimuthallyAverageGrid(BatchSumMomentum, GridNx, GridNy,
         AConfig.Geometry.SubstrateWidthXMm, AConfig.Geometry.SubstrateWidthYMm, EstBatchHits);
     end
-    else if (not AConfig.Geometry.BladeEnabled) and (EstBatchHits > 0.0) then
+    else if StaticTargetHits > 0.0 then
     begin
       HitsPerCell := EstBatchHits / NumCells;
       for S := 0 to NumSpecies - 1 do
-        SmoothStaticGridAdaptive(BatchFluxBySpecies[S], GridNx, GridNy, HitsPerCell);
+        SmoothStaticGridAdaptive(BatchFluxBySpecies[S], GridNx, GridNy, HitsPerCell, StaticTargetHits);
       for J := 0 to NumBatchSrc - 1 do
-        SmoothStaticGridAdaptive(BatchSourceMetalFlux[J], GridNx, GridNy, HitsPerCell);
+        SmoothStaticGridAdaptive(BatchSourceMetalFlux[J], GridNx, GridNy, HitsPerCell, StaticTargetHits);
       if AConfig.IncludeResputtering then
-        SmoothStaticGridAdaptive(BatchResputter, GridNx, GridNy, HitsPerCell);
-      SmoothStaticGridAdaptive(BatchSumFlux, GridNx, GridNy, HitsPerCell);
-      SmoothStaticGridAdaptive(BatchSumEnergy, GridNx, GridNy, HitsPerCell);
-      SmoothStaticGridAdaptive(BatchSumPolar, GridNx, GridNy, HitsPerCell);
-      SmoothStaticGridAdaptive(BatchSumMomentum, GridNx, GridNy, HitsPerCell);
+        SmoothStaticGridAdaptive(BatchResputter, GridNx, GridNy, HitsPerCell, StaticTargetHits);
+      SmoothStaticGridAdaptive(BatchSumFlux, GridNx, GridNy, HitsPerCell, StaticTargetHits);
+      SmoothStaticGridAdaptive(BatchSumEnergy, GridNx, GridNy, HitsPerCell, StaticTargetHits);
+      SmoothStaticGridAdaptive(BatchSumPolar, GridNx, GridNy, HitsPerCell, StaticTargetHits);
+      SmoothStaticGridAdaptive(BatchSumMomentum, GridNx, GridNy, HitsPerCell, StaticTargetHits);
     end;
 
     for S := 0 to NumSpecies - 1 do
