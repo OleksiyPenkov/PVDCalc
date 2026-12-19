@@ -1,0 +1,67 @@
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
+#ifndef StageDir
+  #error "StageDir must be defined."
+#endif
+#ifndef RepoDir
+  #error "RepoDir must be defined."
+#endif
+#ifndef OutputRoot
+  #define OutputRoot "."
+#endif
+
+[Setup]
+AppId={{8D4F2C91-5A3E-47B8-9C14-6E2B7A0D3F52}
+AppName=PVDCalc
+AppVersion={#AppVersion}
+AppPublisher=Oleksiy Penkov / APS Technology
+AppPublisherURL=https://github.com/OleksiyPenkov/PVDCalc
+AppSupportURL=https://github.com/OleksiyPenkov/PVDCalc/issues
+DefaultDirName={autopf}\PVDCalc
+DefaultGroupName=PVDCalc
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+ChangesAssociations=yes
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+LicenseFile={#RepoDir}\LICENSE
+SetupIconFile={#RepoDir}\Artwork\Windows\AppIcon.ico
+UninstallDisplayIcon={app}\PVDCalc.exe
+OutputDir={#OutputRoot}
+OutputBaseFilename=PVDCalc-Setup-{#AppVersion}
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "pvdxassoc"; Description: "Associate .pvdx project files with PVDCalc"; GroupDescription: "File associations:"; Flags: unchecked
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\.pvdx"; ValueType: string; ValueName: ""; ValueData: "PVDCalc.Project"; Flags: uninsdeletevalue; Tasks: pvdxassoc
+Root: HKCU; Subkey: "Software\Classes\PVDCalc.Project"; ValueType: string; ValueName: ""; ValueData: "PVDCalc Project"; Flags: uninsdeletekey; Tasks: pvdxassoc
+Root: HKCU; Subkey: "Software\Classes\PVDCalc.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\PVDCalc.exe,0"; Tasks: pvdxassoc
+Root: HKCU; Subkey: "Software\Classes\PVDCalc.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\PVDCalc.exe"" ""%1"""; Tasks: pvdxassoc
+
+[Files]
+Source: "{#StageDir}\PVDCalc.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\PVDCalcCLI.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\PVDCalcMCP.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\data\materials.json"; DestDir: "{app}\data"; Flags: ignoreversion
+Source: "{#StageDir}\data\default_ads_c310.pvdx"; DestDir: "{app}\data"; Flags: ignoreversion
+Source: "{#StageDir}\Help\*"; DestDir: "{app}\Help"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\PVDCalc"; Filename: "{app}\PVDCalc.exe"; WorkingDir: "{app}"
+Name: "{group}\PVDCalc User Manual"; Filename: "{app}\Help\index.html"; WorkingDir: "{app}\Help"
+Name: "{group}\Uninstall PVDCalc"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\PVDCalc"; Filename: "{app}\PVDCalc.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\PVDCalc.exe"; Description: "{cm:LaunchProgram,PVDCalc}"; Flags: nowait postinstall skipifsilent
