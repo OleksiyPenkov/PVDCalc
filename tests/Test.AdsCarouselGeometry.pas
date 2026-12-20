@@ -306,7 +306,7 @@ begin
   XmlPath := 'D:\APS\System\Control-Commercial\Configs\CSMIC_ADS\Sources.xml';
   if TFile.Exists(XmlPath) then
   begin
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
     Assert.IsTrue(ImportAdsSourcesXmlIntoProject(XmlPath, FLib, Proj, ImportedCnt, Warnings),
       'ImportAdsSourcesXmlIntoProject failed: ' + string.Join('; ', Warnings));
     Assert.AreEqual<Integer>(4, ImportedCnt, 'Expected 4 magnetron sources (excluding empty + ION)');
@@ -328,7 +328,7 @@ begin
     Assert.IsTrue(ValidateProject(Proj, Errors), 'Imported project invalid: ' + string.Join('; ', Errors));
   end;
 
-  DemoPath := TPath.Combine(ResolveDataDemosDir, '06_ads_c310_real_6flange_carousel.pvdx');
+  DemoPath := TPath.Combine(ResolveDataDemosDir, '06_ads_real_6flange_carousel.pvdx');
   Assert.IsTrue(TFile.Exists(DemoPath), 'Missing Demo 06: ' + DemoPath);
   Proj := LoadProjectFromFile(DemoPath);
   Assert.IsTrue(ValidateProject(Proj, Errors), 'Demo 06 invalid: ' + string.Join('; ', Errors));

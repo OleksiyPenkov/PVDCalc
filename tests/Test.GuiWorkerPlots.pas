@@ -71,7 +71,7 @@ end;
 
 function TGuiWorkerPlotsTests.BuildSyntheticFitProject(const AProfilmPath: string): TPvdProject;
 begin
-  Result := CreateDefaultAdsC310Project;
+  Result := CreateDefaultAdsProject;
   Result.Name := 'SyntheticCancelFit';
   Result.Chamber.BladeEnabled := False;
   Result.Chamber.SubstrateWidthXMm := 40.0;
@@ -152,7 +152,7 @@ var
   Outcome: TPvdGuiWorkerOutcome;
   SW: TStopwatch;
 begin
-  OrigProj := LoadProjectFromFile(ResolveDataFilePath('default_ads_c310.pvdx'));
+  OrigProj := LoadProjectFromFile(ResolveDataFilePath('default_ads.pvdx'));
   OrigProj.Simulation.NumParticles := 20000;
   OrigProj.Simulation.UseTimeSlicedBlade := False;
   OrigProj.Simulation.UseGPU := False;
@@ -215,7 +215,7 @@ var
   SW: TStopwatch;
   TempDir: string;
 begin
-  Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads_c310.pvdx'));
+  Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads.pvdx'));
   Proj.Simulation.NumParticles := 10000;
   Proj.Simulation.UseTimeSlicedBlade := False;
   Proj.Simulation.UseGPU := False;
@@ -373,7 +373,7 @@ var
   RowPtr: PByteArray;
   LogEMinExp: Double;
 begin
-  Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads_c310.pvdx'));
+  Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads.pvdx'));
   Proj.Simulation.NumParticles := 15000;
   Proj.Simulation.UseTimeSlicedBlade := False;
   Proj.Simulation.UseGPU := False;
@@ -674,7 +674,7 @@ var
   BladeRes: TBladeRampOptimizeResult;
 begin
   Pipe := Default(TPvdGuiPipelineResult);
-  Pipe.Project := CreateDefaultAdsC310Project;
+  Pipe.Project := CreateDefaultAdsProject;
   Pipe.Project.Substrate.WidthXMm := 1.0e20;
   Pipe.Project.Substrate.WidthYMm := 1.0e20;
   Pipe.Project.Chamber.ChamberRadiusMm := 1.0e20;
@@ -706,7 +706,7 @@ begin
     Bmp.Free;
   end;
 
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Chamber.BladeEnabled := True;
   Proj.Simulation.NumParticles := 10000;
   Proj.Simulation.GridNx := 16;

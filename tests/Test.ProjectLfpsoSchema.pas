@@ -75,7 +75,7 @@ begin
   end;
   Assert.IsFalse(TryStrToFitParamId('not_a_valid_param', ParsedId));
 
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Simulation.UseGPU := True;
   Proj.Simulation.StaticFilterMode := sfmAdaptiveStrong;
   Proj.Reactive.YieldVoltageExp := 0.65;
@@ -209,7 +209,7 @@ begin
       TFile.Delete(TempPath);
   end;
 
-  DefaultPath := ResolveDataFilePath('default_ads_c310.pvdx');
+  DefaultPath := ResolveDataFilePath('default_ads.pvdx');
   Baseline := LoadProjectFromFile(DefaultPath);
   Assert.IsTrue(ValidateProject(Baseline, Errors));
   Assert.IsFalse(Baseline.Simulation.UseGPU);
@@ -227,7 +227,7 @@ var
   I: Integer;
   TempPath: string;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   SetLength(Proj.FitBounds, 1);
   Proj.FitBounds[0].Param := fpRacetrackR0;
   Proj.FitBounds[0].SourceIndex := 0;
@@ -243,7 +243,7 @@ begin
       HasParamName := True;
   Assert.IsTrue(HasParamName, 'Validation error must name racetrack_r0');
 
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   SetLength(Proj.FitBounds, 1);
   Proj.FitBounds[0].Param := fpSheathNiScale;
   Proj.FitBounds[0].SourceIndex := 0;
@@ -254,7 +254,7 @@ begin
   Proj.FitBounds[0].LogScale := True;
   Assert.IsFalse(ValidateProject(Proj, Errors), 'LogScale fit bound with MinVal=0.0 must fail ValidateProject');
 
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   SetLength(Proj.FitBounds, 1);
   Proj.FitBounds[0].Param := fpRacetrackR0;
   Proj.FitBounds[0].SourceIndex := 2;
@@ -264,7 +264,7 @@ begin
   Proj.FitBounds[0].InitVal := 30.0;
   Assert.IsFalse(ValidateProject(Proj, Errors), 'Out-of-range SourceIndex must fail ValidateProject');
 
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   SetLength(Proj.FitBounds, 1);
   Proj.FitBounds[0].Param := fpRacetrackR0;
   Proj.FitBounds[0].SourceIndex := 0;
@@ -282,7 +282,7 @@ begin
   Proj.Lfpso.Population := -1;
   Assert.IsFalse(ValidateProject(Proj, Errors), 'Negative Lfpso.Population must always fail');
 
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   SetLength(Proj.CalibrationDatasets, 1);
   Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
   Proj.CalibrationDatasets[0].Name := 'neg_bias_ds';

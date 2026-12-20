@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "units": "canonical_mm_A_eV_V",
-  "name": "ADS C310 4-inch SiO2 LVF Preset",
+  "name": "ADS 4-inch SiO2 LVF Preset",
   "chamber": {
     "chamber_radius_mm": 225,
     "chamber_height_mm": 350,

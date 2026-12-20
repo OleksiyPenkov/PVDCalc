@@ -141,8 +141,8 @@ var
   DeviceUsed: string;
   ResidualLines: TArray<string>;
 begin
-  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
-  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads_c310.pvdx');
+  DefaultPvdxPath := ResolveDataFilePath('default_ads.pvdx');
+  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads.pvdx');
 
   TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcCliPlan2Fit_' + TGuid.NewGuid.ToString);
   TDirectory.CreateDirectory(TempRoot);
@@ -320,8 +320,8 @@ var
   ReportObj: TJSONObject;
   RelRmsePct, AchievedRate: Double;
 begin
-  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
-  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads_c310.pvdx');
+  DefaultPvdxPath := ResolveDataFilePath('default_ads.pvdx');
+  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads.pvdx');
 
   TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcCliPlan2Opt_' + TGuid.NewGuid.ToString);
   TDirectory.CreateDirectory(TempRoot);
@@ -458,8 +458,8 @@ var
   DeviceUsed: string;
   MeanThickA: Double;
 begin
-  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
-  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads_c310.pvdx');
+  DefaultPvdxPath := ResolveDataFilePath('default_ads.pvdx');
+  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads.pvdx');
 
   TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcCliPlan2CalcGpu_' + TGuid.NewGuid.ToString);
   TDirectory.CreateDirectory(TempRoot);

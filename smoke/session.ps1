@@ -314,24 +314,24 @@ $mats = Invoke-Tool 'list_materials' @{ filter = @('Si', 'B4C'); include_gases =
 if ($mats.count -ne 2) { Fail "list_materials returned $($mats.count) entries, expected 2" }
 Say "[3/13] list_materials      : $($mats.count) materials for [Si, B4C]"
 
-$preset = Invoke-Tool 'load_project' @{ preset = 'default_ads_c310' }
-if (-not $preset.valid) { Fail 'preset default_ads_c310 reported valid=false' }
+$preset = Invoke-Tool 'load_project' @{ preset = 'default_ads' }
+if (-not $preset.valid) { Fail 'preset default_ads reported valid=false' }
 
-$save = Invoke-Tool 'save_project' ([ordered]@{ name = 'c310_smoke'; project = $preset.project; overwrite = $true })
-if ($save.file -ne 'projects\c310_smoke.pvdx') { Fail "save_project returned file '$($save.file)'" }
+$save = Invoke-Tool 'save_project' ([ordered]@{ name = 'ads_smoke'; project = $preset.project; overwrite = $true })
+if ($save.file -ne 'projects\ads_smoke.pvdx') { Fail "save_project returned file '$($save.file)'" }
 if ($save.sha256.Length -ne 64) { Fail "save_project sha256 length = $($save.sha256.Length)" }
 
-$loaded = Invoke-Tool 'load_project' @{ name = 'c310_smoke' }
-if (-not $loaded.valid) { Fail 'saved project c310_smoke reported valid=false' }
+$loaded = Invoke-Tool 'load_project' @{ name = 'ads_smoke' }
+if (-not $loaded.valid) { Fail 'saved project ads_smoke reported valid=false' }
 Say "[4/13] load/save_project   : saved $($save.file) ($($save.size_bytes) B) and reloaded"
 
 $reactO2 = Invoke-Tool 'calc_reactive_curve' ([ordered]@{
-    project_path = 'projects\c310_smoke.pvdx'; gas = 'O2'; max_sccm = 15.0; steps = 20 })
+    project_path = 'projects\ads_smoke.pvdx'; gas = 'O2'; max_sccm = 15.0; steps = 20 })
 if ($reactO2.rows -ne 42) { Fail "calc_reactive_curve O2 rows=$($reactO2.rows), expected 42" }
 if (-not (Test-Path -LiteralPath (Join-Path $work $reactO2.file))) { Fail "missing $($reactO2.file)" }
 
 $reactN2 = Invoke-Tool 'calc_reactive_curve' ([ordered]@{
-    project_path = 'projects\c310_smoke.pvdx'; gas = 'N2'; max_sccm = 15.0; steps = 20 })
+    project_path = 'projects\ads_smoke.pvdx'; gas = 'N2'; max_sccm = 15.0; steps = 20 })
 if ($reactN2.rows -ne 42) { Fail "calc_reactive_curve N2 rows=$($reactN2.rows), expected 42" }
 Say "[5/13] calc_reactive_curve : O2 deltaV=$($reactO2.max_hysteresis_delta_V) V, N2 deltaV=$($reactN2.max_hysteresis_delta_V) V"
 
@@ -367,7 +367,7 @@ if ($relDiff -ge 0.03) {
 Say "[6/13] calc_flux           : CPU mean=$($fluxCpu.mean_thickness_A) A, auto=$($fluxAuto.device_used) mean=$($fluxAuto.mean_thickness_A) A"
 
 $lmp = Invoke-Tool 'export_lammps' ([ordered]@{
-    project_path = 'projects\c310_smoke.pvdx'; probe_index = 0; impacts = 200; particles = 20000; seed = 42; device = 'cpu' })
+    project_path = 'projects\ads_smoke.pvdx'; probe_index = 0; impacts = 200; particles = 20000; seed = 42; device = 'cpu' })
 if ($lmp.total_exported_rows -lt 200) { Fail "export_lammps total_exported_rows=$($lmp.total_exported_rows)" }
 foreach ($f in @($lmp.files.arrival_summary_json, $lmp.files.impacts_schedule_dat, $lmp.files.deposit_script_in)) {
     if (-not (Test-Path -LiteralPath (Join-Path $work $f))) { Fail "missing export_lammps file: $f" }
@@ -391,7 +391,7 @@ if (($fitChi[0] -ne $fitChi[1]) -or ($fitVal[0] -ne $fitVal[1])) {
 Say "[8/13] fit_chamber         : 2x seeded chi2=$($fitChi[0]), r0=$($fitVal[0]) mm (identical)"
 
 $bladeSub = Invoke-Tool 'optimize_process' ([ordered]@{
-    project_path = 'projects\c310_smoke.pvdx'
+    project_path = 'projects\ads_smoke.pvdx'
     mode         = 'blade_ramp'
     particles    = 10000
     seed         = 123

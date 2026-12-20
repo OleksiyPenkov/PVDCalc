@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "units": "canonical_mm_A_eV_V",
-  "name": "ADS C310 Real 6-Flange Carousel (4 Vertical Magnetrons, Rotary Shutter)",
+  "name": "ADS Real 6-Flange Carousel (4 Vertical Magnetrons, Rotary Shutter)",
   "chamber": {
     "chamber_radius_mm": 350,
     "chamber_height_mm": 420,

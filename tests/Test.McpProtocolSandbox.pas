@@ -185,7 +185,7 @@ begin
       AssertMcpErrorCode('path_outside_workdir',
         procedure begin WorkDir.ResolvePath(ExtEvilFile, False); end);
 
-      Proj := CreateDefaultAdsC310Project;
+      Proj := CreateDefaultAdsProject;
       Proj.Sources[0].UseImportedBField := True;
       Proj.Sources[0].BFieldCsvPath := ExtFile;
       SetLength(Proj.CalibrationDatasets, 1);

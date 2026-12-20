@@ -26,7 +26,7 @@ type
     [Test]
     procedure TestRejectBinaryFibpsAndLegacyV2BinXrcx;
     [Test]
-    procedure TestLiveLabC310Log3051AndXrcx260201B;
+    procedure TestLiveLabAdsLog3051AndXrcx260201B;
     [Test]
     procedure TestP0TelemetryFilterUnitsAndHmsRollover;
   end;
@@ -569,7 +569,7 @@ begin
   end;
 end;
 
-procedure TAdsTelemetryTests.TestLiveLabC310Log3051AndXrcx260201B;
+procedure TAdsTelemetryTests.TestLiveLabAdsLog3051AndXrcx260201B;
 const
   LIVE_LOG_3051 = 'D:\ResearchProjects\LVF\raw\eln2_sputtering\Sputtering_Si-SiO2(251012A)[3051].log';
   LIVE_DSC_3050 = 'D:\ResearchProjects\LVF\raw\eln2_sputtering\Sputtering_Si-SiO2(251012A)[3050].dsc';

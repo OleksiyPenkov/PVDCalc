@@ -58,9 +58,9 @@
       <tbody>
         <tr>
           <td><img class="icon" src="icons/new_preset.svg" alt="New Preset"></td>
-          <td><strong>New ADS C310 Preset</strong></td>
-          <td><kbd>Ctrl+N</kbd> / <code>File &gt; New ADS C310 Preset</code></td>
-          <td>Loads <code>data\default_ads_c310.pvdx</code> (4-inch Si/SiO<sub>2</sub> LVF chamber on 0.5 mm glass <strong>substrate</strong>).</td>
+          <td><strong>New ADS Preset</strong></td>
+          <td><kbd>Ctrl+N</kbd> / <code>File &gt; New ADS Preset</code></td>
+          <td>Loads <code>data\default_ads.pvdx</code> (4-inch Si/SiO<sub>2</sub> LVF chamber on 0.5 mm glass <strong>substrate</strong>).</td>
         </tr>
         <tr>
           <td><img class="icon" src="icons/open_project.svg" alt="Demo Projects"></td>
@@ -161,7 +161,7 @@
     </ul>
 
     <div class="callout warning">
-      <div class="callout-title">C310 LVF Hardware Interlock</div>
+      <div class="callout-title">ADS LVF Hardware Interlock</div>
       Enabling the linear moving blade automatically locks <strong>substrate</strong> motion to <code>static</code>. Attempting to combine <code>blade_enabled = true</code> with <code>motion = "rotate"</code> in a raw <code>.pvdx</code> file is rejected by <code>ValidateProject</code> with exit code <code>2</code>.
     </div>
 
@@ -178,14 +178,14 @@
 
     <p><code>PVDCalcCLI.exe</code> links the identical VCL-free physics core and returns exit code <code>0</code> on success, <code>1</code> on usage/file/runtime error, and <code>2</code> on project validation failure:</p>
 
-<pre>out\bin\PVDCalcCLI.exe validate data\default_ads_c310.pvdx
-out\bin\PVDCalcCLI.exe reactive data\default_ads_c310.pvdx --gas O2 --max-sccm 20 --steps 40 --out reactive_o2.csv
-out\bin\PVDCalcCLI.exe calc data\default_ads_c310.pvdx --particles 500000 --out calc_out
+<pre>out\bin\PVDCalcCLI.exe validate data\default_ads.pvdx
+out\bin\PVDCalcCLI.exe reactive data\default_ads.pvdx --gas O2 --max-sccm 20 --steps 40 --out reactive_o2.csv
+out\bin\PVDCalcCLI.exe calc data\default_ads.pvdx --particles 500000 --out calc_out
 out\bin\PVDCalcCLI.exe fit my_cal.pvdx --pop 24 --iters 40 --particles 20000 --seed 42 --out fit_out
-out\bin\PVDCalcCLI.exe optimize data\default_ads_c310.pvdx --mode blade_ramp --out opt_ramp
-out\bin\PVDCalcCLI.exe optimize data\default_ads_c310.pvdx --mode process_setpoints --out opt_setpoints
-out\bin\PVDCalcCLI.exe export-lammps data\default_ads_c310.pvdx --probe 0 --impacts 10000 --out lammps_bundle
-out\bin\PVDCalcCLI.exe gui data\default_ads_c310.pvdx [--dry-run]
+out\bin\PVDCalcCLI.exe optimize data\default_ads.pvdx --mode blade_ramp --out opt_ramp
+out\bin\PVDCalcCLI.exe optimize data\default_ads.pvdx --mode process_setpoints --out opt_setpoints
+out\bin\PVDCalcCLI.exe export-lammps data\default_ads.pvdx --probe 0 --impacts 10000 --out lammps_bundle
+out\bin\PVDCalcCLI.exe gui data\default_ads.pvdx [--dry-run]
 out\bin\PVDCalcCLI.exe --help</pre>
 
     <p>

@@ -61,16 +61,16 @@ pwsh -NoProfile -File smoke\session.ps1
 ## CLI Usage
 
 ```cmd
-out\bin\PVDCalcCLI.exe validate data\default_ads_c310.pvdx
-out\bin\PVDCalcCLI.exe reactive data\default_ads_c310.pvdx --gas O2 --max-sccm 20 --out reactive_o2.csv
-out\bin\PVDCalcCLI.exe reactive data\default_ads_c310.pvdx --gas N2 --max-sccm 20 --out reactive_n2.csv
-out\bin\PVDCalcCLI.exe calc data\default_ads_c310.pvdx --particles 500000 --gpu --out out\run_calc
+out\bin\PVDCalcCLI.exe validate data\default_ads.pvdx
+out\bin\PVDCalcCLI.exe reactive data\default_ads.pvdx --gas O2 --max-sccm 20 --out reactive_o2.csv
+out\bin\PVDCalcCLI.exe reactive data\default_ads.pvdx --gas N2 --max-sccm 20 --out reactive_n2.csv
+out\bin\PVDCalcCLI.exe calc data\default_ads.pvdx --particles 500000 --gpu --out out\run_calc
 out\bin\PVDCalcCLI.exe fit data\my_calibration.pvdx --pop 24 --iters 40 --particles 50000 --gpu --out out\run_fit
-out\bin\PVDCalcCLI.exe optimize data\default_ads_c310.pvdx --mode blade_ramp --min-thick-A 1000 --max-thick-A 2500 --x-min-mm -6 --x-max-mm 6 --segments 24 --gpu --out out\run_blade
-out\bin\PVDCalcCLI.exe optimize data\default_ads_c310.pvdx --mode process_setpoints --target-rate-As 5.0 --max-nonunif-pct 5.0 --pop 12 --iters 15 --out out\run_setpoints
-out\bin\PVDCalcCLI.exe export-lammps data\default_ads_c310.pvdx --probe 0 --impacts 10000 --out out\run_lammps
-out\bin\PVDCalcCLI.exe gui data\default_ads_c310.pvdx
-out\bin\PVDCalcCLI.exe gui data\default_ads_c310.pvdx --dry-run
+out\bin\PVDCalcCLI.exe optimize data\default_ads.pvdx --mode blade_ramp --min-thick-A 1000 --max-thick-A 2500 --x-min-mm -6 --x-max-mm 6 --segments 24 --gpu --out out\run_blade
+out\bin\PVDCalcCLI.exe optimize data\default_ads.pvdx --mode process_setpoints --target-rate-As 5.0 --max-nonunif-pct 5.0 --pop 12 --iters 15 --out out\run_setpoints
+out\bin\PVDCalcCLI.exe export-lammps data\default_ads.pvdx --probe 0 --impacts 10000 --out out\run_lammps
+out\bin\PVDCalcCLI.exe gui data\default_ads.pvdx
+out\bin\PVDCalcCLI.exe gui data\default_ads.pvdx --dry-run
 ```
 
 ## MCP Server Usage (`PVDCalcMCP.exe`)
@@ -96,7 +96,7 @@ out\bin\PVDCalcCLI.exe gui data\default_ads_c310.pvdx --dry-run
 | Tool | Mode | Purpose |
 |---|---|---|
 | `describe_server` | Sync | Report server capabilities, live D3D11 GPU self-check status, units, presets, materials, limits, error codes, and tool summaries |
-| `load_project` | Sync | Load and validate a `.pvdx` project by `path`, `projects\<name>.pvdx`, or built-in `preset` (`default_ads_c310`) |
+| `load_project` | Sync | Load and validate a `.pvdx` project by `path`, `projects\<name>.pvdx`, or built-in `preset` (`default_ads`) |
 | `save_project` | Sync | Validate and save a `.pvdx` project inside `--workdir` (refusing `inbox\` writes) |
 | `list_materials` | Sync | List elemental targets, gas entries, and oxide/nitride compound specs from `materials.json` |
 | `calc_flux` | Sync | Run Berg + 3D Monte Carlo transport (`cpu`/`gpu`/`auto`) + bipolar sheath; write thickness CSVs and summary JSON |

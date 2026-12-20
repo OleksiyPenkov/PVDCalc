@@ -1066,7 +1066,7 @@ begin
 
     PresetsArr := TJSONArray.Create;
     Result.AddPair('presets', PresetsArr);
-    PresetsArr.Add('default_ads_c310');
+    PresetsArr.Add('default_ads');
 
     MatsObj := TJSONObject.Create;
     Result.AddPair('materials', MatsObj);
@@ -1139,10 +1139,11 @@ begin
   else if JSONArgs.Has(AParams, 'preset') then
   begin
     PresetStr := Trim(JSONArgs.ReqStr(AParams, 'preset'));
-    if not SameText(PresetStr, 'default_ads_c310') then
+    if (not SameText(PresetStr, 'default_ads')) and
+       (not SameText(PresetStr, 'default_ads_c310')) then
       raise EMCPError.Create('not_found', 'Unknown preset: ' + PresetStr, PresetStr);
-    FullPath := ResolveDataFilePath('default_ads_c310.pvdx');
-    SourceTag := 'preset:default_ads_c310';
+    FullPath := ResolveDataFilePath('default_ads.pvdx');
+    SourceTag := 'preset:default_ads';
   end
   else
   begin
@@ -2519,7 +2520,7 @@ begin
   Schema := SchemaObject([]);
   AddProp(Schema, 'path', 'string', 'Project file path relative to --workdir or inside --allow-read.');
   AddProp(Schema, 'name', 'string', 'Project name under projects\<name>.pvdx (no path separators).');
-  AddEnumProp(Schema, 'preset', 'Built-in preset name.', ['default_ads_c310']);
+  AddEnumProp(Schema, 'preset', 'Built-in preset name.', ['default_ads']);
   ARegistry.Register(
     'load_project',
     'Load and validate a .pvdx project from path, projects\<name>.pvdx, or built-in preset.',

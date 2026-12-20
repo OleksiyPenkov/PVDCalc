@@ -54,7 +54,7 @@ Source: "{#StageDir}\PVDCalcMCP.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\data\materials.json"; DestDir: "{app}\data"; Flags: ignoreversion
-Source: "{#StageDir}\data\default_ads_c310.pvdx"; DestDir: "{app}\data"; Flags: ignoreversion
+Source: "{#StageDir}\data\default_ads.pvdx"; DestDir: "{app}\data"; Flags: ignoreversion
 Source: "{#StageDir}\data\demos\*.pvdx"; DestDir: "{app}\data\demos"; Flags: ignoreversion
 Source: "{#StageDir}\data\demos\*.pvdx"; DestDir: "{userdocs}\PVDCalc\Demos"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall; Check: not IsAdminInstallMode
 Source: "{#StageDir}\Help\*"; DestDir: "{app}\Help"; Flags: ignoreversion recursesubdirs createallsubdirs

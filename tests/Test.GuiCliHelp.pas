@@ -149,7 +149,7 @@ begin
     JsonVal.Free;
   end;
 
-  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
+  DefaultPvdxPath := ResolveDataFilePath('default_ads.pvdx');
   Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Default preset must exist: ' + DefaultPvdxPath);
 
   ExitCode := RunCliCapture(['gui', DefaultPvdxPath, '--dry-run'], StdOut, StdErr);
@@ -177,7 +177,7 @@ begin
     Assert.AreEqual(1, ExitCode, 'gui with missing project file must exit 1');
 
     InvalidPvdxPath := TPath.Combine(TempDir, 'invalid_chamber.pvdx');
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
     ProjJson := ProjectToJsonObject(Proj);
     try
       ChamberObj := ProjJson.GetValue<TJSONObject>('chamber');
@@ -218,7 +218,7 @@ begin
   GuiExePath := FindGuiExePath;
   Assert.IsTrue(TFile.Exists(GuiExePath), 'PVDCalc.exe must exist at: ' + GuiExePath);
 
-  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
+  DefaultPvdxPath := ResolveDataFilePath('default_ads.pvdx');
   Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Default preset must exist: ' + DefaultPvdxPath);
 
   CmdLine := Format('"%s" --headless-smoke "%s"', [GuiExePath, TPath.GetFullPath(DefaultPvdxPath)]);

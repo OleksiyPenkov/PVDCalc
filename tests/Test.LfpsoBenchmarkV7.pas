@@ -81,7 +81,7 @@ end;
 function TLfpsoBenchmarkV7Tests.MakeBaseWProject(AGridNx, AGridNy: Integer;
   AWidthMm: Double): TPvdProject;
 begin
-  Result := CreateDefaultAdsC310Project;
+  Result := CreateDefaultAdsProject;
   Result.Name := 'Benchmark_V7_4in_W_Glass_Substrate';
   Result.Chamber.BladeEnabled := False;
   Result.Chamber.BladeGapZMm := 0.3;
@@ -471,7 +471,7 @@ begin
       SB.Free;
     end;
 
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
     Proj.Chamber.WallAreaMm2 := 1.0e6;
     Proj.Sources[0].MaterialSymbol := 'Si';
     Proj.Sources[0].Pose.TargetRadiusMm := 50.8;
@@ -548,7 +548,7 @@ var
   Proj: TPvdProject;
   RaisedInverted, RaisedLogZero: Boolean;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   SetLength(Proj.FitBounds, 1);
   Proj.FitBounds[0].Param := fpRacetrackR0;
   Proj.FitBounds[0].SourceIndex := 0;
@@ -725,7 +725,7 @@ var
   I: Integer;
   XPos, Quantized: Double;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Substrate.Motion := smStatic;
   Proj.Simulation.UseGPU := True;
   Proj.Simulation.NumParticles := 120000;
@@ -782,7 +782,7 @@ var
   I: Integer;
   DtPrev, DtCurr, DxPrev, DxCurr, VPrev, VCurr, Accel: Double;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Simulation.NumParticles := 60000;
 
   Inp := Default(TBladeRampOptimizeInput);
@@ -864,7 +864,7 @@ var
 begin
   Assert.IsTrue(FLib.FindBySymbol('Cu', CuMat));
 
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Chamber.BladeEnabled := False;
   Proj.Chamber.SubstrateWidthXMm := 60.0;
   Proj.Chamber.SubstrateWidthYMm := 60.0;
@@ -1195,7 +1195,7 @@ begin
       SB.Free;
     end;
 
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
     Proj.Chamber.WallAreaMm2 := 1.0e6;
     Proj.Sources[0].MaterialSymbol := 'Si';
     Proj.Sources[0].Pose.TargetRadiusMm := 50.8;

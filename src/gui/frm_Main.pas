@@ -571,7 +571,7 @@ begin
   if TDirectory.Exists(ResolveDefaultSaveDir) then
     dlgSaveProject.InitialDir := ResolveDefaultSaveDir;
 
-  PresetPath := ResolveDataFilePath('default_ads_c310.pvdx');
+  PresetPath := ResolveDataFilePath('default_ads.pvdx');
   if TFile.Exists(PresetPath) then
   begin
     try
@@ -580,12 +580,12 @@ begin
       on E: Exception do
       begin
         AppendLog('Failed to load default preset, using built-in defaults: ' + E.Message);
-        Proj := CreateDefaultAdsC310Project;
+        Proj := CreateDefaultAdsProject;
       end;
     end;
   end
   else
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
 
   OnCloseQuery := FormCloseQuery;
   FCurrentProjectPath := '';
@@ -840,7 +840,7 @@ begin
   if Length(FSources) > 0 then
     NewSrc := FSources[High(FSources)]
   else
-    NewSrc := CreateDefaultAdsC310Project.Sources[0];
+    NewSrc := CreateDefaultAdsProject.Sources[0];
   NewIdx := Length(FSources);
   NewSrc.Name := Format('Source_%d', [NewIdx + 1]);
   SetLength(FSources, NewIdx + 1);
@@ -1102,7 +1102,7 @@ var
 begin
   Cloned := ClonePvdProject(AProject);
   if Length(Cloned.Sources) = 0 then
-    Cloned.Sources := CreateDefaultAdsC310Project.Sources;
+    Cloned.Sources := CreateDefaultAdsProject.Sources;
 
   FUpdatingUI := True;
   try
@@ -1922,7 +1922,7 @@ var
   PresetPath: string;
   Proj: TPvdProject;
 begin
-  PresetPath := ResolveDataFilePath('default_ads_c310.pvdx');
+  PresetPath := ResolveDataFilePath('default_ads.pvdx');
   if TFile.Exists(PresetPath) then
   begin
     try
@@ -1931,20 +1931,20 @@ begin
       on E: Exception do
       begin
         AppendLog('Failed to load preset file, using built-in defaults: ' + E.Message);
-        Proj := CreateDefaultAdsC310Project;
+        Proj := CreateDefaultAdsProject;
       end;
     end;
   end
   else
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
   FHasPipeline := False;
   FLastPipeline := Default(TPvdGuiPipelineResult);
   fraFluxMap.ClearResults;
   fraSheathView.ClearResults;
   FCurrentProjectPath := '';
   LoadProjectToUI(Proj);
-  AppendLog('Loaded default ADS C310 4-inch SiO2 LVF preset.');
-  stsStatus.Caption := 'Loaded default ADS C310 preset';
+  AppendLog('Loaded default ADS 4-inch SiO2 LVF preset.');
+  stsStatus.Caption := 'Loaded default ADS preset';
 end;
 
 procedure TfrmMain.PopulateDemoProjectsMenu;

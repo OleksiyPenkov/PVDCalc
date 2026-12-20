@@ -302,11 +302,11 @@ var
   HasNotImplError: Boolean;
   I: Integer;
 begin
-  DefaultPath := ResolveDataFilePath('default_ads_c310.pvdx');
-  Assert.IsTrue(TFile.Exists(DefaultPath), 'Missing default_ads_c310.pvdx at ' + DefaultPath);
+  DefaultPath := ResolveDataFilePath('default_ads.pvdx');
+  Assert.IsTrue(TFile.Exists(DefaultPath), 'Missing default_ads.pvdx at ' + DefaultPath);
 
   Proj := LoadProjectFromFile(DefaultPath);
-  Assert.IsTrue(ValidateProject(Proj, Errors), 'Default ADS C310 preset failed validation');
+  Assert.IsTrue(ValidateProject(Proj, Errors), 'Default ADS preset failed validation');
   Assert.AreEqual<Integer>(0, Length(Errors));
 
   Assert.AreEqual(PVDX_SCHEMA_VERSION, Proj.SchemaVersion);
@@ -391,7 +391,7 @@ begin
       TFile.Delete(TempPath);
   end;
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Sources[0].Kind := pskEvaporator;
   BadProj.Sources[0].Pose.Kind := pskEvaporator;
   Assert.IsFalse(ValidateProject(BadProj, Errors));
@@ -401,13 +401,13 @@ begin
       HasNotImplError := True;
   Assert.IsTrue(HasNotImplError, 'Expected source_kind_not_implemented error for evaporator source');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Chamber.BladeEnabled := True;
   BadProj.Substrate.Motion := smRotate;
   Assert.IsFalse(ValidateProject(BadProj, Errors));
   Assert.IsTrue(Length(Errors) > 0, 'Expected LVF interlock error for BladeEnabled + smRotate');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Chamber.ChamberRadiusMm := 0.0;
   BadProj.Chamber.WallAreaMm2 := -10.0;
   BadProj.Substrate.HolderAreaMm2 := 0.0;
@@ -417,49 +417,49 @@ begin
   Assert.IsFalse(ValidateProject(BadProj, Errors));
   Assert.IsTrue(Length(Errors) >= 5);
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Gas.GasTempK := NaN;
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'NaN gas_temp_K must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Chamber.ChamberRadiusMm := Infinity;
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'Infinite chamber_radius_mm must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Substrate.IsInsulating := True;
   BadProj.Substrate.ThicknessMm := 0.0;
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'Insulating substrate with thickness_mm=0 must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Substrate.IsInsulating := True;
   BadProj.Substrate.EpsilonR := 0.0;
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'Insulating substrate with epsilon_r=0 must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Sources[0].UseImportedBField := False;
   BadProj.Sources[0].RacetrackSigmaRMm := 0.0;
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'RacetrackSigmaRMm=0 without imported B-field must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Sources[0].UseImportedBField := True;
   BadProj.Sources[0].BFieldCsvPath := '';
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'Empty BFieldCsvPath with UseImportedBField=True must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Simulation.ChiMinDeg := 180.0;
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'ChiMinDeg >= 180 must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Simulation.DepositionTimeSec := -1.0;
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'Negative DepositionTimeSec must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Chamber.BladeEnabled := True;
   BadProj.BladeTrajectory.TimesSec := [0.0, 10.0];
   BadProj.BladeTrajectory.BladePosXMm := [-5.0];
   Assert.IsFalse(ValidateProject(BadProj, Errors), 'Mismatched BladeTrajectory lengths must be rejected');
 
-  BadProj := CreateDefaultAdsC310Project;
+  BadProj := CreateDefaultAdsProject;
   BadProj.Chamber.BladeEnabled := True;
   BadProj.BladeTrajectory.TimesSec := [10.0, 5.0];
   BadProj.BladeTrajectory.BladePosXMm := [-5.0, 5.0];
@@ -489,7 +489,7 @@ var
   SeenTypes: TDictionary<Integer, Boolean>;
 begin
   InvFS := TFormatSettings.Invariant;
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Gas.PressureN2MTorr := 0.25;
   Proj.Simulation.SplitMolecularImpacts := False;
 
@@ -796,7 +796,7 @@ var
   InvFS: TFormatSettings;
 begin
   InvFS := TFormatSettings.Invariant;
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   SheathRes := Default(TSheathResult);
   Transport := Default(TTransportResult);
 
@@ -947,7 +947,7 @@ var
   FoundSeed: Boolean;
   ParsedSeed, ExpectedScriptSeed, JsonSeed: UInt64;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Substrate.IsInsulating := False;
   Proj.Simulation.SplitMolecularImpacts := False;
 

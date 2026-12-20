@@ -187,7 +187,7 @@ object frmMain: TfrmMain
       Width = 260
       Height = 18
       Align = alLeft
-      Caption = 'Preset: ADS C310'
+      Caption = 'Preset: ADS'
     end
     object stsStatus: TRzStatusPane
       AlignWithMargins = True
@@ -286,7 +286,7 @@ object frmMain: TfrmMain
                 Top = 22
                 Width = 274
                 Height = 23
-                Text = 'ADS C310 4-inch SiO2 LVF Preset'
+                Text = 'ADS 4-inch SiO2 LVF Preset'
                 TabOrder = 0
                 OnExit = edtGeomParamExit
               end
@@ -2498,8 +2498,8 @@ object frmMain: TfrmMain
     Top = 24
     object actNewPreset: TAction
       Category = 'File'
-      Caption = '&New ADS C310 Preset'
-      Hint = 'Reset to default ADS C310 4-inch SiO2 LVF preset'
+      Caption = '&New ADS Preset'
+      Hint = 'Reset to default ADS 4-inch SiO2 LVF preset'
       ImageIndex = 0
       ShortCut = 16462
       OnExecute = actNewPresetExecute

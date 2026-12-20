@@ -240,7 +240,7 @@ function TTestMcpToolsV8.BuildFastWFitProjectJson(const ADatasetPath: string;
 var
   Proj: TPvdProject;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Name := 'MCP_Fast_W_Fit';
   Proj.Chamber.BladeEnabled := False;
   Proj.Chamber.SubstrateWidthXMm := 80.0;
@@ -427,7 +427,7 @@ begin
 
         Inc(NextId);
         LoadObj := CallToolOk(Session, NextId, 'load_project',
-          TJSONObject.Create.AddPair('preset', 'default_ads_c310'));
+          TJSONObject.Create.AddPair('preset', 'default_ads'));
         try
           Assert.IsTrue(LoadObj.GetValue<Boolean>('valid'));
           LoadProjObj := LoadObj.GetValue<TJSONObject>('project').Clone as TJSONObject;
@@ -436,12 +436,12 @@ begin
         end;
 
         SaveArgs := TJSONObject.Create;
-        SaveArgs.AddPair('name', 'c310_copy');
+        SaveArgs.AddPair('name', 'ads_copy');
         SaveArgs.AddPair('project', LoadProjObj);
         Inc(NextId);
         SaveObj := CallToolOk(Session, NextId, 'save_project', SaveArgs);
         try
-          Assert.AreEqual('projects\c310_copy.pvdx', SaveObj.GetValue<string>('file'));
+          Assert.AreEqual('projects\ads_copy.pvdx', SaveObj.GetValue<string>('file'));
           Assert.IsTrue(SaveObj.GetValue<Int64>('size_bytes') > 0);
           Assert.AreEqual(64, Length(SaveObj.GetValue<string>('sha256')));
           Assert.IsTrue(SaveObj.GetValue<Boolean>('valid'));
@@ -451,10 +451,10 @@ begin
 
         Inc(NextId);
         LoadObj := CallToolOk(Session, NextId, 'load_project',
-          TJSONObject.Create.AddPair('name', 'c310_copy'));
+          TJSONObject.Create.AddPair('name', 'ads_copy'));
         try
           Assert.IsTrue(LoadObj.GetValue<Boolean>('valid'));
-          Assert.AreEqual('ADS C310 4-inch SiO2 LVF Preset',
+          Assert.AreEqual('ADS 4-inch SiO2 LVF Preset',
             LoadObj.GetValue<TJSONObject>('project').GetValue<string>('name'));
         finally
           LoadObj.Free;
@@ -482,7 +482,7 @@ begin
         end;
 
         ReactArgs := TJSONObject.Create;
-        ReactArgs.AddPair('project_path', 'projects\c310_copy.pvdx');
+        ReactArgs.AddPair('project_path', 'projects\ads_copy.pvdx');
         ReactArgs.AddPair('gas', 'O2');
         ReactArgs.AddPair('max_sccm', TJSONNumber.Create(15.0));
         ReactArgs.AddPair('steps', TJSONNumber.Create(30));
@@ -500,7 +500,7 @@ begin
         end;
 
         ReactArgs := TJSONObject.Create;
-        ReactArgs.AddPair('project_path', 'projects\c310_copy.pvdx');
+        ReactArgs.AddPair('project_path', 'projects\ads_copy.pvdx');
         ReactArgs.AddPair('gas', 'N2');
         ReactArgs.AddPair('max_sccm', TJSONNumber.Create(15.0));
         ReactArgs.AddPair('steps', TJSONNumber.Create(30));
@@ -515,7 +515,7 @@ begin
         end;
 
         FluxArgs := TJSONObject.Create;
-        FluxArgs.AddPair('project_path', 'projects\c310_copy.pvdx');
+        FluxArgs.AddPair('project_path', 'projects\ads_copy.pvdx');
         FluxArgs.AddPair('particles', TJSONNumber.Create(20000));
         FluxArgs.AddPair('device', 'cpu');
         Inc(NextId);
@@ -535,7 +535,7 @@ begin
         end;
 
         LmpArgs := TJSONObject.Create;
-        LmpArgs.AddPair('project_path', 'projects\c310_copy.pvdx');
+        LmpArgs.AddPair('project_path', 'projects\ads_copy.pvdx');
         LmpArgs.AddPair('probe_index', TJSONNumber.Create(0));
         LmpArgs.AddPair('impacts', TJSONNumber.Create(200));
         LmpArgs.AddPair('particles', TJSONNumber.Create(20000));
@@ -593,7 +593,7 @@ begin
         BladeCfg.AddPair('x_max_mm', TJSONNumber.Create(6.0));
         BladeCfg.AddPair('segments', TJSONNumber.Create(12));
         OptBladeArgs := TJSONObject.Create;
-        OptBladeArgs.AddPair('project_path', 'projects\c310_copy.pvdx');
+        OptBladeArgs.AddPair('project_path', 'projects\ads_copy.pvdx');
         OptBladeArgs.AddPair('mode', 'blade_ramp');
         OptBladeArgs.AddPair('blade_ramp', BladeCfg);
         OptBladeArgs.AddPair('device', 'cpu');
@@ -700,7 +700,7 @@ begin
     ExtProj := TPath.Combine(ExtDir, 'ext.pvdx');
     WriteBFieldCsv(ExtBField);
     WriteProfilm1DCsv(ExtScan, [-10.0, 0.0, 10.0], [100.0, 120.0, 100.0]);
-    SaveProjectToFile(CreateDefaultAdsC310Project, ExtProj);
+    SaveProjectToFile(CreateDefaultAdsProject, ExtProj);
 
     WorkDir := TWorkDir.Create(WorkRoot);
     try
@@ -712,7 +712,7 @@ begin
         Inc(NextId);
         CallToolExpectCode(Session, NextId, 'load_project', Args, 'path_outside_workdir');
 
-        BaseProj := CreateDefaultAdsC310Project;
+        BaseProj := CreateDefaultAdsProject;
         BaseProj.Chamber.BladeEnabled := False;
         BaseProj.Simulation.RecordBladePackets := False;
         BaseProj.Simulation.UseTimeSlicedBlade := False;
@@ -735,20 +735,20 @@ begin
         BladeObj := TJSONObject.Create;
         BladeObj.AddPair('target_csv', ExtScan);
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('mode', 'blade_ramp');
         Args.AddPair('blade_ramp', BladeObj);
         Inc(NextId);
         CallToolExpectCode(Session, NextId, 'optimize_process', Args, 'path_outside_workdir');
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('path', 'inbox\bad.pvdx');
         Inc(NextId);
         CallToolExpectCode(Session, NextId, 'save_project', Args, 'inbox_readonly');
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('out_dir', 'inbox\bad_calc');
         Args.AddPair('particles', TJSONNumber.Create(5000));
         Args.AddPair('device', 'cpu');
@@ -756,7 +756,7 @@ begin
         CallToolExpectCode(Session, NextId, 'calc_flux', Args, 'inbox_readonly');
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('gas', 'O2');
         Args.AddPair('max_sccm', TJSONNumber.Create(10.0));
         Args.AddPair('steps', TJSONNumber.Create(5));
@@ -765,7 +765,7 @@ begin
         CallToolExpectCode(Session, NextId, 'calc_reactive_curve', Args, 'inbox_readonly');
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('probe_index', TJSONNumber.Create(0));
         Args.AddPair('impacts', TJSONNumber.Create(50));
         Args.AddPair('out_dir', 'inbox\bad_lmp');
@@ -773,7 +773,7 @@ begin
         CallToolExpectCode(Session, NextId, 'export_lammps', Args, 'inbox_readonly');
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('save_optimized_to', 'inbox\opt.pvdx');
         Args.AddPair('mode', 'blade_ramp');
         Inc(NextId);
@@ -801,12 +801,12 @@ begin
         end;
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('path', TPath.Combine(ExtDir, 'write_fail.pvdx'));
         Inc(NextId);
         CallToolExpectCode(SessionAllow, NextId, 'save_project', Args, 'path_outside_workdir');
 
-        BaseProj := CreateDefaultAdsC310Project;
+        BaseProj := CreateDefaultAdsProject;
         BaseProj.Chamber.BladeEnabled := False;
         BaseProj.Simulation.RecordBladePackets := False;
         BaseProj.Simulation.UseTimeSlicedBlade := False;
@@ -889,7 +889,7 @@ begin
 
       Session := TMcpSession.Create(WorkDir, True);
       try
-        Proj := CreateDefaultAdsC310Project;
+        Proj := CreateDefaultAdsProject;
         Proj.Sources[0].Kind := pskEvaporator;
         Proj.Sources[0].Pose.Kind := pskEvaporator;
         Args := TJSONObject.Create;
@@ -901,7 +901,7 @@ begin
         TGpuTransportEvaluator.FailSelfChecks := 2;
         TGpuTransportEvaluator.ResetShaders;
         try
-          Proj := CreateDefaultAdsC310Project;
+          Proj := CreateDefaultAdsProject;
           Proj.Chamber.BladeEnabled := False;
           Proj.Simulation.RecordBladePackets := False;
           Proj.Simulation.UseTimeSlicedBlade := False;
@@ -917,7 +917,7 @@ begin
           TGpuTransportEvaluator.ResetShaders;
         end;
 
-        Proj := CreateDefaultAdsC310Project;
+        Proj := CreateDefaultAdsProject;
         Proj.Chamber.BladeEnabled := False;
         Proj.Substrate.Motion := smRotate;
         Args := TJSONObject.Create;
@@ -931,7 +931,7 @@ begin
         Inc(NextId);
         CallToolExpectCode(Session, NextId, 'fit_chamber', Args, 'unsupported_format');
 
-        FitProj := CreateDefaultAdsC310Project;
+        FitProj := CreateDefaultAdsProject;
         FitProj.Chamber.BladeEnabled := False;
         FitProj.Sources[0].MaterialSymbol := 'W';
         FitProj.Sources[0].DischargePowerW := 460.0;
@@ -971,7 +971,7 @@ begin
         SetCfg := TJSONObject.Create;
         SetCfg.AddPair('targets', TJSONObject.Create);
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('mode', 'process_setpoints');
         Args.AddPair('process_setpoints', SetCfg);
         Inc(NextId);
@@ -989,14 +989,14 @@ begin
         SetCfg.AddPair('targets', SetTargets);
         SetCfg.AddPair('controls', CtrlArr);
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('mode', 'process_setpoints');
         Args.AddPair('process_setpoints', SetCfg);
         Inc(NextId);
         CallToolExpectCode(Session, NextId, 'optimize_process', Args, 'invalid_project');
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('probe_index', TJSONNumber.Create(9));
         Args.AddPair('impacts', TJSONNumber.Create(50));
         Inc(NextId);
@@ -1017,14 +1017,14 @@ begin
           TJSONObject.Create.AddPair('preset', 'no_such_preset'), 'not_found');
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('name', 'dup_proj');
         Inc(NextId);
         SaveRes := CallToolOk(Session, NextId, 'save_project', Args);
         SaveRes.Free;
 
         Args := TJSONObject.Create;
-        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsC310Project));
+        Args.AddPair('project', ProjectToJsonObject(CreateDefaultAdsProject));
         Args.AddPair('name', 'dup_proj');
         Inc(NextId);
         CallToolExpectCode(Session, NextId, 'save_project', Args, 'already_exists');
@@ -1574,7 +1574,7 @@ begin
       DescObj.Free;
     end;
 
-    ProjObj := CallPipeTool('load_project', TJSONObject.Create.AddPair('preset', 'default_ads_c310'));
+    ProjObj := CallPipeTool('load_project', TJSONObject.Create.AddPair('preset', 'default_ads'));
     try
       var GpuEligibleProj := ProjObj.GetValue<TJSONObject>('project').Clone as TJSONObject;
       try
@@ -1744,7 +1744,7 @@ begin
       WorkDir.EnsureLayout;
       Session := TMcpSession.Create(WorkDir, True);
       try
-        Proj := CreateDefaultAdsC310Project;
+        Proj := CreateDefaultAdsProject;
         Proj.Simulation.NumParticles := 1000;
         Proj.Simulation.GridNx := 8;
         Proj.Simulation.GridNy := 8;

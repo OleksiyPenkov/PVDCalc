@@ -96,8 +96,8 @@ begin
     Assert.IsFalse(F.stsProgress.Visible, 'stsProgress must start hidden when idle');
 
     Proj := F.BuildProjectFromUI;
-    Assert.AreEqual('ADS C310 4-inch SiO2 LVF Preset', Proj.Name,
-      'Default ADS C310 preset name must be bound into UI controls');
+    Assert.AreEqual('ADS 4-inch SiO2 LVF Preset', Proj.Name,
+      'Default ADS preset name must be bound into UI controls');
     Assert.AreEqual(1, Integer(Length(Proj.Sources)), 'Default preset must have 1 source');
     Assert.AreEqual('DC_B_Si_4in', Proj.Sources[0].Name);
 
@@ -128,12 +128,12 @@ end;
 procedure TGuiMainFormTests.TestDemoProjectsSeedingValidationAndMenu;
 const
   EXPECTED_DEMOS: array[0..5] of string = (
-    '01_ads_c310_sio2_lvf.pvdx',
+    '01_ads_sio2_lvf.pvdx',
     '02_tin_reactive_pulsed_bias.pvdx',
     '03_w_b4c_xray_mirror_sequential.pvdx',
     '04_cu_high_rate_dc_magnetron.pvdx',
     '05_tialn_confocal_cosputter.pvdx',
-    '06_ads_c310_real_6flange_carousel.pvdx'
+    '06_ads_real_6flange_carousel.pvdx'
   );
 var
   SrcDemosDir, TempDir, SentinelPath, EditedText, ReturnedDir, ExpectedFile: string;
@@ -220,7 +220,7 @@ var
   F: TfrmMain;
   I: Integer;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Name := 'MultiSource_Si_B4C_Confocal';
   Proj.SourceMode := srmCosputter;
 
@@ -619,7 +619,7 @@ begin
   TDirectory.CreateDirectory(TempDir);
   F := TfrmMain.Create(nil);
   try
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
     Proj.Chamber.BladeEnabled := False;
     Proj.Substrate.Motion := smRotate;
     F.LoadProjectToUI(Proj);
@@ -667,7 +667,7 @@ begin
     Assert.IsTrue(StartsText('Validation warning:', F.stsStatus.Caption),
       'OpenProjectFile must retain Validation warning status on invalid .pvdx, got: ' + F.stsStatus.Caption);
 
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
     Proj.Simulation.NumParticles := 15000;
     Proj.Simulation.GridNx := 16;
     Proj.Simulation.GridNy := 20;

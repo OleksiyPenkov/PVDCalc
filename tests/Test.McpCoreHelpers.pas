@@ -53,7 +53,7 @@ var
   I: Integer;
   RaisedArg: Boolean;
 begin
-  Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads_c310.pvdx'));
+  Proj := LoadProjectFromFile(ResolveDataFilePath('default_ads.pvdx'));
 
   SetLength(Proj.CalibrationDatasets, 1);
   Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
@@ -304,7 +304,7 @@ begin
     Format('pvdcalc_mcp_abort_%d_%s', [TThread.GetTickCount, LowerCase(IntToHex(TGUID.NewGuid.D1, 8))]));
   TDirectory.CreateDirectory(TempDir);
   try
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
     Proj.Simulation.UseGPU := False;
     Proj.Lfpso.Population := 16;
     Proj.Lfpso.MaxIterations := 50;

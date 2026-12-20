@@ -104,7 +104,7 @@ var
   R, C: Integer;
   SummaryText, PngPath: string;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   PngPath := TPath.Combine(TPath.GetTempPath, 'PVDCalcFrame3D_' + TGUID.NewGuid.ToString + '.png');
   Frame := TframeChamber3D.Create(nil);
   try
@@ -161,7 +161,7 @@ var
   Lines, Tokens: TArray<string>;
   ParsedVal: Double;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
   Proj.Simulation.NumParticles := 15000;
   Proj.Simulation.UseTimeSlicedBlade := False;
   Proj.Simulation.UseGPU := False;
@@ -255,7 +255,7 @@ var
   Sweep: TPvdGuiReactiveSweepResult;
   Frame: TframeSheathView;
 begin
-  BaseProj := CreateDefaultAdsC310Project;
+  BaseProj := CreateDefaultAdsProject;
   BaseProj.Simulation.NumParticles := 5000;
   BaseProj.Simulation.GridNx := 10;
   BaseProj.Simulation.GridNy := 10;
@@ -332,7 +332,7 @@ var
   ApplyCalled: Boolean;
   I: Integer;
 begin
-  Proj := CreateDefaultAdsC310Project;
+  Proj := CreateDefaultAdsProject;
 
   SetLength(Proj.CalibrationDatasets, 2);
   Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
@@ -433,7 +433,7 @@ begin
     FitRes.DeviceUsed := 'CPU';
     FitRes.ElapsedMs := 150.0;
     FitRes.CalibratedProject := ClonePvdProject(SavedProj);
-    FitRes.CalibratedProject.Name := 'Calibrated_ADS_C310';
+    FitRes.CalibratedProject.Name := 'Calibrated_ADS';
     FitRes.CalibratedProject.Gas.RarefactionAlpha := 0.37;
     SetLength(FitRes.FittedParams, 1);
     FitRes.FittedParams[0].Param := fpRarefactionAlpha;
@@ -467,7 +467,7 @@ begin
 
     Frame.btnApplyFit.Click;
     Assert.IsTrue(ApplyCalled, 'Clicking Apply must fire OnApplyProjectUpdate');
-    Assert.AreEqual('Calibrated_ADS_C310', AppliedProj.Name);
+    Assert.AreEqual('Calibrated_ADS', AppliedProj.Name);
     Assert.AreEqual(0.37, AppliedProj.Gas.RarefactionAlpha, 1e-6);
 
     SetpointsRes := Default(TProcessSetpointsOptimizeResult);
@@ -482,7 +482,7 @@ begin
     Assert.IsTrue(Frame.grdSetpointsResult.RowCount > 2);
     Assert.AreNotEqual('Ready', Frame.lblSetpointsStatus.Caption);
 
-    Proj2 := CreateDefaultAdsC310Project;
+    Proj2 := CreateDefaultAdsProject;
     Proj2.Name := 'SecondProject';
     Proj2.Substrate.WidthXMm := 50.0;
     Proj2.Chamber.SubstrateWidthXMm := 50.0;
@@ -656,7 +656,7 @@ begin
     Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'discharge_power_W', 0));
     Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'ion_current_A', 0));
 
-    Proj := LoadProjectFromFile(TPath.Combine(DemosDir, '01_ads_c310_sio2_lvf.pvdx'));
+    Proj := LoadProjectFromFile(TPath.Combine(DemosDir, '01_ads_sio2_lvf.pvdx'));
     Frame.LoadFromProject(Proj);
     Assert.IsTrue(GridHasControl(Frame.grdSetpointControls, 'flow_O2_sccm'));
     Assert.IsFalse(GridHasControl(Frame.grdSetpointControls, 'flow_N2_sccm'));
@@ -749,7 +749,7 @@ procedure TGuiFramesTests.TestFluxMapRespectsSubstrateAspectRatioAndSizeChange;
     I: Integer;
   begin
     Result := Default(TPvdGuiPipelineResult);
-    Result.Project := CreateDefaultAdsC310Project;
+    Result.Project := CreateDefaultAdsProject;
     Result.Project.MdProbes := nil;
     Result.Project.Substrate.WidthXMm := AWx;
     Result.Project.Substrate.WidthYMm := AWy;

@@ -66,7 +66,7 @@ end;
 
 function TCliPlan1Tests.MakeWB4CMultilayerProject: TPvdProject;
 begin
-  Result := CreateDefaultAdsC310Project;
+  Result := CreateDefaultAdsProject;
   Result.Name := 'W_B4C_DC_B_Glass_Substrate';
   Result.Chamber.BladeEnabled := False;
   Result.SourceMode := srmCosputter;
@@ -123,7 +123,7 @@ end;
 
 function TCliPlan1Tests.MakeTiNitrideProject: TPvdProject;
 begin
-  Result := CreateDefaultAdsC310Project;
+  Result := CreateDefaultAdsProject;
   Result.Name := 'TiN_Reactive_N2';
   Result.Chamber.BladeEnabled := False;
   Result.SourceMode := srmSequential;
@@ -231,8 +231,8 @@ var
   SpeciesArr: TJSONArray;
   MeanThickA, MaxThickA, VpV, SurfV, IonRatio, ElecHeat, BergVd: Double;
 begin
-  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
-  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads_c310.pvdx');
+  DefaultPvdxPath := ResolveDataFilePath('default_ads.pvdx');
+  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads.pvdx');
 
   TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcCliTest_' + TGuid.NewGuid.ToString);
   TDirectory.CreateDirectory(TempRoot);
@@ -333,8 +333,8 @@ var
   Lines: TArray<string>;
   WB4CProj, TiN2Proj: TPvdProject;
 begin
-  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
-  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads_c310.pvdx');
+  DefaultPvdxPath := ResolveDataFilePath('default_ads.pvdx');
+  Assert.IsTrue(TFile.Exists(DefaultPvdxPath), 'Missing default_ads.pvdx');
 
   TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcCliTest2_' + TGuid.NewGuid.ToString);
   TDirectory.CreateDirectory(TempRoot);
@@ -411,7 +411,7 @@ var
   Code: Integer;
   Proj: TPvdProject;
 begin
-  DefaultPvdxPath := ResolveDataFilePath('default_ads_c310.pvdx');
+  DefaultPvdxPath := ResolveDataFilePath('default_ads.pvdx');
   Assert.IsTrue(TFile.Exists(DefaultPvdxPath));
 
   TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcCliHardening_' + TGuid.NewGuid.ToString);
@@ -445,7 +445,7 @@ begin
       '45.0,12.0,-30.0' + sLineBreak +
       '50.8,2.0,-40.0' + sLineBreak, TEncoding.UTF8);
 
-    Proj := CreateDefaultAdsC310Project;
+    Proj := CreateDefaultAdsProject;
     Proj.Chamber.BladeEnabled := False;
     Proj.Simulation.RecordBladePackets := False;
     Proj.Simulation.UseTimeSlicedBlade := False;

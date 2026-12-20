@@ -186,7 +186,7 @@ function ShutterMotionToStr(AMotion: TShutterMotionMode): string;
 function StrToShutterMotion(const AStr: string): TShutterMotionMode;
 function CarouselMotionToStr(AMotion: TCarouselMotionMode): string;
 function StrToCarouselMotion(const AStr: string): TCarouselMotionMode;
-function CreateDefaultAdsC310Project: TPvdProject;
+function CreateDefaultAdsProject: TPvdProject;
 function ProjectToJsonObject(const AProject: TPvdProject): TJSONObject;
 function LoadProjectFromJsonObject(const ARoot: TJSONObject): TPvdProject;
 function LoadProjectFromFile(const AFilePath: string): TPvdProject;
@@ -622,11 +622,11 @@ begin
   end;
 end;
 
-function CreateDefaultAdsC310Project: TPvdProject;
+function CreateDefaultAdsProject: TPvdProject;
 begin
   Result := Default(TPvdProject);
   Result.SchemaVersion := PVDX_SCHEMA_VERSION;
-  Result.Name := 'ADS C310 4-inch SiO2 LVF Preset';
+  Result.Name := 'ADS 4-inch SiO2 LVF Preset';
 
   Result.Chamber.ChamberRadiusMm := 225.0;
   Result.Chamber.ChamberHeightMm := 350.0;

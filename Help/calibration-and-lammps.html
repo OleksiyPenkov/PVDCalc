@@ -40,7 +40,7 @@
     </div>
 
     <h1>Inverse Calibration, ADS Telemetry &amp; LAMMPS / LEdit Export</h1>
-    <p class="page-subtitle">LFPSO chamber fitting, C310 ADS L3_36 telemetry hygiene, NNLS blade optimization, and stock LAMMPS arrival streams</p>
+    <p class="page-subtitle">LFPSO chamber fitting, ADS L3_36 telemetry hygiene, NNLS blade optimization, and stock LAMMPS arrival streams</p>
 
     <h2>1. LFPSO Inverse Chamber Calibration (<code>fit_chamber</code>)</h2>
 
@@ -57,14 +57,14 @@
         <ol>
           <li><strong>Profilm 3D ASCII profiles</strong> (<code>.csv</code>, <code>.tsv</code>, <code>.xyz</code>) &mdash; 1D/2D coated <strong>specimen</strong> thickness profiles converted to canonical <strong>&Aring;</strong>.</li>
           <li><strong>X-Ray Calc 3 v3 JSON</strong> (<code>.xrcx</code>) &mdash; Layer thickness and bilayer period fits in <strong>&Aring;</strong> across (<em>p</em>, <em>d</em>) lift sweeps.</li>
-          <li><strong>C310 ADS telemetry &amp; recipes</strong> (<code>.log</code>, <code>.tsv</code>, <code>.dsc</code>, <code>.rcpx</code>) &mdash; Cathode discharge voltage hysteresis traces <em>V<sub>d</sub></em>(<em>Q</em><sub>O2</sub>) and <em>V<sub>d</sub></em>(<em>Q</em><sub>N2</sub>).</li>
+          <li><strong>ADS telemetry &amp; recipes</strong> (<code>.log</code>, <code>.tsv</code>, <code>.dsc</code>, <code>.rcpx</code>) &mdash; Cathode discharge voltage hysteresis traces <em>V<sub>d</sub></em>(<em>Q</em><sub>O2</sub>) and <em>V<sub>d</sub></em>(<em>Q</em><sub>N2</sub>).</li>
         </ol>
       </li>
     </ul>
 
     <div class="callout danger">
-      <div class="callout-title">ADS C310 L3_36 Telemetry Hygiene (DC 4001 A &amp; Gas Channels)</div>
-      <code>PVDCalc.AdsTelemetry</code> enforces verified C310 ADS log hygiene automatically:
+      <div class="callout-title">ADS L3_36 Telemetry Hygiene (DC 4001 A &amp; Gas Channels)</div>
+      <code>PVDCalc.AdsTelemetry</code> enforces verified ADS log hygiene automatically:
       <ul>
         <li>For <strong>DC 4001 A (<code>L3_36</code>)</strong>, column <strong>24</strong> stores Voltage in <strong>V</strong> and column <strong>25</strong> stores Current in <strong>mA</strong> (converted internally to <code>A</code>).</li>
         <li>Reactive gas channels <code>MFC_N21</code> and <code>MFC_N22</code> are mapped through explicit gas-species flags (<code>is_O2</code>, <code>is_N2</code>) so oxide runs and nitride runs are never conflated.</li>
