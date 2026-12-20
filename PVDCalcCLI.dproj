@@ -99,6 +99,7 @@
         <DCCReference Include="src\core\PVDCalc.GpuTransport.pas"/>
         <DCCReference Include="src\core\PVDCalc.SheathBipolar.pas"/>
         <DCCReference Include="src\core\PVDCalc.ProjectIO.pas"/>
+        <DCCReference Include="src\core\PVDCalc.AdsSourcesXml.pas"/>
         <DCCReference Include="src\core\PVDCalc.AdsTelemetry.pas"/>
         <DCCReference Include="src\core\PVDCalc.LFPSO.pas"/>
         <DCCReference Include="src\core\PVDCalc.LammpsExport.pas"/>

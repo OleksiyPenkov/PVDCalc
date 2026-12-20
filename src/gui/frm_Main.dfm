@@ -428,16 +428,189 @@ object frmMain: TfrmMain
                 OnExit = edtGeomParamExit
               end
             end
-            object grpBladeInterlock: TRzGroupBox
+            object grpCarouselShutter: TRzGroupBox
               AlignWithMargins = True
               Left = 3
               Top = 337
+              Width = 346
+              Height = 278
+              Align = alTop
+              BorderOuter = fsFlatRounded
+              Caption = 'ADS Carousel && Rotary Shutter'
+              TabOrder = 2
+              Transparent = True
+              object chkCarouselEnabled: TRzCheckBox
+                Left = 10
+                Top = 24
+                Width = 240
+                Height = 17
+                Caption = 'Carousel Holder Enabled (Locks Blade)'
+                State = cbUnchecked
+                TabOrder = 0
+                Transparent = True
+                OnClick = chkCarouselEnabledClick
+              end
+              object lblOrbitRadius: TRzLabel
+                Left = 10
+                Top = 50
+                Width = 114
+                Height = 15
+                Caption = 'Orbit Radius (mm):'
+                Transparent = True
+              end
+              object edtOrbitRadius: TRzEdit
+                Left = 186
+                Top = 46
+                Width = 148
+                Height = 23
+                Text = '230'
+                TabOrder = 1
+                OnExit = edtGeomParamExit
+              end
+              object lblHolderMotion: TRzLabel
+                Left = 10
+                Top = 78
+                Width = 96
+                Height = 15
+                Caption = 'Holder Motion:'
+                Transparent = True
+              end
+              object cmbHolderMotion: TRzComboBox
+                Left = 186
+                Top = 74
+                Width = 148
+                Height = 23
+                Style = csDropDownList
+                TabOrder = 2
+                Items.Strings = (
+                  'Fixed Angle'
+                  'Continuous Orbit'
+                  'Trajectory')
+                ItemIndex = 0
+                OnChange = edtGeomParamExit
+              end
+              object lblHolderAngleDeg: TRzLabel
+                Left = 10
+                Top = 106
+                Width = 116
+                Height = 15
+                Caption = 'Holder Angle (deg):'
+                Transparent = True
+              end
+              object edtHolderAngleDeg: TRzEdit
+                Left = 186
+                Top = 102
+                Width = 148
+                Height = 23
+                Text = '0'
+                TabOrder = 3
+                OnExit = edtGeomParamExit
+              end
+              object lblShutterModel: TRzLabel
+                Left = 10
+                Top = 134
+                Width = 96
+                Height = 15
+                Caption = 'Shutter Model:'
+                Transparent = True
+              end
+              object cmbShutterModel: TRzComboBox
+                Left = 186
+                Top = 130
+                Width = 148
+                Height = 23
+                Style = csDropDownList
+                TabOrder = 4
+                Items.Strings = (
+                  'Standard Plane'
+                  'Rotary Aperture')
+                ItemIndex = 0
+                OnChange = edtGeomParamExit
+              end
+              object lblShutterDiskRadius: TRzLabel
+                Left = 10
+                Top = 162
+                Width = 128
+                Height = 15
+                Caption = 'Shutter Disk R (mm):'
+                Transparent = True
+              end
+              object edtShutterDiskRadius: TRzEdit
+                Left = 186
+                Top = 158
+                Width = 148
+                Height = 23
+                Text = '325'
+                TabOrder = 5
+                OnExit = edtGeomParamExit
+              end
+              object lblShutterApRadius: TRzLabel
+                Left = 10
+                Top = 190
+                Width = 136
+                Height = 15
+                Caption = 'Aperture Radius (mm):'
+                Transparent = True
+              end
+              object edtShutterApRadius: TRzEdit
+                Left = 186
+                Top = 186
+                Width = 148
+                Height = 23
+                Text = '55'
+                TabOrder = 6
+                OnExit = edtGeomParamExit
+              end
+              object lblShutterMotion: TRzLabel
+                Left = 10
+                Top = 218
+                Width = 100
+                Height = 15
+                Caption = 'Shutter Motion:'
+                Transparent = True
+              end
+              object cmbShutterMotion: TRzComboBox
+                Left = 186
+                Top = 214
+                Width = 148
+                Height = 23
+                Style = csDropDownList
+                TabOrder = 7
+                Items.Strings = (
+                  'Fixed Angle'
+                  'Continuous Spin'
+                  'Trajectory')
+                ItemIndex = 0
+                OnChange = edtGeomParamExit
+              end
+              object lblShutterAngleDeg: TRzLabel
+                Left = 10
+                Top = 246
+                Width = 120
+                Height = 15
+                Caption = 'Shutter Angle (deg):'
+                Transparent = True
+              end
+              object edtShutterAngleDeg: TRzEdit
+                Left = 186
+                Top = 242
+                Width = 148
+                Height = 23
+                Text = '0'
+                TabOrder = 8
+                OnExit = edtGeomParamExit
+              end
+            end
+            object grpBladeInterlock: TRzGroupBox
+              AlignWithMargins = True
+              Left = 3
+              Top = 621
               Width = 346
               Height = 144
               Align = alTop
               BorderOuter = fsFlatRounded
               Caption = 'LVF Linear Blade'
-              TabOrder = 2
+              TabOrder = 3
               Transparent = True
               object chkBladeEnabled: TRzCheckBox
                 Left = 10
@@ -514,7 +687,7 @@ object frmMain: TfrmMain
               Left = 3
               Top = 3
               Width = 346
-              Height = 118
+              Height = 148
               Align = alTop
               BorderOuter = fsFlatRounded
               Caption = 'Source Configuration'
@@ -575,13 +748,22 @@ object frmMain: TfrmMain
                 TabOrder = 3
                 OnClick = btnRemoveSourceClick
               end
+              object btnImportSourcesXml: TRzButton
+                Left = 114
+                Top = 113
+                Width = 220
+                Height = 25
+                Caption = 'Import ADS Sources.xml...'
+                TabOrder = 4
+                OnClick = mniImportSourcesXmlClick
+              end
             end
             object grpSourcePose: TRzGroupBox
               AlignWithMargins = True
               Left = 3
-              Top = 127
+              Top = 157
               Width = 346
-              Height = 274
+              Height = 408
               Align = alTop
               BorderOuter = fsFlatRounded
               Caption = 'Selected Source Geometry && Target'
@@ -744,11 +926,84 @@ object frmMain: TfrmMain
                 TabOrder = 8
                 OnExit = edtSourceParamExit
               end
+              object chkSrcChimneyOverride: TRzCheckBox
+                Left = 10
+                Top = 278
+                Width = 190
+                Height = 17
+                Caption = 'Per-Source Chimney Override'
+                State = cbUnchecked
+                TabOrder = 9
+                Transparent = True
+                OnClick = edtSourceParamExit
+              end
+              object chkSrcChimneyEnabled: TRzCheckBox
+                Left = 10
+                Top = 300
+                Width = 190
+                Height = 17
+                Caption = 'Source Chimney Enabled'
+                State = cbUnchecked
+                TabOrder = 10
+                Transparent = True
+                OnClick = edtSourceParamExit
+              end
+              object lblSrcChimneyRadius: TRzLabel
+                Left = 10
+                Top = 326
+                Width = 118
+                Height = 15
+                Caption = 'Chimney R (mm):'
+                Transparent = True
+              end
+              object edtSrcChimneyRadius: TRzEdit
+                Left = 154
+                Top = 322
+                Width = 180
+                Height = 23
+                Text = '68'
+                TabOrder = 11
+                OnExit = edtSourceParamExit
+              end
+              object lblSrcChimneyBottomZ: TRzLabel
+                Left = 10
+                Top = 354
+                Width = 132
+                Height = 15
+                Caption = 'Chimney Bottom Z (mm):'
+                Transparent = True
+              end
+              object edtSrcChimneyBottomZ: TRzEdit
+                Left = 154
+                Top = 350
+                Width = 180
+                Height = 23
+                Text = '55'
+                TabOrder = 12
+                OnExit = edtSourceParamExit
+              end
+              object lblSrcChimneyHeight: TRzLabel
+                Left = 10
+                Top = 382
+                Width = 118
+                Height = 15
+                Caption = 'Chimney H (mm):'
+                Transparent = True
+              end
+              object edtSrcChimneyHeight: TRzEdit
+                Left = 154
+                Top = 378
+                Width = 180
+                Height = 23
+                Text = '240'
+                TabOrder = 13
+                OnExit = edtSourceParamExit
+              end
             end
             object grpSourceDischarge: TRzGroupBox
               AlignWithMargins = True
               Left = 3
-              Top = 407
+              Top = 571
               Width = 346
               Height = 228
               Align = alTop
@@ -1890,6 +2145,122 @@ object frmMain: TfrmMain
                   160)
               end
             end
+            object grpShutterTraj: TRzGroupBox
+              AlignWithMargins = True
+              Left = 3
+              Top = 683
+              Width = 346
+              Height = 150
+              Align = alTop
+              BorderOuter = fsFlatRounded
+              Caption = 'Shutter Angle Trajectory'
+              TabOrder = 3
+              Transparent = True
+              object pnlShutterTrajBtns: TRzPanel
+                AlignWithMargins = True
+                Left = 5
+                Top = 19
+                Width = 336
+                Height = 32
+                Align = alTop
+                BorderOuter = fsFlatRounded
+                TabOrder = 0
+                Transparent = True
+                object btnAddShutterTrajPt: TRzButton
+                  Left = 6
+                  Top = 3
+                  Width = 90
+                  Height = 24
+                  Caption = 'Add Point'
+                  TabOrder = 0
+                  OnClick = btnAddShutterTrajPtClick
+                end
+                object btnRemoveShutterTrajPt: TRzButton
+                  Left = 104
+                  Top = 3
+                  Width = 102
+                  Height = 24
+                  Caption = 'Remove Point'
+                  TabOrder = 1
+                  OnClick = btnRemoveShutterTrajPtClick
+                end
+              end
+              object grdShutterTraj: TStringGrid
+                AlignWithMargins = True
+                Left = 5
+                Top = 57
+                Width = 336
+                Height = 88
+                Align = alClient
+                ColCount = 2
+                DefaultRowHeight = 21
+                FixedCols = 0
+                RowCount = 2
+                Options = [goFixedVertLine, goFixedHorzLine, goVertLine, goHorzLine, goColSizing, goEditing]
+                TabOrder = 1
+                ColWidths = (
+                  150
+                  160)
+              end
+            end
+            object grpHolderTraj: TRzGroupBox
+              AlignWithMargins = True
+              Left = 3
+              Top = 839
+              Width = 346
+              Height = 150
+              Align = alTop
+              BorderOuter = fsFlatRounded
+              Caption = 'Carousel Holder Trajectory'
+              TabOrder = 4
+              Transparent = True
+              object pnlHolderTrajBtns: TRzPanel
+                AlignWithMargins = True
+                Left = 5
+                Top = 19
+                Width = 336
+                Height = 32
+                Align = alTop
+                BorderOuter = fsFlatRounded
+                TabOrder = 0
+                Transparent = True
+                object btnAddHolderTrajPt: TRzButton
+                  Left = 6
+                  Top = 3
+                  Width = 90
+                  Height = 24
+                  Caption = 'Add Point'
+                  TabOrder = 0
+                  OnClick = btnAddHolderTrajPtClick
+                end
+                object btnRemoveHolderTrajPt: TRzButton
+                  Left = 104
+                  Top = 3
+                  Width = 102
+                  Height = 24
+                  Caption = 'Remove Point'
+                  TabOrder = 1
+                  OnClick = btnRemoveHolderTrajPtClick
+                end
+              end
+              object grdHolderTraj: TStringGrid
+                AlignWithMargins = True
+                Left = 5
+                Top = 57
+                Width = 336
+                Height = 88
+                Align = alClient
+                ColCount = 2
+                DefaultRowHeight = 21
+                FixedCols = 0
+                RowCount = 2
+                Options = [goFixedVertLine, goFixedHorzLine, goVertLine, goHorzLine, goColSizing, goEditing]
+                TabOrder = 1
+                ColWidths = (
+                  150
+                  160)
+              end
+            end
           end
         end
       end
@@ -2053,6 +2424,10 @@ object frmMain: TfrmMain
       end
       object mniOpenProject: TMenuItem
         Action = actOpenProject
+      end
+      object mniImportSourcesXml: TMenuItem
+        Caption = 'Import ADS Sources.xml...'
+        OnClick = mniImportSourcesXmlClick
       end
       object mniSaveProject: TMenuItem
         Action = actSaveProject
@@ -2243,6 +2618,12 @@ object frmMain: TfrmMain
     DefaultExt = 'pvdx'
     Filter = 'PVDCalc Project (*.pvdx)|*.pvdx|All Files (*.*)|*.*'
     Left = 264
+    Top = 24
+  end
+  object dlgOpenSourcesXml: TOpenDialog
+    DefaultExt = 'xml'
+    Filter = 'ADS Sources XML (*.xml)|*.xml|All Files (*.*)|*.*'
+    Left = 216
     Top = 24
   end
   object dlgSaveProject: TSaveDialog

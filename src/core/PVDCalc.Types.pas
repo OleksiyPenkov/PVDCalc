@@ -31,6 +31,9 @@ type
   TPvdSourceKind = (pskMagnetron, pskEvaporator);
   TSubstrateMotion = (smStatic, smRotate);
   TStaticFilterMode = (sfmAdaptiveLight, sfmAdaptiveStrong, sfmAxisymmetricAuto, sfmBoth, sfmOff);
+  TShutterModel = (shmStandard, shmRotaryAperture);
+  TShutterMotionMode = (smmFixed, smmContinuousSpin, smmTrajectory);
+  TCarouselMotionMode = (cmmFixed, cmmContinuousOrbit, cmmTrajectory);
   TSourceMode = (srmSequential, srmCosputter);
   TBiasMode = (bmFloating, bmDC, bmPulsedDC, bmRF);
   TPotentialModel = (pmZBL, pmKrC);

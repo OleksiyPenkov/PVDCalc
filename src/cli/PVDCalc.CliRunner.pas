@@ -365,6 +365,8 @@ begin
   TransportCfg.RecordBladePackets := Proj.Simulation.RecordBladePackets;
   TransportCfg.UseTimeSlicedBlade := Proj.Simulation.UseTimeSlicedBlade;
   TransportCfg.BladeTrajectory := Proj.BladeTrajectory;
+  TransportCfg.ShutterTrajectory := Proj.ShutterTrajectory;
+  TransportCfg.HolderTrajectory := Proj.HolderTrajectory;
   TransportCfg.MdProbes := Proj.MdProbes;
   if AHasSeedOverride then
     TransportCfg.Seed := ASeedOverride

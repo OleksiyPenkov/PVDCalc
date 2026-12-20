@@ -632,6 +632,9 @@ var
   SubRectPts: array[0..4] of TPoint;
   BladePts: array[0..4] of TPoint;
   TitleStr: string;
+  ChimEn: Boolean;
+  ChimR, ChimH, ChimBotZ, ChimTopZ, SubCx, SubCy, HolderRad, ShutterRad, ApX, ApY, ApR, DiskR, OrbitR: Double;
+  CosH, SinH: Double;
 
   function Proj3DSafe(const V: TVec3): TPoint;
   var
@@ -687,13 +690,29 @@ begin
         MapX(RCham, -RCham * 1.08, RCham * 1.08, PR),
         MapY(0.0, -15.0, HCham * 1.06, PR));
 
+      OrbitR := Max(0.0, SafeFinite(AProject.Chamber.CarouselOrbitRadiusMm));
+      HolderRad := DegToRad(SafeFinite(AProject.Chamber.HolderAngleDeg));
+      ShutterRad := DegToRad(SafeFinite(AProject.Chamber.ShutterAngleDeg));
+      DiskR := Max(0.0, SafeFinite(AProject.Chamber.ShutterDiskRadiusMm));
+      ApR := Max(0.0, SafeFinite(AProject.Chamber.ShutterApertureRadiusMm));
+      if AProject.Chamber.CarouselEnabled and (OrbitR > 0.0) then
+      begin
+        SubCx := OrbitR * Cos(HolderRad);
+        SubCy := OrbitR * Sin(HolderRad);
+      end
+      else
+      begin
+        SubCx := 0.0;
+        SubCy := 0.0;
+      end;
+
       Result.Canvas.Pen.Color := ColBlue;
       Result.Canvas.Pen.Width := 4;
       Result.Canvas.MoveTo(
-        MapX(-0.5 * SubW, -RCham * 1.08, RCham * 1.08, PR),
+        MapX(SubCx - 0.5 * SubW, -RCham * 1.08, RCham * 1.08, PR),
         MapY(0.0, -15.0, HCham * 1.06, PR));
       Result.Canvas.LineTo(
-        MapX(0.5 * SubW, -RCham * 1.08, RCham * 1.08, PR),
+        MapX(SubCx + 0.5 * SubW, -RCham * 1.08, RCham * 1.08, PR),
         MapY(0.0, -15.0, HCham * 1.06, PR));
 
       if AProject.Chamber.BladeEnabled then
@@ -711,17 +730,50 @@ begin
       if AProject.Chamber.ShutterZMm > 0.0 then
       begin
         Result.Canvas.Pen.Color := ColOrange;
-        if AProject.Chamber.ShutterOpen then
-          Result.Canvas.Pen.Style := psDot
-        else
-          Result.Canvas.Pen.Style := psSolid;
         Result.Canvas.Pen.Width := 2;
-        Result.Canvas.MoveTo(
-          MapX(-RCham * 0.5, -RCham * 1.08, RCham * 1.08, PR),
-          MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
-        Result.Canvas.LineTo(
-          MapX(RCham * 0.5, -RCham * 1.08, RCham * 1.08, PR),
-          MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+        if (AProject.Chamber.ShutterModel = shmRotaryAperture) and (DiskR > 0.0) then
+        begin
+          Result.Canvas.Pen.Style := psSolid;
+          ApX := OrbitR * Cos(ShutterRad);
+          ApY := OrbitR * Sin(ShutterRad);
+          if (Abs(ApY) < ApR) and (ApR > 0.0) then
+          begin
+            Result.Canvas.MoveTo(
+              MapX(-DiskR, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+            Result.Canvas.LineTo(
+              MapX(Max(-DiskR, ApX - Sqrt(Sqr(ApR) - Sqr(ApY))), -RCham * 1.08, RCham * 1.08, PR),
+              MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+            Result.Canvas.MoveTo(
+              MapX(Min(DiskR, ApX + Sqrt(Sqr(ApR) - Sqr(ApY))), -RCham * 1.08, RCham * 1.08, PR),
+              MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+            Result.Canvas.LineTo(
+              MapX(DiskR, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+          end
+          else
+          begin
+            Result.Canvas.MoveTo(
+              MapX(-DiskR, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+            Result.Canvas.LineTo(
+              MapX(DiskR, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+          end;
+        end
+        else
+        begin
+          if AProject.Chamber.ShutterOpen then
+            Result.Canvas.Pen.Style := psDot
+          else
+            Result.Canvas.Pen.Style := psSolid;
+          Result.Canvas.MoveTo(
+            MapX(-RCham * 0.5, -RCham * 1.08, RCham * 1.08, PR),
+            MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+          Result.Canvas.LineTo(
+            MapX(RCham * 0.5, -RCham * 1.08, RCham * 1.08, PR),
+            MapY(AProject.Chamber.ShutterZMm, -15.0, HCham * 1.06, PR));
+        end;
         Result.Canvas.Pen.Style := psSolid;
       end;
 
@@ -749,31 +801,46 @@ begin
           MapX(Src.Pose.CenterXMm + PNorm.X * 45.0, -RCham * 1.08, RCham * 1.08, PR),
           MapY(Src.Pose.LiftZMm + PNorm.Z * 45.0, -15.0, HCham * 1.06, PR));
 
-        if AProject.Chamber.ChimneyEnabled and (AProject.Chamber.ChimneyRadiusMm > 0.0) and
-           (AProject.Chamber.ChimneyHeightMm > 0.0) then
+        ResolveSourceChimney(AProject.Chamber, Src.Pose, ChimEn, ChimR, ChimH, ChimBotZ);
+        if ChimEn and (ChimR > 0.0) and ((ChimBotZ > 0.0) or (ChimH > 0.0)) then
         begin
           Result.Canvas.Pen.Color := ColSteel;
           Result.Canvas.Pen.Width := 1;
-          P0 := TransformLocalToWorldPos(Src.Pose,
-            TVec3.Create(-AProject.Chamber.ChimneyRadiusMm, 0.0, 0.0));
-          P1 := TransformLocalToWorldPos(Src.Pose,
-            TVec3.Create(-AProject.Chamber.ChimneyRadiusMm, 0.0, AProject.Chamber.ChimneyHeightMm));
-          Result.Canvas.MoveTo(
-            MapX(P0.X, -RCham * 1.08, RCham * 1.08, PR),
-            MapY(P0.Z, -15.0, HCham * 1.06, PR));
-          Result.Canvas.LineTo(
-            MapX(P1.X, -RCham * 1.08, RCham * 1.08, PR),
-            MapY(P1.Z, -15.0, HCham * 1.06, PR));
-          P0 := TransformLocalToWorldPos(Src.Pose,
-            TVec3.Create(AProject.Chamber.ChimneyRadiusMm, 0.0, 0.0));
-          P1 := TransformLocalToWorldPos(Src.Pose,
-            TVec3.Create(AProject.Chamber.ChimneyRadiusMm, 0.0, AProject.Chamber.ChimneyHeightMm));
-          Result.Canvas.MoveTo(
-            MapX(P0.X, -RCham * 1.08, RCham * 1.08, PR),
-            MapY(P0.Z, -15.0, HCham * 1.06, PR));
-          Result.Canvas.LineTo(
-            MapX(P1.X, -RCham * 1.08, RCham * 1.08, PR),
-            MapY(P1.Z, -15.0, HCham * 1.06, PR));
+          if ChimBotZ > 0.0 then
+          begin
+            ChimTopZ := Max(Src.Pose.LiftZMm + 5.0, ChimBotZ + Max(ChimH, 120.0));
+            Result.Canvas.MoveTo(
+              MapX(Src.Pose.CenterXMm - ChimR, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(ChimBotZ, -15.0, HCham * 1.06, PR));
+            Result.Canvas.LineTo(
+              MapX(Src.Pose.CenterXMm - ChimR, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(ChimTopZ, -15.0, HCham * 1.06, PR));
+            Result.Canvas.MoveTo(
+              MapX(Src.Pose.CenterXMm + ChimR, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(ChimBotZ, -15.0, HCham * 1.06, PR));
+            Result.Canvas.LineTo(
+              MapX(Src.Pose.CenterXMm + ChimR, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(ChimTopZ, -15.0, HCham * 1.06, PR));
+          end
+          else
+          begin
+            P0 := TransformLocalToWorldPos(Src.Pose, TVec3.Create(-ChimR, 0.0, 0.0));
+            P1 := TransformLocalToWorldPos(Src.Pose, TVec3.Create(-ChimR, 0.0, ChimH));
+            Result.Canvas.MoveTo(
+              MapX(P0.X, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(P0.Z, -15.0, HCham * 1.06, PR));
+            Result.Canvas.LineTo(
+              MapX(P1.X, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(P1.Z, -15.0, HCham * 1.06, PR));
+            P0 := TransformLocalToWorldPos(Src.Pose, TVec3.Create(ChimR, 0.0, 0.0));
+            P1 := TransformLocalToWorldPos(Src.Pose, TVec3.Create(ChimR, 0.0, ChimH));
+            Result.Canvas.MoveTo(
+              MapX(P0.X, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(P0.Z, -15.0, HCham * 1.06, PR));
+            Result.Canvas.LineTo(
+              MapX(P1.X, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(P1.Z, -15.0, HCham * 1.06, PR));
+          end;
         end;
       end;
 
@@ -841,16 +908,85 @@ begin
       Result.Canvas.LineTo(PtB.X, PtB.Y);
     end;
 
-    SubRectPts[0] := Proj3DSafe(TVec3.Create(-0.5 * SubW, -0.5 * SubH, 0.0));
-    SubRectPts[1] := Proj3DSafe(TVec3.Create( 0.5 * SubW, -0.5 * SubH, 0.0));
-    SubRectPts[2] := Proj3DSafe(TVec3.Create( 0.5 * SubW,  0.5 * SubH, 0.0));
-    SubRectPts[3] := Proj3DSafe(TVec3.Create(-0.5 * SubW,  0.5 * SubH, 0.0));
+    OrbitR := Max(0.0, SafeFinite(AProject.Chamber.CarouselOrbitRadiusMm));
+    HolderRad := DegToRad(SafeFinite(AProject.Chamber.HolderAngleDeg));
+    ShutterRad := DegToRad(SafeFinite(AProject.Chamber.ShutterAngleDeg));
+    DiskR := Max(0.0, SafeFinite(AProject.Chamber.ShutterDiskRadiusMm));
+    ApR := Max(0.0, SafeFinite(AProject.Chamber.ShutterApertureRadiusMm));
+    if AProject.Chamber.CarouselEnabled and (OrbitR > 0.0) then
+    begin
+      Result.Canvas.Pen.Color := $00A0B8D0;
+      Result.Canvas.Pen.Style := psDot;
+      Result.Canvas.Pen.Width := 1;
+      for K := 0 to Segs do
+      begin
+        PWorld := TVec3.Create(OrbitR * Cos(2.0 * Pi * K / Segs),
+                               OrbitR * Sin(2.0 * Pi * K / Segs), 0.0);
+        Pts[K] := Proj3DSafe(PWorld);
+      end;
+      Result.Canvas.Polyline(Pts);
+      Result.Canvas.Pen.Style := psSolid;
+      CosH := Cos(HolderRad);
+      SinH := Sin(HolderRad);
+      SubCx := OrbitR * CosH;
+      SubCy := OrbitR * SinH;
+      SubRectPts[0] := Proj3DSafe(TVec3.Create(SubCx - 0.5 * SubW * CosH + 0.5 * SubH * SinH, SubCy - 0.5 * SubW * SinH - 0.5 * SubH * CosH, 0.0));
+      SubRectPts[1] := Proj3DSafe(TVec3.Create(SubCx + 0.5 * SubW * CosH + 0.5 * SubH * SinH, SubCy + 0.5 * SubW * SinH - 0.5 * SubH * CosH, 0.0));
+      SubRectPts[2] := Proj3DSafe(TVec3.Create(SubCx + 0.5 * SubW * CosH - 0.5 * SubH * SinH, SubCy + 0.5 * SubW * SinH + 0.5 * SubH * CosH, 0.0));
+      SubRectPts[3] := Proj3DSafe(TVec3.Create(SubCx - 0.5 * SubW * CosH - 0.5 * SubH * SinH, SubCy - 0.5 * SubW * SinH + 0.5 * SubH * CosH, 0.0));
+    end
+    else
+    begin
+      SubRectPts[0] := Proj3DSafe(TVec3.Create(-0.5 * SubW, -0.5 * SubH, 0.0));
+      SubRectPts[1] := Proj3DSafe(TVec3.Create( 0.5 * SubW, -0.5 * SubH, 0.0));
+      SubRectPts[2] := Proj3DSafe(TVec3.Create( 0.5 * SubW,  0.5 * SubH, 0.0));
+      SubRectPts[3] := Proj3DSafe(TVec3.Create(-0.5 * SubW,  0.5 * SubH, 0.0));
+    end;
     SubRectPts[4] := SubRectPts[0];
     Result.Canvas.Brush.Color := ColSubstrateFill;
     Result.Canvas.Brush.Style := bsSolid;
     Result.Canvas.Pen.Color := ColBlue;
     Result.Canvas.Pen.Width := 2;
     Result.Canvas.Polygon(Slice(SubRectPts, 4));
+
+    if (AProject.Chamber.ShutterModel = shmRotaryAperture) and
+       (AProject.Chamber.ShutterZMm > 0.0) and (DiskR > 0.0) then
+    begin
+      Result.Canvas.Brush.Style := bsClear;
+      Result.Canvas.Pen.Color := ColOrange;
+      Result.Canvas.Pen.Width := 2;
+      for K := 0 to Segs do
+      begin
+        PWorld := TVec3.Create(DiskR * Cos(2.0 * Pi * K / Segs),
+                               DiskR * Sin(2.0 * Pi * K / Segs),
+                               AProject.Chamber.ShutterZMm);
+        Pts[K] := Proj3DSafe(PWorld);
+      end;
+      Result.Canvas.Polyline(Pts);
+
+      PtA := Proj3DSafe(TVec3.Create(0.0, 0.0, AProject.Chamber.ShutterZMm));
+      PtB := Proj3DSafe(TVec3.Create(0.0, 0.0, HCham));
+      Result.Canvas.Pen.Color := ColSteel;
+      Result.Canvas.Pen.Width := 2;
+      Result.Canvas.MoveTo(PtA.X, PtA.Y);
+      Result.Canvas.LineTo(PtB.X, PtB.Y);
+
+      if ApR > 0.0 then
+      begin
+        ApX := OrbitR * Cos(ShutterRad);
+        ApY := OrbitR * Sin(ShutterRad);
+        for K := 0 to Segs do
+        begin
+          PWorld := TVec3.Create(ApX + ApR * Cos(2.0 * Pi * K / Segs),
+                                 ApY + ApR * Sin(2.0 * Pi * K / Segs),
+                                 AProject.Chamber.ShutterZMm);
+          Pts[K] := Proj3DSafe(PWorld);
+        end;
+        Result.Canvas.Pen.Color := ColGreen;
+        Result.Canvas.Pen.Width := 2;
+        Result.Canvas.Polyline(Pts);
+      end;
+    end;
 
     if AProject.Chamber.BladeEnabled then
     begin
@@ -893,21 +1029,59 @@ begin
       Result.Canvas.Pen.Width := 2;
       Result.Canvas.Polygon(Copy(Pts, 0, Segs));
 
-      if AProject.Chamber.ChimneyEnabled and (AProject.Chamber.ChimneyRadiusMm > 0.0) and
-         (AProject.Chamber.ChimneyHeightMm > 0.0) then
+      ResolveSourceChimney(AProject.Chamber, Src.Pose, ChimEn, ChimR, ChimH, ChimBotZ);
+      if ChimEn and (ChimR > 0.0) and ((ChimBotZ > 0.0) or (ChimH > 0.0)) then
       begin
-        for K := 0 to Segs do
-        begin
-          PLocal := TVec3.Create(
-            AProject.Chamber.ChimneyRadiusMm * Cos(2.0 * Pi * K / Segs),
-            AProject.Chamber.ChimneyRadiusMm * Sin(2.0 * Pi * K / Segs),
-            AProject.Chamber.ChimneyHeightMm);
-          Pts[K] := Proj3DSafe(TransformLocalToWorldPos(Src.Pose, PLocal));
-        end;
         Result.Canvas.Brush.Style := bsClear;
         Result.Canvas.Pen.Color := ColSteel;
         Result.Canvas.Pen.Width := 1;
-        Result.Canvas.Polyline(Pts);
+        if ChimBotZ > 0.0 then
+        begin
+          ChimTopZ := Max(Src.Pose.LiftZMm + 5.0, ChimBotZ + Max(ChimH, 120.0));
+          for K := 0 to Segs do
+          begin
+            PWorld := TVec3.Create(
+              Src.Pose.CenterXMm + ChimR * Cos(2.0 * Pi * K / Segs),
+              Src.Pose.CenterYMm + ChimR * Sin(2.0 * Pi * K / Segs),
+              ChimBotZ);
+            Pts[K] := Proj3DSafe(PWorld);
+          end;
+          Result.Canvas.Polyline(Pts);
+          for K := 0 to Segs do
+          begin
+            PWorld := TVec3.Create(
+              Src.Pose.CenterXMm + ChimR * Cos(2.0 * Pi * K / Segs),
+              Src.Pose.CenterYMm + ChimR * Sin(2.0 * Pi * K / Segs),
+              ChimTopZ);
+            Pts[K] := Proj3DSafe(PWorld);
+          end;
+          Result.Canvas.Polyline(Pts);
+          for K := 0 to 3 do
+          begin
+            PtA := Proj3DSafe(TVec3.Create(
+              Src.Pose.CenterXMm + ChimR * Cos(0.5 * Pi * K),
+              Src.Pose.CenterYMm + ChimR * Sin(0.5 * Pi * K),
+              ChimBotZ));
+            PtB := Proj3DSafe(TVec3.Create(
+              Src.Pose.CenterXMm + ChimR * Cos(0.5 * Pi * K),
+              Src.Pose.CenterYMm + ChimR * Sin(0.5 * Pi * K),
+              ChimTopZ));
+            Result.Canvas.MoveTo(PtA.X, PtA.Y);
+            Result.Canvas.LineTo(PtB.X, PtB.Y);
+          end;
+        end
+        else
+        begin
+          for K := 0 to Segs do
+          begin
+            PLocal := TVec3.Create(
+              ChimR * Cos(2.0 * Pi * K / Segs),
+              ChimR * Sin(2.0 * Pi * K / Segs),
+              ChimH);
+            Pts[K] := Proj3DSafe(TransformLocalToWorldPos(Src.Pose, PLocal));
+          end;
+          Result.Canvas.Polyline(Pts);
+        end;
       end;
 
       P0 := TVec3.Create(Src.Pose.CenterXMm, Src.Pose.CenterYMm, Src.Pose.LiftZMm);

@@ -127,12 +127,13 @@ end;
 
 procedure TGuiMainFormTests.TestDemoProjectsSeedingValidationAndMenu;
 const
-  EXPECTED_DEMOS: array[0..4] of string = (
+  EXPECTED_DEMOS: array[0..5] of string = (
     '01_ads_c310_sio2_lvf.pvdx',
     '02_tin_reactive_pulsed_bias.pvdx',
     '03_w_b4c_xray_mirror_sequential.pvdx',
     '04_cu_high_rate_dc_magnetron.pvdx',
-    '05_tialn_confocal_cosputter.pvdx'
+    '05_tialn_confocal_cosputter.pvdx',
+    '06_ads_c310_real_6flange_carousel.pvdx'
   );
 var
   SrcDemosDir, TempDir, SentinelPath, EditedText, ReturnedDir, ExpectedFile: string;
@@ -343,6 +344,25 @@ begin
   Proj.Simulation.NumThreads := 4;
   Proj.Simulation.UseGPU := False;
   Proj.Simulation.StaticFilterMode := sfmAxisymmetricAuto;
+  Proj.Chamber.ShutterModel := shmRotaryAperture;
+  Proj.Chamber.ShutterDiskRadiusMm := 325.0;
+  Proj.Chamber.ShutterApertureRadiusMm := 55.0;
+  Proj.Chamber.ShutterAngleDeg := 60.0;
+  Proj.Chamber.ShutterMotion := smmTrajectory;
+  Proj.Chamber.CarouselEnabled := True;
+  Proj.Chamber.CarouselOrbitRadiusMm := 230.0;
+  Proj.Chamber.HolderAngleDeg := 120.0;
+  Proj.Chamber.HolderMotion := cmmTrajectory;
+  Proj.Chamber.BladeEnabled := False;
+  Proj.Sources[0].Pose.HasChimneyOverride := True;
+  Proj.Sources[0].Pose.ChimneyEnabled := True;
+  Proj.Sources[0].Pose.ChimneyRadiusMm := 68.0;
+  Proj.Sources[0].Pose.ChimneyBottomZMm := 55.0;
+  Proj.Sources[0].Pose.ChimneyHeightMm := 240.0;
+  Proj.ShutterTrajectory.TimesSec := [0.0, 10.0];
+  Proj.ShutterTrajectory.AnglesDeg := [60.0, 240.0];
+  Proj.HolderTrajectory.TimesSec := [0.0, 10.0];
+  Proj.HolderTrajectory.AnglesDeg := [120.0, 240.0];
 
   SetLength(Proj.CalibrationDatasets, 2);
   Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
@@ -517,6 +537,22 @@ begin
     Assert.AreEqual(Proj.Simulation.NumThreads, OutProj.Simulation.NumThreads);
     Assert.AreEqual(Proj.Simulation.UseGPU, OutProj.Simulation.UseGPU);
     Assert.AreEqual(Ord(Proj.Simulation.StaticFilterMode), Ord(OutProj.Simulation.StaticFilterMode));
+    Assert.AreEqual(Ord(Proj.Chamber.ShutterModel), Ord(OutProj.Chamber.ShutterModel));
+    Assert.AreEqual(Proj.Chamber.ShutterDiskRadiusMm, OutProj.Chamber.ShutterDiskRadiusMm, 1e-9);
+    Assert.AreEqual(Proj.Chamber.ShutterApertureRadiusMm, OutProj.Chamber.ShutterApertureRadiusMm, 1e-9);
+    Assert.AreEqual(Proj.Chamber.ShutterAngleDeg, OutProj.Chamber.ShutterAngleDeg, 1e-9);
+    Assert.AreEqual(Ord(Proj.Chamber.ShutterMotion), Ord(OutProj.Chamber.ShutterMotion));
+    Assert.AreEqual(Proj.Chamber.CarouselEnabled, OutProj.Chamber.CarouselEnabled);
+    Assert.AreEqual(Proj.Chamber.CarouselOrbitRadiusMm, OutProj.Chamber.CarouselOrbitRadiusMm, 1e-9);
+    Assert.AreEqual(Proj.Chamber.HolderAngleDeg, OutProj.Chamber.HolderAngleDeg, 1e-9);
+    Assert.AreEqual(Ord(Proj.Chamber.HolderMotion), Ord(OutProj.Chamber.HolderMotion));
+    Assert.AreEqual(Proj.Sources[0].Pose.HasChimneyOverride, OutProj.Sources[0].Pose.HasChimneyOverride);
+    Assert.AreEqual(Proj.Sources[0].Pose.ChimneyEnabled, OutProj.Sources[0].Pose.ChimneyEnabled);
+    Assert.AreEqual(Proj.Sources[0].Pose.ChimneyRadiusMm, OutProj.Sources[0].Pose.ChimneyRadiusMm, 1e-9);
+    Assert.AreEqual(Proj.Sources[0].Pose.ChimneyBottomZMm, OutProj.Sources[0].Pose.ChimneyBottomZMm, 1e-9);
+    Assert.AreEqual(Proj.Sources[0].Pose.ChimneyHeightMm, OutProj.Sources[0].Pose.ChimneyHeightMm, 1e-9);
+    Assert.AreEqual(2, Integer(Length(OutProj.ShutterTrajectory.TimesSec)));
+    Assert.AreEqual(2, Integer(Length(OutProj.HolderTrajectory.TimesSec)));
 
     Assert.AreEqual(2, Integer(Length(OutProj.CalibrationDatasets)), '2 CalibrationDatasets must round-trip');
     Assert.AreEqual('Cal_Profile_Si', OutProj.CalibrationDatasets[0].Name);

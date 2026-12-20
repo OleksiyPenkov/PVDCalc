@@ -690,6 +690,8 @@ begin
   TransportCfg.RecordBladePackets := AProj.Simulation.RecordBladePackets;
   TransportCfg.UseTimeSlicedBlade := AProj.Simulation.UseTimeSlicedBlade;
   TransportCfg.BladeTrajectory := AProj.BladeTrajectory;
+  TransportCfg.ShutterTrajectory := AProj.ShutterTrajectory;
+  TransportCfg.HolderTrajectory := AProj.HolderTrajectory;
   TransportCfg.MdProbes := AProj.MdProbes;
   if AHasSeedOverride then
     TransportCfg.Seed := ASeedOverride

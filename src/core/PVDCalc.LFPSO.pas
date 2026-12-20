@@ -1727,6 +1727,8 @@ begin
   Result.RecordBladePackets := AProject.Simulation.RecordBladePackets;
   Result.UseTimeSlicedBlade := AProject.Simulation.UseTimeSlicedBlade;
   Result.BladeTrajectory := AProject.BladeTrajectory;
+  Result.ShutterTrajectory := AProject.ShutterTrajectory;
+  Result.HolderTrajectory := AProject.HolderTrajectory;
   Result.MdProbes := AProject.MdProbes;
   Result.Seed := ASeed;
   Result.NumThreads := ANumThreads;

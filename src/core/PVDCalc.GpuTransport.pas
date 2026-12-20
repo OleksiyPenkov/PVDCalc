@@ -93,6 +93,38 @@ type
       GasSigmaVBound1: Single;
       GasSigmaVBound2: Single;
       Pad4: Single;
+
+      ShutterModel: UINT;
+      ShutterMotion: UINT;
+      CarouselEnabled: UINT;
+      HolderMotion: UINT;
+
+      ShutterDiskRadiusMm: Single;
+      ShutterApertureRadiusMm: Single;
+      ShutterAngleRad: Single;
+      CarouselOrbitRadiusMm: Single;
+
+      HolderAngleRad: Single;
+      ShutterTrajCount: UINT;
+      HolderTrajCount: UINT;
+      NumAllChimneys: UINT;
+
+      DepTimeSec: Single;
+      Pad5: Single;
+      Pad6: Single;
+      Pad7: Single;
+    end;
+
+    TGpuChimneyRec = packed record
+      CenterX, CenterY, LiftZ, Radius: Single;
+      Height, BottomZ, TopZ, IsWorldVert: Single;
+      ExX, ExY, ExZ, EyX: Single;
+      EyY, EyZ, EzX, EzY: Single;
+      EzZ, Pad0, Pad1, Pad2: Single;
+    end;
+
+    TGpuAngleKeyRec = packed record
+      TimeSec, AngleRad: Single;
     end;
 
     TGpuSourceRec = packed record
@@ -310,6 +342,41 @@ const
         float GasSigmaVBound1;
         float GasSigmaVBound2;
         float Pad4;
+
+        uint ShutterModel;
+        uint ShutterMotion;
+        uint CarouselEnabled;
+        uint HolderMotion;
+
+        float ShutterDiskRadiusMm;
+        float ShutterApertureRadiusMm;
+        float ShutterAngleRad;
+        float CarouselOrbitRadiusMm;
+
+        float HolderAngleRad;
+        uint ShutterTrajCount;
+        uint HolderTrajCount;
+        uint NumAllChimneys;
+
+        float DepTimeSec;
+        float Pad5;
+        float Pad6;
+        float Pad7;
+    };
+
+    struct TGpuChimney
+    {
+        float CenterX, CenterY, LiftZ, Radius;
+        float Height, BottomZ, TopZ, IsWorldVert;
+        float ExX, ExY, ExZ, EyX;
+        float EyY, EyZ, EzX, EzY;
+        float EzZ, Pad0, Pad1, Pad2;
+    };
+
+    struct TGpuAngleKey
+    {
+        float TimeSec;
+        float AngleRad;
     };
 
     struct TGpuSource
@@ -383,6 +450,9 @@ const
     StructuredBuffer<float>         BMaxBuf       : register(t5);
     StructuredBuffer<float>         GridChiBuf    : register(t6);
     StructuredBuffer<float>         GasTempSlices : register(t7);
+    StructuredBuffer<TGpuChimney>   AllChimneys   : register(t8);
+    StructuredBuffer<TGpuAngleKey>  ShutterTraj   : register(t9);
+    StructuredBuffer<TGpuAngleKey>  HolderTraj    : register(t10);
 
     RWStructuredBuffer<uint>            GridAccum    : register(u0);
     RWStructuredBuffer<TGpuBladePacket> BladePackets : register(u1);
@@ -577,7 +647,67 @@ const
         float3 Pos;
     };
 
-    TRayHit TraceChamber(TGpuSource src, float3 orig, float3 dir, float bladeEdgeX, bool recordBladePlane)
+    float2 WorldToSubLocal(float wx, float wy, float holderAngleRad)
+    {
+        if (CarouselEnabled != 0u && CarouselOrbitRadiusMm > 0.0f)
+        {
+            float sH, cH;
+            sincos(holderAngleRad, sH, cH);
+            float dx = wx - CarouselOrbitRadiusMm * cH;
+            float dy = wy - CarouselOrbitRadiusMm * sH;
+            return float2(dx * cH + dy * sH, -dx * sH + dy * cH);
+        }
+        return float2(wx, wy);
+    }
+
+    float InterpShutterAngle(float tSec, float defaultAngle)
+    {
+        if (ShutterTrajCount == 0u) return defaultAngle;
+        if (ShutterTrajCount == 1u || tSec <= ShutterTraj[0].TimeSec) return ShutterTraj[0].AngleRad;
+        if (tSec >= ShutterTraj[ShutterTrajCount - 1u].TimeSec) return ShutterTraj[ShutterTrajCount - 1u].AngleRad;
+        uint lo = 0u;
+        uint hi = ShutterTrajCount - 1u;
+        [loop]
+        while (hi - lo > 1u)
+        {
+            uint mid = (lo + hi) >> 1u;
+            if (ShutterTraj[mid].TimeSec <= tSec) lo = mid;
+            else hi = mid;
+        }
+        float dt = ShutterTraj[hi].TimeSec - ShutterTraj[lo].TimeSec;
+        if (dt > 0.0f)
+        {
+            float f = (tSec - ShutterTraj[lo].TimeSec) / dt;
+            return ShutterTraj[lo].AngleRad + f * (ShutterTraj[hi].AngleRad - ShutterTraj[lo].AngleRad);
+        }
+        return ShutterTraj[lo].AngleRad;
+    }
+
+    float InterpHolderAngle(float tSec, float defaultAngle)
+    {
+        if (HolderTrajCount == 0u) return defaultAngle;
+        if (HolderTrajCount == 1u || tSec <= HolderTraj[0].TimeSec) return HolderTraj[0].AngleRad;
+        if (tSec >= HolderTraj[HolderTrajCount - 1u].TimeSec) return HolderTraj[HolderTrajCount - 1u].AngleRad;
+        uint lo = 0u;
+        uint hi = HolderTrajCount - 1u;
+        [loop]
+        while (hi - lo > 1u)
+        {
+            uint mid = (lo + hi) >> 1u;
+            if (HolderTraj[mid].TimeSec <= tSec) lo = mid;
+            else hi = mid;
+        }
+        float dt = HolderTraj[hi].TimeSec - HolderTraj[lo].TimeSec;
+        if (dt > 0.0f)
+        {
+            float f = (tSec - HolderTraj[lo].TimeSec) / dt;
+            return HolderTraj[lo].AngleRad + f * (HolderTraj[hi].AngleRad - HolderTraj[lo].AngleRad);
+        }
+        return HolderTraj[lo].AngleRad;
+    }
+
+    TRayHit TraceChamber(TGpuSource src, float3 orig, float3 dir, float bladeEdgeX, bool recordBladePlane,
+        float shutterAngleRad, float holderAngleRad)
     {
         TRayHit res;
         res.Kind = 0u;
@@ -594,9 +724,10 @@ const
             {
                 float hx = orig.x + t * dir.x;
                 float hy = orig.y + t * dir.y;
+                float2 lp = WorldToSubLocal(hx, hy, holderAngleRad);
                 bestT = t;
                 if (SubstrateWidthXMm > 0.0f && SubstrateWidthYMm > 0.0f &&
-                    abs(hx) <= 0.5f * SubstrateWidthXMm && abs(hy) <= 0.5f * SubstrateWidthYMm)
+                    abs(lp.x) <= 0.5f * SubstrateWidthXMm && abs(lp.y) <= 0.5f * SubstrateWidthYMm)
                     bestKind = 1u;
                 else
                     bestKind = 4u;
@@ -622,52 +753,117 @@ const
             }
         }
 
-        if (ShutterOpen == 0u && ShutterZMm > 0.0f && abs(dir.z) > DIR_EPS)
+        if (ShutterZMm > 0.0f && abs(dir.z) > DIR_EPS)
         {
-            float t = (ShutterZMm - orig.z) / dir.z;
-            if (t > RAY_EPS_MM && t < bestT)
+            if (ShutterModel == 1u)
             {
-                bestT = t;
-                bestKind = 4u;
-            }
-        }
-
-        if (ChimneyEnabled != 0u && ChimneyRadiusMm > 0.0f && ChimneyHeightMm > 0.0f)
-        {
-            float3 relO = orig - float3(src.CenterXMm, src.CenterYMm, src.LiftZMm);
-            float3 ex = float3(src.ExX, src.ExY, src.ExZ);
-            float3 ey = float3(src.EyX, src.EyY, src.EyZ);
-            float3 ez = float3(src.EzX, src.EzY, src.EzZ);
-            float3 oLoc = float3(dot(relO, ex), dot(relO, ey), dot(relO, ez));
-            float3 dLoc = float3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
-
-            float a = dLoc.x * dLoc.x + dLoc.y * dLoc.y;
-            if (a > QUAD_EPS)
-            {
-                float b = oLoc.x * dLoc.x + oLoc.y * dLoc.y;
-                float c = oLoc.x * oLoc.x + oLoc.y * oLoc.y - ChimneyRadiusMm * ChimneyRadiusMm;
-                precise float disc = b * b - a * c;
-                if (disc >= 0.0f)
+                float t = (ShutterZMm - orig.z) / dir.z;
+                if (t > RAY_EPS_MM && t < bestT)
                 {
-                    float sqD = sqrt(disc);
-                    precise float t1 = (-b - sqD) / a;
-                    if (t1 > RAY_EPS_MM && t1 < bestT)
+                    float hx = orig.x + t * dir.x;
+                    float hy = orig.y + t * dir.y;
+                    if (hx * hx + hy * hy <= ShutterDiskRadiusMm * ShutterDiskRadiusMm)
                     {
-                        float zLoc = oLoc.z + t1 * dLoc.z;
-                        if (zLoc >= 0.0f && zLoc <= ChimneyHeightMm)
+                        float sSh, cSh;
+                        sincos(shutterAngleRad, sSh, cSh);
+                        float dxAp = hx - CarouselOrbitRadiusMm * cSh;
+                        float dyAp = hy - CarouselOrbitRadiusMm * sSh;
+                        if (dxAp * dxAp + dyAp * dyAp > ShutterApertureRadiusMm * ShutterApertureRadiusMm)
                         {
-                            bestT = t1;
+                            bestT = t;
                             bestKind = 4u;
                         }
                     }
-                    precise float t2 = (-b + sqD) / a;
-                    if (t2 > RAY_EPS_MM && t2 < bestT)
+                }
+            }
+            else if (ShutterOpen == 0u)
+            {
+                float t = (ShutterZMm - orig.z) / dir.z;
+                if (t > RAY_EPS_MM && t < bestT)
+                {
+                    bestT = t;
+                    bestKind = 4u;
+                }
+            }
+        }
+
+        [loop]
+        for (uint ci = 0u; ci < NumAllChimneys; ++ci)
+        {
+            TGpuChimney chm = AllChimneys[ci];
+            if (chm.IsWorldVert > 0.5f)
+            {
+                float a = dir.x * dir.x + dir.y * dir.y;
+                if (a > QUAD_EPS)
+                {
+                    float ox = orig.x - chm.CenterX;
+                    float oy = orig.y - chm.CenterY;
+                    float b = ox * dir.x + oy * dir.y;
+                    float c = ox * ox + oy * oy - chm.Radius * chm.Radius;
+                    precise float disc = b * b - a * c;
+                    if (disc >= 0.0f)
                     {
-                        float zLoc = oLoc.z + t2 * dLoc.z;
-                        if (zLoc >= 0.0f && zLoc <= ChimneyHeightMm)
+                        float sqD = sqrt(disc);
+                        precise float t1 = (-b - sqD) / a;
+                        if (t1 > RAY_EPS_MM && t1 < bestT)
                         {
-                            bestT = t2;
-                            bestKind = 4u;
+                            float hz = orig.z + t1 * dir.z;
+                            if (hz >= chm.BottomZ && hz <= chm.TopZ)
+                            {
+                                bestT = t1;
+                                bestKind = 4u;
+                            }
+                        }
+                        precise float t2 = (-b + sqD) / a;
+                        if (t2 > RAY_EPS_MM && t2 < bestT)
+                        {
+                            float hz = orig.z + t2 * dir.z;
+                            if (hz >= chm.BottomZ && hz <= chm.TopZ)
+                            {
+                                bestT = t2;
+                                bestKind = 4u;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                float3 relO = orig - float3(chm.CenterX, chm.CenterY, chm.LiftZ);
+                float3 ex = float3(chm.ExX, chm.ExY, chm.ExZ);
+                float3 ey = float3(chm.EyX, chm.EyY, chm.EyZ);
+                float3 ez = float3(chm.EzX, chm.EzY, chm.EzZ);
+                float3 oLoc = float3(dot(relO, ex), dot(relO, ey), dot(relO, ez));
+                float3 dLoc = float3(dot(dir, ex), dot(dir, ey), dot(dir, ez));
+
+                float a = dLoc.x * dLoc.x + dLoc.y * dLoc.y;
+                if (a > QUAD_EPS)
+                {
+                    float b = oLoc.x * dLoc.x + oLoc.y * dLoc.y;
+                    float c = oLoc.x * oLoc.x + oLoc.y * oLoc.y - chm.Radius * chm.Radius;
+                    precise float disc = b * b - a * c;
+                    if (disc >= 0.0f)
+                    {
+                        float sqD = sqrt(disc);
+                        precise float t1 = (-b - sqD) / a;
+                        if (t1 > RAY_EPS_MM && t1 < bestT)
+                        {
+                            float zLoc = oLoc.z + t1 * dLoc.z;
+                            if (zLoc >= 0.0f && zLoc <= chm.Height)
+                            {
+                                bestT = t1;
+                                bestKind = 4u;
+                            }
+                        }
+                        precise float t2 = (-b + sqD) / a;
+                        if (t2 > RAY_EPS_MM && t2 < bestT)
+                        {
+                            float zLoc = oLoc.z + t2 * dLoc.z;
+                            if (zLoc >= 0.0f && zLoc <= chm.Height)
+                            {
+                                bestT = t2;
+                                bestKind = 4u;
+                            }
                         }
                     }
                 }
@@ -849,6 +1045,21 @@ const
         bool hitSubstrate = false;
         uint localCollisions = 0u;
 
+        float shutterAngleRad = ShutterAngleRad;
+        float holderAngleRad = HolderAngleRad;
+        if (ShutterMotion != 0u || HolderMotion != 0u)
+        {
+            float tSampleAng = RngNextFloat(rng) * DepTimeSec;
+            if (ShutterMotion == 1u)
+                shutterAngleRad = TWO_PI_F * RngNextFloat(rng);
+            else if (ShutterMotion == 2u)
+                shutterAngleRad = InterpShutterAngle(tSampleAng, ShutterAngleRad);
+            if (HolderMotion == 1u)
+                holderAngleRad = TWO_PI_F * RngNextFloat(rng);
+            else if (HolderMotion == 2u)
+                holderAngleRad = InterpHolderAngle(tSampleAng, HolderAngleRad);
+        }
+
         if (HasGas == 0u)
         {
             [loop]
@@ -856,7 +1067,7 @@ const
             {
                 bool recordBladeNow = (IsPass1 == 0u) && (RecordBladePackets != 0u) && (BladeEnabled != 0u) && (!recordedBlade);
                 float traceBladeX = recordBladeNow ? -1.0e30f : BladeEdgeXMm;
-                TRayHit hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow);
+                TRayHit hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow, shutterAngleRad, holderAngleRad);
                 if (hit.Kind == 3u)
                 {
                     recordedBlade = true;
@@ -921,7 +1132,7 @@ const
                 {
                     bool recordBladeNow = (IsPass1 == 0u) && (RecordBladePackets != 0u) && (BladeEnabled != 0u) && (!recordedBlade);
                     float traceBladeX = recordBladeNow ? -1.0e30f : BladeEdgeXMm;
-                    hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow);
+                    hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow, shutterAngleRad, holderAngleRad);
                     if (hit.Kind == 0u) break;
                     distToBound = hit.Distance;
                     needTrace = false;
@@ -1140,8 +1351,9 @@ const
 
         if (hitSubstrate)
         {
-            int ix = (int)floor((pos.x + HalfWx) * InvDx);
-            int iy = (int)floor((pos.y + HalfWy) * InvDy);
+            float2 subLoc = WorldToSubLocal(pos.x, pos.y, holderAngleRad);
+            int ix = (int)floor((subLoc.x + HalfWx) * InvDx);
+            int iy = (int)floor((subLoc.y + HalfWy) * InvDy);
             if (ix >= (int)GridNx) ix = (int)GridNx - 1;
             if (iy >= (int)GridNy) iy = (int)GridNy - 1;
             if (ix >= 0 && iy >= 0)
@@ -2155,8 +2367,13 @@ var
   ChTotal, RtTotal, ChCursor, RtCursor, NCh, NRt: Integer;
   Vd, ThetaO, ThetaN, ThetaM, CosT, SinT, CosP, SinP: Double;
   UsEv, Gamma, Emax, Alpha, MeanFrac, EReflMax, MeanX, Beta: Double;
-  SourcesBuf, ChannelsBuf, RacetrackBuf: ID3D11Buffer;
-  SourcesSRV, ChannelsSRV, RacetrackSRV: ID3D11ShaderResourceView;
+  SourcesBuf, ChannelsBuf, RacetrackBuf, AllChimneysBuf, ShutterTrajBuf, HolderTrajBuf: ID3D11Buffer;
+  SourcesSRV, ChannelsSRV, RacetrackSRV, AllChimneysSRV, ShutterTrajSRV, HolderTrajSRV: ID3D11ShaderResourceView;
+  ChimneyRecs: TArray<TGpuChimneyRec>;
+  ShutterTrajRecs, HolderTrajRecs: TArray<TGpuAngleKeyRec>;
+  ChimEn: Boolean;
+  ChimR, ChimH, ChimBotZ, ChimTopZ, ZLiftCand: Double;
+  NumActiveChimneys, ShutterTrajCnt, HolderTrajCnt: Integer;
 
   GridStride, EnergyLossSlotBase, GridAccumWordCount, CollisionSlot, PacketCounterSlot: Integer;
   NumCells64, GridStride64, CollisionSlot64, PacketCounterSlot64: Int64;
@@ -2170,7 +2387,7 @@ var
 
   ParamsCB: TParamsCB;
   CBDesc: TD3D11_BUFFER_DESC;
-  SRVs: array[0..7] of ID3D11ShaderResourceView;
+  SRVs: array[0..10] of ID3D11ShaderResourceView;
   UAVs: array[0..1] of ID3D11UnorderedAccessView;
   NoCI: ID3D11ClassInstance;
   MaxBladePackets: Int64;
@@ -2266,6 +2483,8 @@ begin
 
   if AConfig.Geometry.BladeEnabled and (AConfig.SubstrateMotion = smRotate) then
     raise EArgumentException.Create('Moving blade and substrate rotation are mutually interlocked');
+  if AConfig.Geometry.BladeEnabled and AConfig.Geometry.CarouselEnabled then
+    raise EArgumentException.Create('Linear blade and carousel holder are mutually interlocked');
   if Length(AConfig.Sources) = 0 then
     raise EArgumentException.Create('At least one source configuration is required');
   if AConfig.DepositionTimeSec < 0.0 then
@@ -2761,6 +2980,91 @@ begin
       TopZMm := Max(MaxLiftZ * 1.5, 500.0)
     else if TopZMm < MaxLiftZ then
       TopZMm := MaxLiftZ;
+    for I := 0 to High(AConfig.Sources) do
+    begin
+      ZLiftCand := AConfig.Sources[I].Pose.LiftZMm +
+        Max(0.0, AConfig.Sources[I].Pose.TargetRadiusMm) * Abs(Sin(AConfig.Sources[I].Pose.TiltThetaRad)) + 1.0;
+      if TopZMm < ZLiftCand then
+        TopZMm := ZLiftCand;
+    end;
+
+    SetLength(ChimneyRecs, 0);
+    NumActiveChimneys := 0;
+    for I := 0 to High(AConfig.Sources) do
+    begin
+      ResolveSourceChimney(AConfig.Geometry, AConfig.Sources[I].Pose, ChimEn, ChimR, ChimH, ChimBotZ);
+      if ChimEn and (ChimR > 0.0) and ((ChimBotZ > 0.0) or (ChimH > 0.0)) then
+      begin
+        SetLength(ChimneyRecs, NumActiveChimneys + 1);
+        ChimneyRecs[NumActiveChimneys] := Default(TGpuChimneyRec);
+        ChimneyRecs[NumActiveChimneys].CenterX := Single(AConfig.Sources[I].Pose.CenterXMm);
+        ChimneyRecs[NumActiveChimneys].CenterY := Single(AConfig.Sources[I].Pose.CenterYMm);
+        ChimneyRecs[NumActiveChimneys].LiftZ := Single(AConfig.Sources[I].Pose.LiftZMm);
+        ChimneyRecs[NumActiveChimneys].Radius := Single(ChimR);
+        ChimneyRecs[NumActiveChimneys].Height := Single(ChimH);
+        ChimneyRecs[NumActiveChimneys].BottomZ := Single(ChimBotZ);
+        if ChimBotZ > 0.0 then
+        begin
+          ChimTopZ := Max(AConfig.Sources[I].Pose.LiftZMm + 5.0, ChimBotZ + Max(ChimH, 120.0));
+          ChimneyRecs[NumActiveChimneys].TopZ := Single(ChimTopZ);
+          ChimneyRecs[NumActiveChimneys].IsWorldVert := 1.0;
+        end
+        else
+        begin
+          SinT := Sin(AConfig.Sources[I].Pose.TiltThetaRad);
+          CosT := Cos(AConfig.Sources[I].Pose.TiltThetaRad);
+          SinP := Sin(AConfig.Sources[I].Pose.TiltPhiRad);
+          CosP := Cos(AConfig.Sources[I].Pose.TiltPhiRad);
+          ChimneyRecs[NumActiveChimneys].ExX := Single(CosT * CosP);
+          ChimneyRecs[NumActiveChimneys].ExY := Single(CosT * SinP);
+          ChimneyRecs[NumActiveChimneys].ExZ := Single(SinT);
+          ChimneyRecs[NumActiveChimneys].EyX := Single(SinP);
+          ChimneyRecs[NumActiveChimneys].EyY := Single(-CosP);
+          ChimneyRecs[NumActiveChimneys].EyZ := 0.0;
+          ChimneyRecs[NumActiveChimneys].EzX := Single(SinT * CosP);
+          ChimneyRecs[NumActiveChimneys].EzY := Single(SinT * SinP);
+          ChimneyRecs[NumActiveChimneys].EzZ := Single(-CosT);
+          ChimneyRecs[NumActiveChimneys].IsWorldVert := 0.0;
+        end;
+        Inc(NumActiveChimneys);
+      end;
+    end;
+    if NumActiveChimneys = 0 then
+    begin
+      SetLength(ChimneyRecs, 1);
+      ChimneyRecs[0] := Default(TGpuChimneyRec);
+    end;
+    AllChimneysBuf := CreateStructuredBuffer(SizeOf(TGpuChimneyRec), UINT(Length(ChimneyRecs)),
+      D3D11_BIND_SHADER_RESOURCE, @ChimneyRecs[0]);
+    Check(FDev.CreateShaderResourceView(AllChimneysBuf, nil, AllChimneysSRV), 'SRV(chimneys)');
+
+    ShutterTrajCnt := Min(Length(AConfig.ShutterTrajectory.TimesSec), Length(AConfig.ShutterTrajectory.AnglesDeg));
+    SetLength(ShutterTrajRecs, Max(1, ShutterTrajCnt));
+    if ShutterTrajCnt = 0 then
+      ShutterTrajRecs[0] := Default(TGpuAngleKeyRec)
+    else
+      for I := 0 to ShutterTrajCnt - 1 do
+      begin
+        ShutterTrajRecs[I].TimeSec := Single(AConfig.ShutterTrajectory.TimesSec[I]);
+        ShutterTrajRecs[I].AngleRad := Single(DegToRad(AConfig.ShutterTrajectory.AnglesDeg[I]));
+      end;
+    ShutterTrajBuf := CreateStructuredBuffer(SizeOf(TGpuAngleKeyRec), UINT(Length(ShutterTrajRecs)),
+      D3D11_BIND_SHADER_RESOURCE, @ShutterTrajRecs[0]);
+    Check(FDev.CreateShaderResourceView(ShutterTrajBuf, nil, ShutterTrajSRV), 'SRV(shuttertraj)');
+
+    HolderTrajCnt := Min(Length(AConfig.HolderTrajectory.TimesSec), Length(AConfig.HolderTrajectory.AnglesDeg));
+    SetLength(HolderTrajRecs, Max(1, HolderTrajCnt));
+    if HolderTrajCnt = 0 then
+      HolderTrajRecs[0] := Default(TGpuAngleKeyRec)
+    else
+      for I := 0 to HolderTrajCnt - 1 do
+      begin
+        HolderTrajRecs[I].TimeSec := Single(AConfig.HolderTrajectory.TimesSec[I]);
+        HolderTrajRecs[I].AngleRad := Single(DegToRad(AConfig.HolderTrajectory.AnglesDeg[I]));
+      end;
+    HolderTrajBuf := CreateStructuredBuffer(SizeOf(TGpuAngleKeyRec), UINT(Length(HolderTrajRecs)),
+      D3D11_BIND_SHADER_RESOURCE, @HolderTrajRecs[0]);
+    Check(FDev.CreateShaderResourceView(HolderTrajBuf, nil, HolderTrajSRV), 'SRV(holdertraj)');
 
     ParamsCB := Default(TParamsCB);
     ParamsCB.GridNx := UINT(GridNx);
@@ -2822,6 +3126,19 @@ begin
     ParamsCB.GasSigmaVBound0 := Single(GasSigmaVBound[0]);
     ParamsCB.GasSigmaVBound1 := Single(GasSigmaVBound[1]);
     ParamsCB.GasSigmaVBound2 := Single(GasSigmaVBound[2]);
+    ParamsCB.ShutterModel := UINT(Ord(AConfig.Geometry.ShutterModel));
+    ParamsCB.ShutterMotion := UINT(Ord(AConfig.Geometry.ShutterMotion));
+    ParamsCB.CarouselEnabled := UINT(Ord(AConfig.Geometry.CarouselEnabled));
+    ParamsCB.HolderMotion := UINT(Ord(AConfig.Geometry.HolderMotion));
+    ParamsCB.ShutterDiskRadiusMm := Single(AConfig.Geometry.ShutterDiskRadiusMm);
+    ParamsCB.ShutterApertureRadiusMm := Single(AConfig.Geometry.ShutterApertureRadiusMm);
+    ParamsCB.ShutterAngleRad := Single(DegToRad(AConfig.Geometry.ShutterAngleDeg));
+    ParamsCB.CarouselOrbitRadiusMm := Single(AConfig.Geometry.CarouselOrbitRadiusMm);
+    ParamsCB.HolderAngleRad := Single(DegToRad(AConfig.Geometry.HolderAngleDeg));
+    ParamsCB.ShutterTrajCount := UINT(ShutterTrajCnt);
+    ParamsCB.HolderTrajCount := UINT(HolderTrajCnt);
+    ParamsCB.NumAllChimneys := UINT(NumActiveChimneys);
+    ParamsCB.DepTimeSec := Single(AConfig.DepositionTimeSec);
 
     SRVs[0] := SourcesSRV;
     SRVs[1] := ChannelsSRV;
@@ -2831,6 +3148,9 @@ begin
     SRVs[5] := BMaxSRV;
     SRVs[6] := GridChiSRV;
     SRVs[7] := GasSlicesSRV;
+    SRVs[8] := AllChimneysSRV;
+    SRVs[9] := ShutterTrajSRV;
+    SRVs[10] := HolderTrajSRV;
     UAVs[0] := GridAccumUAV;
     UAVs[1] := BladePacketsUAV;
     try

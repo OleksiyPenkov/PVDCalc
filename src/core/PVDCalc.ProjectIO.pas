@@ -162,6 +162,8 @@ type
     Plasma: TPvdPlasmaProject;
     MdProbes: TArray<TMdProbeSpec>;
     BladeTrajectory: TBladeTrajectory;
+    ShutterTrajectory: TAngleTrajectory;
+    HolderTrajectory: TAngleTrajectory;
     Simulation: TPvdSimulationProject;
     CalibrationDatasets: TArray<TCalibrationDatasetSpec>;
     FitBounds: TArray<TFitParamBound>;
@@ -178,6 +180,12 @@ function FitParamIdToStr(AParam: TFitParamId): string;
 function TryStrToFitParamId(const AStr: string; out AParam: TFitParamId): Boolean;
 function StaticFilterModeToStr(AMode: TStaticFilterMode): string;
 function StrToStaticFilterMode(const AStr: string): TStaticFilterMode;
+function ShutterModelToStr(AModel: TShutterModel): string;
+function StrToShutterModel(const AStr: string): TShutterModel;
+function ShutterMotionToStr(AMotion: TShutterMotionMode): string;
+function StrToShutterMotion(const AStr: string): TShutterMotionMode;
+function CarouselMotionToStr(AMotion: TCarouselMotionMode): string;
+function StrToCarouselMotion(const AStr: string): TCarouselMotionMode;
 function CreateDefaultAdsC310Project: TPvdProject;
 function ProjectToJsonObject(const AProject: TPvdProject): TJSONObject;
 function LoadProjectFromJsonObject(const ARoot: TJSONObject): TPvdProject;
@@ -374,6 +382,69 @@ begin
     Result := sfmOff
   else
     Result := sfmBoth;
+end;
+
+function ShutterModelToStr(AModel: TShutterModel): string;
+begin
+  case AModel of
+    shmRotaryAperture: Result := 'rotary_aperture';
+  else
+    Result := 'standard';
+  end;
+end;
+
+function StrToShutterModel(const AStr: string): TShutterModel;
+begin
+  if LowerCase(Trim(AStr)) = 'rotary_aperture' then
+    Result := shmRotaryAperture
+  else
+    Result := shmStandard;
+end;
+
+function ShutterMotionToStr(AMotion: TShutterMotionMode): string;
+begin
+  case AMotion of
+    smmContinuousSpin: Result := 'continuous_spin';
+    smmTrajectory: Result := 'trajectory';
+  else
+    Result := 'fixed';
+  end;
+end;
+
+function StrToShutterMotion(const AStr: string): TShutterMotionMode;
+var
+  LowS: string;
+begin
+  LowS := LowerCase(Trim(AStr));
+  if LowS = 'continuous_spin' then
+    Result := smmContinuousSpin
+  else if LowS = 'trajectory' then
+    Result := smmTrajectory
+  else
+    Result := smmFixed;
+end;
+
+function CarouselMotionToStr(AMotion: TCarouselMotionMode): string;
+begin
+  case AMotion of
+    cmmContinuousOrbit: Result := 'continuous_orbit';
+    cmmTrajectory: Result := 'trajectory';
+  else
+    Result := 'fixed';
+  end;
+end;
+
+function StrToCarouselMotion(const AStr: string): TCarouselMotionMode;
+var
+  LowS: string;
+begin
+  LowS := LowerCase(Trim(AStr));
+  if LowS = 'continuous_orbit' then
+    Result := cmmContinuousOrbit
+  else if LowS = 'trajectory' then
+    Result := cmmTrajectory
+  else
+    Result := cmmFixed;
 end;
 
 function SourceModeToStr(AMode: TSourceMode): string;
@@ -684,6 +755,15 @@ begin
     ChamberObj.AddPair('chimney_height_mm', SafeJsonNum(AProject.Chamber.ChimneyHeightMm));
     ChamberObj.AddPair('shutter_open', TJSONBool.Create(AProject.Chamber.ShutterOpen));
     ChamberObj.AddPair('shutter_z_mm', SafeJsonNum(AProject.Chamber.ShutterZMm));
+    ChamberObj.AddPair('shutter_model', ShutterModelToStr(AProject.Chamber.ShutterModel));
+    ChamberObj.AddPair('shutter_disk_radius_mm', SafeJsonNum(AProject.Chamber.ShutterDiskRadiusMm));
+    ChamberObj.AddPair('shutter_aperture_radius_mm', SafeJsonNum(AProject.Chamber.ShutterApertureRadiusMm));
+    ChamberObj.AddPair('shutter_angle_deg', SafeJsonNum(AProject.Chamber.ShutterAngleDeg));
+    ChamberObj.AddPair('shutter_motion', ShutterMotionToStr(AProject.Chamber.ShutterMotion));
+    ChamberObj.AddPair('carousel_enabled', TJSONBool.Create(AProject.Chamber.CarouselEnabled));
+    ChamberObj.AddPair('carousel_orbit_radius_mm', SafeJsonNum(AProject.Chamber.CarouselOrbitRadiusMm));
+    ChamberObj.AddPair('holder_angle_deg', SafeJsonNum(AProject.Chamber.HolderAngleDeg));
+    ChamberObj.AddPair('holder_motion', CarouselMotionToStr(AProject.Chamber.HolderMotion));
     ChamberObj.AddPair('substrate_width_x_mm', SafeJsonNum(AProject.Chamber.SubstrateWidthXMm));
     ChamberObj.AddPair('substrate_width_y_mm', SafeJsonNum(AProject.Chamber.SubstrateWidthYMm));
     ChamberObj.AddPair('A_holder_mm2', SafeJsonNum(AProject.Chamber.HolderAreaMm2));
@@ -709,6 +789,11 @@ begin
       PoseObj.AddPair('tilt_theta_rad', SafeJsonNum(AProject.Sources[I].Pose.TiltThetaRad));
       PoseObj.AddPair('tilt_phi_rad', SafeJsonNum(AProject.Sources[I].Pose.TiltPhiRad));
       PoseObj.AddPair('target_radius_mm', SafeJsonNum(AProject.Sources[I].Pose.TargetRadiusMm));
+      PoseObj.AddPair('has_chimney_override', TJSONBool.Create(AProject.Sources[I].Pose.HasChimneyOverride));
+      PoseObj.AddPair('chimney_enabled', TJSONBool.Create(AProject.Sources[I].Pose.ChimneyEnabled));
+      PoseObj.AddPair('chimney_radius_mm', SafeJsonNum(AProject.Sources[I].Pose.ChimneyRadiusMm));
+      PoseObj.AddPair('chimney_height_mm', SafeJsonNum(AProject.Sources[I].Pose.ChimneyHeightMm));
+      PoseObj.AddPair('chimney_bottom_z_mm', SafeJsonNum(AProject.Sources[I].Pose.ChimneyBottomZMm));
       SrcObj.AddPair('pose', PoseObj);
 
       SrcObj.AddPair('use_imported_b_field', TJSONBool.Create(AProject.Sources[I].UseImportedBField));
@@ -789,6 +874,16 @@ begin
     TrajObj.AddPair('times_sec', WriteDoubleArray(AProject.BladeTrajectory.TimesSec));
     TrajObj.AddPair('blade_pos_x_mm', WriteDoubleArray(AProject.BladeTrajectory.BladePosXMm));
     Result.AddPair('blade_trajectory', TrajObj);
+
+    TrajObj := TJSONObject.Create;
+    TrajObj.AddPair('times_sec', WriteDoubleArray(AProject.ShutterTrajectory.TimesSec));
+    TrajObj.AddPair('angles_deg', WriteDoubleArray(AProject.ShutterTrajectory.AnglesDeg));
+    Result.AddPair('shutter_trajectory', TrajObj);
+
+    TrajObj := TJSONObject.Create;
+    TrajObj.AddPair('times_sec', WriteDoubleArray(AProject.HolderTrajectory.TimesSec));
+    TrajObj.AddPair('angles_deg', WriteDoubleArray(AProject.HolderTrajectory.AnglesDeg));
+    Result.AddPair('holder_trajectory', TrajObj);
 
     SimObj := TJSONObject.Create;
     SimObj.AddPair('potential', PotentialModelToStr(AProject.Simulation.Potential));
@@ -943,6 +1038,15 @@ begin
     Result.Chamber.ChimneyHeightMm := ReadJsonDouble(ChamberObj, 'chimney_height_mm', 0.0);
     Result.Chamber.ShutterOpen := ReadJsonBool(ChamberObj, 'shutter_open', True);
     Result.Chamber.ShutterZMm := ReadJsonDouble(ChamberObj, 'shutter_z_mm', 0.0);
+    Result.Chamber.ShutterModel := StrToShutterModel(ReadJsonString(ChamberObj, 'shutter_model', 'standard'));
+    Result.Chamber.ShutterDiskRadiusMm := ReadJsonDouble(ChamberObj, 'shutter_disk_radius_mm', 0.0);
+    Result.Chamber.ShutterApertureRadiusMm := ReadJsonDouble(ChamberObj, 'shutter_aperture_radius_mm', 0.0);
+    Result.Chamber.ShutterAngleDeg := ReadJsonDouble(ChamberObj, 'shutter_angle_deg', 0.0);
+    Result.Chamber.ShutterMotion := StrToShutterMotion(ReadJsonString(ChamberObj, 'shutter_motion', 'fixed'));
+    Result.Chamber.CarouselEnabled := ReadJsonBool(ChamberObj, 'carousel_enabled', False);
+    Result.Chamber.CarouselOrbitRadiusMm := ReadJsonDouble(ChamberObj, 'carousel_orbit_radius_mm', 0.0);
+    Result.Chamber.HolderAngleDeg := ReadJsonDouble(ChamberObj, 'holder_angle_deg', 0.0);
+    Result.Chamber.HolderMotion := StrToCarouselMotion(ReadJsonString(ChamberObj, 'holder_motion', 'fixed'));
     Result.Chamber.SubstrateWidthXMm := ReadJsonDouble(ChamberObj, 'substrate_width_x_mm',
       Result.Substrate.WidthXMm);
     Result.Chamber.SubstrateWidthYMm := ReadJsonDouble(ChamberObj, 'substrate_width_y_mm',
@@ -983,6 +1087,11 @@ begin
         Result.Sources[I].Pose.TiltThetaRad := ReadJsonDouble(PoseObj, 'tilt_theta_rad', 0.0);
         Result.Sources[I].Pose.TiltPhiRad := ReadJsonDouble(PoseObj, 'tilt_phi_rad', 0.0);
         Result.Sources[I].Pose.TargetRadiusMm := ReadJsonDouble(PoseObj, 'target_radius_mm', 0.0);
+        Result.Sources[I].Pose.HasChimneyOverride := ReadJsonBool(PoseObj, 'has_chimney_override', False);
+        Result.Sources[I].Pose.ChimneyEnabled := ReadJsonBool(PoseObj, 'chimney_enabled', False);
+        Result.Sources[I].Pose.ChimneyRadiusMm := ReadJsonDouble(PoseObj, 'chimney_radius_mm', 0.0);
+        Result.Sources[I].Pose.ChimneyHeightMm := ReadJsonDouble(PoseObj, 'chimney_height_mm', 0.0);
+        Result.Sources[I].Pose.ChimneyBottomZMm := ReadJsonDouble(PoseObj, 'chimney_bottom_z_mm', 0.0);
       end;
       Result.Sources[I].UseImportedBField := ReadJsonBool(SrcObj, 'use_imported_b_field', False);
       Result.Sources[I].BFieldCsvPath := ReadJsonString(SrcObj, 'b_field_csv_path', '');
@@ -1055,6 +1164,20 @@ begin
   begin
     Result.BladeTrajectory.TimesSec := ReadJsonDoubleArray(TrajObj, 'times_sec');
     Result.BladeTrajectory.BladePosXMm := ReadJsonDoubleArray(TrajObj, 'blade_pos_x_mm');
+  end;
+
+  TrajObj := ARoot.GetValue<TJSONObject>('shutter_trajectory', nil);
+  if TrajObj <> nil then
+  begin
+    Result.ShutterTrajectory.TimesSec := ReadJsonDoubleArray(TrajObj, 'times_sec');
+    Result.ShutterTrajectory.AnglesDeg := ReadJsonDoubleArray(TrajObj, 'angles_deg');
+  end;
+
+  TrajObj := ARoot.GetValue<TJSONObject>('holder_trajectory', nil);
+  if TrajObj <> nil then
+  begin
+    Result.HolderTrajectory.TimesSec := ReadJsonDoubleArray(TrajObj, 'times_sec');
+    Result.HolderTrajectory.AnglesDeg := ReadJsonDoubleArray(TrajObj, 'angles_deg');
   end;
 
   SimObj := ARoot.GetValue<TJSONObject>('simulation', nil);
@@ -1324,6 +1447,20 @@ begin
 
     if AProject.Chamber.BladeEnabled and (AProject.Substrate.Motion = smRotate) then
       ErrList.Add('LVF hardware interlock: linear blade cannot be enabled when substrate motion is rotate');
+    if AProject.Chamber.BladeEnabled and AProject.Chamber.CarouselEnabled then
+      ErrList.Add('Hardware interlock: linear blade cannot be enabled when carousel holder is enabled');
+    if AProject.Chamber.CarouselEnabled then
+    begin
+      if AProject.Chamber.CarouselOrbitRadiusMm <= 0.0 then
+        ErrList.Add('carousel_orbit_radius_mm must be positive when carousel_enabled is true');
+    end;
+    if AProject.Chamber.ShutterModel = shmRotaryAperture then
+    begin
+      if AProject.Chamber.ShutterDiskRadiusMm <= 0.0 then
+        ErrList.Add('shutter_disk_radius_mm must be positive for rotary_aperture shutter');
+      if AProject.Chamber.ShutterApertureRadiusMm <= 0.0 then
+        ErrList.Add('shutter_aperture_radius_mm must be positive for rotary_aperture shutter');
+    end;
 
     if AProject.Chamber.ChamberRadiusMm <= 0.0 then
       ErrList.Add('chamber_radius_mm must be positive');

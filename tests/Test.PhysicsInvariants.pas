@@ -602,7 +602,7 @@ begin
   DemoDir := ResolveDataDemosDir;
   Files := TDirectory.GetFiles(DemoDir, '*.pvdx');
   TArray.Sort<string>(Files);
-  Assert.AreEqual<Integer>(5, Length(Files), 'Expected 5 shipped demo projects in ' + DemoDir);
+  Assert.AreEqual<Integer>(6, Length(Files), 'Expected 6 shipped demo projects in ' + DemoDir);
 
   for DemoPath in Files do
   begin

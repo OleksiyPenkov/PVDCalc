@@ -19,6 +19,7 @@ uses
   PVDCalc.GpuTransport,
   PVDCalc.SheathBipolar,
   PVDCalc.ProjectIO,
+  PVDCalc.AdsSourcesXml,
   PVDCalc.LFPSO,
   PVDCalc.LammpsExport,
   PVDCalc.GuiWorker,
@@ -75,6 +76,24 @@ type
     chkShutterOpen: TRzCheckBox;
     lblShutterZ: TRzLabel;
     edtShutterZ: TRzEdit;
+    grpCarouselShutter: TRzGroupBox;
+    chkCarouselEnabled: TRzCheckBox;
+    lblOrbitRadius: TRzLabel;
+    edtOrbitRadius: TRzEdit;
+    lblHolderMotion: TRzLabel;
+    cmbHolderMotion: TRzComboBox;
+    lblHolderAngleDeg: TRzLabel;
+    edtHolderAngleDeg: TRzEdit;
+    lblShutterModel: TRzLabel;
+    cmbShutterModel: TRzComboBox;
+    lblShutterDiskRadius: TRzLabel;
+    edtShutterDiskRadius: TRzEdit;
+    lblShutterApRadius: TRzLabel;
+    edtShutterApRadius: TRzEdit;
+    lblShutterMotion: TRzLabel;
+    cmbShutterMotion: TRzComboBox;
+    lblShutterAngleDeg: TRzLabel;
+    edtShutterAngleDeg: TRzEdit;
     grpBladeInterlock: TRzGroupBox;
     chkBladeEnabled: TRzCheckBox;
     lblBladeGapZ: TRzLabel;
@@ -91,6 +110,7 @@ type
     cmbSourceSelect: TRzComboBox;
     btnAddSource: TRzButton;
     btnRemoveSource: TRzButton;
+    btnImportSourcesXml: TRzButton;
     grpSourcePose: TRzGroupBox;
     lblSrcName: TRzLabel;
     edtSrcName: TRzEdit;
@@ -110,6 +130,14 @@ type
     edtSrcTiltPhiDeg: TRzEdit;
     lblSrcTargetRadius: TRzLabel;
     edtSrcTargetRadius: TRzEdit;
+    chkSrcChimneyOverride: TRzCheckBox;
+    chkSrcChimneyEnabled: TRzCheckBox;
+    lblSrcChimneyRadius: TRzLabel;
+    edtSrcChimneyRadius: TRzEdit;
+    lblSrcChimneyBottomZ: TRzLabel;
+    edtSrcChimneyBottomZ: TRzEdit;
+    lblSrcChimneyHeight: TRzLabel;
+    edtSrcChimneyHeight: TRzEdit;
     grpSourceDischarge: TRzGroupBox;
     chkSrcUseBField: TRzCheckBox;
     lblSrcBFieldPath: TRzLabel;
@@ -239,6 +267,16 @@ type
     btnAddTrajPt: TRzButton;
     btnRemoveTrajPt: TRzButton;
     grdBladeTraj: TStringGrid;
+    grpShutterTraj: TRzGroupBox;
+    pnlShutterTrajBtns: TRzPanel;
+    btnAddShutterTrajPt: TRzButton;
+    btnRemoveShutterTrajPt: TRzButton;
+    grdShutterTraj: TStringGrid;
+    grpHolderTraj: TRzGroupBox;
+    pnlHolderTrajBtns: TRzPanel;
+    btnAddHolderTrajPt: TRzButton;
+    btnRemoveHolderTrajPt: TRzButton;
+    grdHolderTraj: TStringGrid;
     splMain: TSplitter;
     pnlRight: TRzPanel;
     pnlRightTop: TRzPanel;
@@ -262,6 +300,7 @@ type
     mniOpenDemosFolder: TMenuItem;
     mniSepDemos: TMenuItem;
     mniOpenProject: TMenuItem;
+    mniImportSourcesXml: TMenuItem;
     mniSaveProject: TMenuItem;
     mniSaveAs: TMenuItem;
     mniSepFile: TMenuItem;
@@ -299,6 +338,7 @@ type
     actHelpManual: TAction;
     actAbout: TAction;
     dlgOpenProject: TOpenDialog;
+    dlgOpenSourcesXml: TOpenDialog;
     dlgSaveProject: TSaveDialog;
     icMain: TImageCollection;
     vilToolbar: TVirtualImageList;
@@ -306,6 +346,12 @@ type
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure chkBladeEnabledClick(Sender: TObject);
+    procedure chkCarouselEnabledClick(Sender: TObject);
+    procedure mniImportSourcesXmlClick(Sender: TObject);
+    procedure btnAddShutterTrajPtClick(Sender: TObject);
+    procedure btnRemoveShutterTrajPtClick(Sender: TObject);
+    procedure btnAddHolderTrajPtClick(Sender: TObject);
+    procedure btnRemoveHolderTrajPtClick(Sender: TObject);
     procedure chkReactiveEnabledClick(Sender: TObject);
     procedure cmbBiasModeChange(Sender: TObject);
     procedure cmbSubstrateMotionChange(Sender: TObject);
@@ -438,6 +484,12 @@ begin
 
   grdBladeTraj.Cells[0, 0] := 'Time (s)';
   grdBladeTraj.Cells[1, 0] := 'Blade X (mm)';
+
+  grdShutterTraj.Cells[0, 0] := 'Time (s)';
+  grdShutterTraj.Cells[1, 0] := 'Shutter (deg)';
+
+  grdHolderTraj.Cells[0, 0] := 'Time (s)';
+  grdHolderTraj.Cells[1, 0] := 'Holder (deg)';
 end;
 
 procedure TfrmMain.LoadMaterialsList;
@@ -563,9 +615,15 @@ begin
   begin
     cmbSubstrateMotion.ItemIndex := Ord(smStatic);
     cmbSubstrateMotion.Enabled := False;
+    chkCarouselEnabled.Checked := False;
+    chkCarouselEnabled.Enabled := False;
   end
   else
+  begin
     cmbSubstrateMotion.Enabled := True;
+    chkCarouselEnabled.Enabled := True;
+  end;
+  chkBladeEnabled.Enabled := not chkCarouselEnabled.Checked;
 end;
 
 procedure TfrmMain.chkBladeEnabledClick(Sender: TObject);
@@ -574,6 +632,54 @@ begin
     Exit;
   ApplyBladeMotionInterlock;
   RefreshChamberPreview;
+end;
+
+procedure TfrmMain.chkCarouselEnabledClick(Sender: TObject);
+begin
+  if FUpdatingUI then
+    Exit;
+  if chkCarouselEnabled.Checked then
+    chkBladeEnabled.Checked := False;
+  ApplyBladeMotionInterlock;
+  RefreshChamberPreview;
+end;
+
+procedure TfrmMain.mniImportSourcesXmlClick(Sender: TObject);
+var
+  Proj: TPvdProject;
+  MatLib: TMaterialLibrary;
+  MatPath: string;
+  ImportedCount: Integer;
+  Warnings: TArray<string>;
+begin
+  if not dlgOpenSourcesXml.Execute then
+    Exit;
+  Proj := BuildProjectFromUI;
+  MatLib := TMaterialLibrary.Create;
+  try
+    MatPath := ResolveDataFilePath('materials.json');
+    if TFile.Exists(MatPath) then
+      MatLib.LoadFromFile(MatPath);
+    if ImportAdsSourcesXmlIntoProject(dlgOpenSourcesXml.FileName, MatLib, Proj,
+      ImportedCount, Warnings) then
+    begin
+      LoadProjectToUI(Proj);
+      AppendLog(Format('Imported %d magnetron source(s) from %s',
+        [ImportedCount, dlgOpenSourcesXml.FileName]));
+      if Length(Warnings) > 0 then
+        AppendLog('Sources.xml warnings: ' + string.Join('; ', Warnings));
+      stsStatus.Caption := Format('Imported %d sources from Sources.xml', [ImportedCount]);
+    end
+    else
+    begin
+      AppendLog('Sources.xml import failed: ' + string.Join('; ', Warnings));
+      if Visible then
+        MessageDlg('Sources.xml import failed:' + sLineBreak +
+          string.Join(sLineBreak, Warnings), mtWarning, [mbOK], 0);
+    end;
+  finally
+    MatLib.Free;
+  end;
 end;
 
 procedure TfrmMain.chkReactiveEnabledClick(Sender: TObject);
@@ -642,6 +748,11 @@ begin
     edtSrcTiltThetaDeg.Text := FmtNum(RadToDeg(Src.Pose.TiltThetaRad));
     edtSrcTiltPhiDeg.Text := FmtNum(RadToDeg(Src.Pose.TiltPhiRad));
     edtSrcTargetRadius.Text := FmtNum(Src.Pose.TargetRadiusMm);
+    chkSrcChimneyOverride.Checked := Src.Pose.HasChimneyOverride;
+    chkSrcChimneyEnabled.Checked := Src.Pose.ChimneyEnabled;
+    edtSrcChimneyRadius.Text := FmtNum(Src.Pose.ChimneyRadiusMm);
+    edtSrcChimneyBottomZ.Text := FmtNum(Src.Pose.ChimneyBottomZMm);
+    edtSrcChimneyHeight.Text := FmtNum(Src.Pose.ChimneyHeightMm);
     chkSrcUseBField.Checked := Src.UseImportedBField;
     edtSrcBFieldPath.Text := Src.BFieldCsvPath;
     edtSrcRacetrackR0.Text := FmtNum(Src.RacetrackR0Mm);
@@ -676,6 +787,11 @@ begin
   Src.Pose.TiltThetaRad := DegToRad(ParseDbl(edtSrcTiltThetaDeg.Text, RadToDeg(Src.Pose.TiltThetaRad)));
   Src.Pose.TiltPhiRad := DegToRad(ParseDbl(edtSrcTiltPhiDeg.Text, RadToDeg(Src.Pose.TiltPhiRad)));
   Src.Pose.TargetRadiusMm := ParseDbl(edtSrcTargetRadius.Text, Src.Pose.TargetRadiusMm);
+  Src.Pose.HasChimneyOverride := chkSrcChimneyOverride.Checked;
+  Src.Pose.ChimneyEnabled := chkSrcChimneyEnabled.Checked;
+  Src.Pose.ChimneyRadiusMm := ParseDbl(edtSrcChimneyRadius.Text, Src.Pose.ChimneyRadiusMm);
+  Src.Pose.ChimneyBottomZMm := ParseDbl(edtSrcChimneyBottomZ.Text, Src.Pose.ChimneyBottomZMm);
+  Src.Pose.ChimneyHeightMm := ParseDbl(edtSrcChimneyHeight.Text, Src.Pose.ChimneyHeightMm);
   Src.UseImportedBField := chkSrcUseBField.Checked;
   Src.BFieldCsvPath := Trim(edtSrcBFieldPath.Text);
   Src.RacetrackR0Mm := ParseDbl(edtSrcRacetrackR0.Text, Src.RacetrackR0Mm);
@@ -857,6 +973,80 @@ begin
   grdBladeTraj.RowCount := grdBladeTraj.RowCount - 1;
 end;
 
+procedure TfrmMain.btnAddShutterTrajPtClick(Sender: TObject);
+var
+  Row: Integer;
+begin
+  if (grdShutterTraj.RowCount = 2) and (Trim(grdShutterTraj.Cells[0, 1]) = '') then
+    Row := 1
+  else
+  begin
+    Row := grdShutterTraj.RowCount;
+    grdShutterTraj.RowCount := Row + 1;
+  end;
+  grdShutterTraj.Cells[0, Row] := '0';
+  grdShutterTraj.Cells[1, Row] := '0';
+end;
+
+procedure TfrmMain.btnRemoveShutterTrajPtClick(Sender: TObject);
+var
+  R, C: Integer;
+begin
+  if grdShutterTraj.RowCount <= 2 then
+  begin
+    for C := 0 to grdShutterTraj.ColCount - 1 do
+      grdShutterTraj.Cells[C, 1] := '';
+    Exit;
+  end;
+  R := grdShutterTraj.Row;
+  if R < 1 then
+    R := grdShutterTraj.RowCount - 1;
+  while R < grdShutterTraj.RowCount - 1 do
+  begin
+    for C := 0 to grdShutterTraj.ColCount - 1 do
+      grdShutterTraj.Cells[C, R] := grdShutterTraj.Cells[C, R + 1];
+    Inc(R);
+  end;
+  grdShutterTraj.RowCount := grdShutterTraj.RowCount - 1;
+end;
+
+procedure TfrmMain.btnAddHolderTrajPtClick(Sender: TObject);
+var
+  Row: Integer;
+begin
+  if (grdHolderTraj.RowCount = 2) and (Trim(grdHolderTraj.Cells[0, 1]) = '') then
+    Row := 1
+  else
+  begin
+    Row := grdHolderTraj.RowCount;
+    grdHolderTraj.RowCount := Row + 1;
+  end;
+  grdHolderTraj.Cells[0, Row] := '0';
+  grdHolderTraj.Cells[1, Row] := '0';
+end;
+
+procedure TfrmMain.btnRemoveHolderTrajPtClick(Sender: TObject);
+var
+  R, C: Integer;
+begin
+  if grdHolderTraj.RowCount <= 2 then
+  begin
+    for C := 0 to grdHolderTraj.ColCount - 1 do
+      grdHolderTraj.Cells[C, 1] := '';
+    Exit;
+  end;
+  R := grdHolderTraj.Row;
+  if R < 1 then
+    R := grdHolderTraj.RowCount - 1;
+  while R < grdHolderTraj.RowCount - 1 do
+  begin
+    for C := 0 to grdHolderTraj.ColCount - 1 do
+      grdHolderTraj.Cells[C, R] := grdHolderTraj.Cells[C, R + 1];
+    Inc(R);
+  end;
+  grdHolderTraj.RowCount := grdHolderTraj.RowCount - 1;
+end;
+
 procedure TfrmMain.RefreshChamberPreview;
 begin
   fraChamber3D.BindProject(BuildProjectFromUI);
@@ -931,6 +1121,15 @@ begin
     edtChimneyHeight.Text := FmtNum(Cloned.Chamber.ChimneyHeightMm);
     chkShutterOpen.Checked := Cloned.Chamber.ShutterOpen;
     edtShutterZ.Text := FmtNum(Cloned.Chamber.ShutterZMm);
+    chkCarouselEnabled.Checked := Cloned.Chamber.CarouselEnabled;
+    edtOrbitRadius.Text := FmtNum(Cloned.Chamber.CarouselOrbitRadiusMm);
+    cmbHolderMotion.ItemIndex := Ord(Cloned.Chamber.HolderMotion);
+    edtHolderAngleDeg.Text := FmtNum(Cloned.Chamber.HolderAngleDeg);
+    cmbShutterModel.ItemIndex := Ord(Cloned.Chamber.ShutterModel);
+    edtShutterDiskRadius.Text := FmtNum(Cloned.Chamber.ShutterDiskRadiusMm);
+    edtShutterApRadius.Text := FmtNum(Cloned.Chamber.ShutterApertureRadiusMm);
+    cmbShutterMotion.ItemIndex := Ord(Cloned.Chamber.ShutterMotion);
+    edtShutterAngleDeg.Text := FmtNum(Cloned.Chamber.ShutterAngleDeg);
     chkBladeEnabled.Checked := Cloned.Chamber.BladeEnabled;
     edtBladeGapZ.Text := FmtNum(Cloned.Chamber.BladeGapZMm);
     edtBladeEdgeX.Text := FmtNum(Cloned.Chamber.BladeEdgeXMm);
@@ -1021,6 +1220,32 @@ begin
         grdBladeTraj.Cells[1, I + 1] := FmtNum(Cloned.BladeTrajectory.BladePosXMm[I]);
       end;
 
+    TrajLen := Min(Length(Cloned.ShutterTrajectory.TimesSec),
+      Length(Cloned.ShutterTrajectory.AnglesDeg));
+    grdShutterTraj.RowCount := Max(2, TrajLen + 1);
+    if TrajLen = 0 then
+      for C := 0 to grdShutterTraj.ColCount - 1 do
+        grdShutterTraj.Cells[C, 1] := ''
+    else
+      for I := 0 to TrajLen - 1 do
+      begin
+        grdShutterTraj.Cells[0, I + 1] := FmtNum(Cloned.ShutterTrajectory.TimesSec[I]);
+        grdShutterTraj.Cells[1, I + 1] := FmtNum(Cloned.ShutterTrajectory.AnglesDeg[I]);
+      end;
+
+    TrajLen := Min(Length(Cloned.HolderTrajectory.TimesSec),
+      Length(Cloned.HolderTrajectory.AnglesDeg));
+    grdHolderTraj.RowCount := Max(2, TrajLen + 1);
+    if TrajLen = 0 then
+      for C := 0 to grdHolderTraj.ColCount - 1 do
+        grdHolderTraj.Cells[C, 1] := ''
+    else
+      for I := 0 to TrajLen - 1 do
+      begin
+        grdHolderTraj.Cells[0, I + 1] := FmtNum(Cloned.HolderTrajectory.TimesSec[I]);
+        grdHolderTraj.Cells[1, I + 1] := FmtNum(Cloned.HolderTrajectory.AnglesDeg[I]);
+      end;
+
     fraFitView.LoadFromProject(Cloned, APreserveFitResults);
     fraChamber3D.BindProject(Cloned);
     UpdateWindowCaption;
@@ -1055,6 +1280,24 @@ begin
   Result.Chamber.ChimneyHeightMm := ParseDbl(edtChimneyHeight.Text, Result.Chamber.ChimneyHeightMm);
   Result.Chamber.ShutterOpen := chkShutterOpen.Checked;
   Result.Chamber.ShutterZMm := ParseDbl(edtShutterZ.Text, Result.Chamber.ShutterZMm);
+  Result.Chamber.CarouselEnabled := chkCarouselEnabled.Checked;
+  Result.Chamber.CarouselOrbitRadiusMm := ParseDbl(edtOrbitRadius.Text, Result.Chamber.CarouselOrbitRadiusMm);
+  if (cmbHolderMotion.ItemIndex >= 0) and (cmbHolderMotion.ItemIndex <= Ord(High(TCarouselMotionMode))) then
+    Result.Chamber.HolderMotion := TCarouselMotionMode(cmbHolderMotion.ItemIndex)
+  else
+    Result.Chamber.HolderMotion := cmmFixed;
+  Result.Chamber.HolderAngleDeg := ParseDbl(edtHolderAngleDeg.Text, Result.Chamber.HolderAngleDeg);
+  if (cmbShutterModel.ItemIndex >= 0) and (cmbShutterModel.ItemIndex <= Ord(High(TShutterModel))) then
+    Result.Chamber.ShutterModel := TShutterModel(cmbShutterModel.ItemIndex)
+  else
+    Result.Chamber.ShutterModel := shmStandard;
+  Result.Chamber.ShutterDiskRadiusMm := ParseDbl(edtShutterDiskRadius.Text, Result.Chamber.ShutterDiskRadiusMm);
+  Result.Chamber.ShutterApertureRadiusMm := ParseDbl(edtShutterApRadius.Text, Result.Chamber.ShutterApertureRadiusMm);
+  if (cmbShutterMotion.ItemIndex >= 0) and (cmbShutterMotion.ItemIndex <= Ord(High(TShutterMotionMode))) then
+    Result.Chamber.ShutterMotion := TShutterMotionMode(cmbShutterMotion.ItemIndex)
+  else
+    Result.Chamber.ShutterMotion := smmFixed;
+  Result.Chamber.ShutterAngleDeg := ParseDbl(edtShutterAngleDeg.Text, Result.Chamber.ShutterAngleDeg);
   Result.Chamber.BladeEnabled := chkBladeEnabled.Checked;
   Result.Chamber.BladeGapZMm := ParseDbl(edtBladeGapZ.Text, Result.Chamber.BladeGapZMm);
   Result.Chamber.BladeEdgeXMm := ParseDbl(edtBladeEdgeX.Text, Result.Chamber.BladeEdgeXMm);
@@ -1166,6 +1409,46 @@ begin
       SetLength(Result.BladeTrajectory.BladePosXMm, Count + 1);
       Result.BladeTrajectory.TimesSec[Count] := TVal;
       Result.BladeTrajectory.BladePosXMm[Count] := XVal;
+      Inc(Count);
+    end;
+  end;
+
+  Result.ShutterTrajectory.TimesSec := nil;
+  Result.ShutterTrajectory.AnglesDeg := nil;
+  Count := 0;
+  for R := 1 to grdShutterTraj.RowCount - 1 do
+  begin
+    TimeStr := Trim(grdShutterTraj.Cells[0, R]);
+    PosStr := Trim(grdShutterTraj.Cells[1, R]);
+    if (TimeStr = '') and (PosStr = '') then
+      Continue;
+    if TryStrToFloat(TimeStr, TVal, TFormatSettings.Invariant) and
+       TryStrToFloat(PosStr, XVal, TFormatSettings.Invariant) then
+    begin
+      SetLength(Result.ShutterTrajectory.TimesSec, Count + 1);
+      SetLength(Result.ShutterTrajectory.AnglesDeg, Count + 1);
+      Result.ShutterTrajectory.TimesSec[Count] := TVal;
+      Result.ShutterTrajectory.AnglesDeg[Count] := XVal;
+      Inc(Count);
+    end;
+  end;
+
+  Result.HolderTrajectory.TimesSec := nil;
+  Result.HolderTrajectory.AnglesDeg := nil;
+  Count := 0;
+  for R := 1 to grdHolderTraj.RowCount - 1 do
+  begin
+    TimeStr := Trim(grdHolderTraj.Cells[0, R]);
+    PosStr := Trim(grdHolderTraj.Cells[1, R]);
+    if (TimeStr = '') and (PosStr = '') then
+      Continue;
+    if TryStrToFloat(TimeStr, TVal, TFormatSettings.Invariant) and
+       TryStrToFloat(PosStr, XVal, TFormatSettings.Invariant) then
+    begin
+      SetLength(Result.HolderTrajectory.TimesSec, Count + 1);
+      SetLength(Result.HolderTrajectory.AnglesDeg, Count + 1);
+      Result.HolderTrajectory.TimesSec[Count] := TVal;
+      Result.HolderTrajectory.AnglesDeg[Count] := XVal;
       Inc(Count);
     end;
   end;

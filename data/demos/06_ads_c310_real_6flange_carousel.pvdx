@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "units": "canonical_mm_A_eV_V",
+  "name": "ADS C310 Real 6-Flange Carousel (4 Vertical Magnetrons, Rotary Shutter)",
+  "chamber": {
+    "chamber_radius_mm": 350,
+    "chamber_height_mm": 420,
+    "A_wall_mm2": 920000,
+    "chimney_enabled": false,
+    "chimney_radius_mm": 68,
+    "chimney_height_mm": 240,
+    "shutter_open": true,
+    "shutter_z_mm": 40,
+    "shutter_model": "rotary_aperture",
+    "shutter_disk_radius_mm": 325,
+    "shutter_aperture_radius_mm": 55,
+    "shutter_angle_deg": 60,
+    "shutter_motion": "fixed",
+    "carousel_enabled": true,
+    "carousel_orbit_radius_mm": 230,
+    "holder_angle_deg": 60,
+    "holder_motion": "fixed",
+    "substrate_width_x_mm": 50,
+    "substrate_width_y_mm": 50,
+    "A_holder_mm2": 13273,
+    "blade_enabled": false,
+    "blade_gap_z_mm": 0.3,
+    "blade_edge_x_mm": 0
+  },
+  "source_mode": "cosputter",
+  "sources": [
+    {
+      "name": "M1_F2_Si",
+      "kind": "magnetron",
+      "material_symbol": "Si",
+      "pose": {
+        "center_x_mm": 115,
+        "center_y_mm": 199.18584287,
+        "lift_z_mm": 140,
+        "tilt_theta_rad": 0,
+        "tilt_phi_rad": 0,
+        "target_radius_mm": 50.8,
+        "has_chimney_override": true,
+        "chimney_enabled": true,
+        "chimney_radius_mm": 68,
+        "chimney_height_mm": 240,
+        "chimney_bottom_z_mm": 55
+      },
+      "use_imported_b_field": false,
+      "b_field_csv_path": "",
+      "racetrack_r0_mm": 24,
+      "racetrack_sigma_r_mm": 8,
+      "ion_current_A": 0.65,
+      "discharge_power_W": 260,
+      "neg_ion_yield_override": -1
+    },
+    {
+      "name": "M2_F3_C",
+      "kind": "magnetron",
+      "material_symbol": "C",
+      "pose": {
+        "center_x_mm": -115,
+        "center_y_mm": 199.18584287,
+        "lift_z_mm": 120,
+        "tilt_theta_rad": 0,
+        "tilt_phi_rad": 0,
+        "target_radius_mm": 50.8,
+        "has_chimney_override": true,
+        "chimney_enabled": false,
+        "chimney_radius_mm": 68,
+        "chimney_height_mm": 240,
+        "chimney_bottom_z_mm": 55
+      },
+      "use_imported_b_field": false,
+      "b_field_csv_path": "",
+      "racetrack_r0_mm": 25,
+      "racetrack_sigma_r_mm": 6,
+      "ion_current_A": 0.5,
+      "discharge_power_W": 220,
+      "neg_ion_yield_override": -1
+    },
+    {
+      "name": "M3_F5_W",
+      "kind": "magnetron",
+      "material_symbol": "W",
+      "pose": {
+        "center_x_mm": -115,
+        "center_y_mm": -199.18584287,
+        "lift_z_mm": 100,
+        "tilt_theta_rad": 0,
+        "tilt_phi_rad": 0,
+        "target_radius_mm": 50.8,
+        "has_chimney_override": true,
+        "chimney_enabled": true,
+        "chimney_radius_mm": 68,
+        "chimney_height_mm": 240,
+        "chimney_bottom_z_mm": 55
+      },
+      "use_imported_b_field": false,
+      "b_field_csv_path": "",
+      "racetrack_r0_mm": 25,
+      "racetrack_sigma_r_mm": 6,
+      "ion_current_A": 0.35,
+      "discharge_power_W": 150,
+      "neg_ion_yield_override": -1
+    },
+    {
+      "name": "M4_F6_Ti",
+      "kind": "magnetron",
+      "material_symbol": "Ti",
+      "pose": {
+        "center_x_mm": 115,
+        "center_y_mm": -199.18584287,
+        "lift_z_mm": 110,
+        "tilt_theta_rad": 0,
+        "tilt_phi_rad": 0,
+        "target_radius_mm": 50.8,
+        "has_chimney_override": true,
+        "chimney_enabled": false,
+        "chimney_radius_mm": 68,
+        "chimney_height_mm": 240,
+        "chimney_bottom_z_mm": 55
+      },
+      "use_imported_b_field": false,
+      "b_field_csv_path": "",
+      "racetrack_r0_mm": 25,
+      "racetrack_sigma_r_mm": 6,
+      "ion_current_A": 0.55,
+      "discharge_power_W": 240,
+      "neg_ion_yield_override": -1
+    }
+  ],
+  "gas": {
+    "pressure_Ar_mTorr": 2.0,
+    "pressure_O2_mTorr": 0,
+    "pressure_N2_mTorr": 0,
+    "flow_Ar_sccm": 30,
+    "flow_O2_sccm": 0,
+    "flow_N2_sccm": 0,
+    "pump_speed_Lps": 200,
+    "gas_temp_K": 300,
+    "rarefaction_alpha": 0.45
+  },
+  "reactive": {
+    "enabled": false,
+    "init_theta_O": 0,
+    "init_theta_N": 0,
+    "oxide_over_nitride_displacement_rate": 1,
+    "alpha_target_O2": 0,
+    "alpha_wall_O2": 0,
+    "alpha_target_N2": 0,
+    "alpha_wall_N2": 0
+  },
+  "substrate": {
+    "width_x_mm": 50,
+    "width_y_mm": 50,
+    "A_holder_mm2": 13273,
+    "motion": "rotate",
+    "is_insulating": true,
+    "thickness_mm": 0.5,
+    "epsilon_r": 4.6,
+    "bias_mode": "floating",
+    "bias_V": 0,
+    "bias_V_off": 0,
+    "bias_freq_kHz": 40,
+    "bias_duty": 0.5,
+    "include_resputtering": true,
+    "include_ion_bias_resputtering": false
+  },
+  "plasma": {
+    "Vp0_V": 15,
+    "electron_temp_eV": 2.5,
+    "ni_scale": 10000000000000000,
+    "metal_ion_frac": 0.02,
+    "dissoc_O2_frac": 0.1,
+    "dissoc_N2_frac": 0.05
+  },
+  "md_probes": [
+    {
+      "name": "center",
+      "x_mm": 0,
+      "y_mm": 0,
+      "radius_mm": 5
+    }
+  ],
+  "blade_trajectory": {
+    "times_sec": [],
+    "blade_pos_x_mm": []
+  },
+  "shutter_trajectory": {
+    "times_sec": [],
+    "angles_deg": []
+  },
+  "holder_trajectory": {
+    "times_sec": [],
+    "angles_deg": []
+  },
+  "simulation": {
+    "potential": "ZBL",
+    "chi_min_deg": 0.5,
+    "grid_nx": 40,
+    "grid_ny": 40,
+    "num_particles": 250000,
+    "deposition_time_sec": 30,
+    "record_blade_packets": false,
+    "use_time_sliced_blade": false,
+    "split_molecular_impacts": true,
+    "seed": 42,
+    "num_threads": 0,
+    "use_gpu": false,
+    "static_filter_mode": "both"
+  }
+}

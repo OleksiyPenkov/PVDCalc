@@ -189,11 +189,19 @@ begin
     ChimneyStr := 'Disabled';
   AddRow('Chimney', ChimneyStr);
 
-  if FProject.Chamber.ShutterOpen then
+  if FProject.Chamber.ShutterModel = shmRotaryAperture then
+    ShutterStr := Format('Rotary Ap (Z=%.4g, Rd=%.4g, Ra=%.4g, %.4g deg)',
+      [FProject.Chamber.ShutterZMm, FProject.Chamber.ShutterDiskRadiusMm,
+       FProject.Chamber.ShutterApertureRadiusMm, FProject.Chamber.ShutterAngleDeg], InvFS)
+  else if FProject.Chamber.ShutterOpen then
     ShutterStr := Format('Open (Z=%.4g mm)', [FProject.Chamber.ShutterZMm], InvFS)
   else
     ShutterStr := Format('Closed (Z=%.4g mm)', [FProject.Chamber.ShutterZMm], InvFS);
   AddRow('Shutter', ShutterStr);
+
+  if FProject.Chamber.CarouselEnabled then
+    AddRow('Carousel', Format('Enabled (R=%.4g mm, %.4g deg)',
+      [FProject.Chamber.CarouselOrbitRadiusMm, FProject.Chamber.HolderAngleDeg], InvFS));
 
   if FProject.Chamber.BladeEnabled then
     BladeStr := Format('Enabled (gap %.4g mm, edge %.4g mm)',

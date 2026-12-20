@@ -53,6 +53,8 @@ type
     RecordBladePackets: Boolean;
     UseTimeSlicedBlade: Boolean;
     BladeTrajectory: TBladeTrajectory;
+    ShutterTrajectory: TAngleTrajectory;
+    HolderTrajectory: TAngleTrajectory;
     MdProbes: TArray<TMdProbeSpec>;
     Seed: UInt64;
     NumThreads: Integer;
@@ -205,6 +207,11 @@ type
     RecordBladePackets: Boolean;
     UseTimeSlicedBlade: Boolean;
     BladeTrajectory: TBladeTrajectory;
+    ShutterTrajectory: TAngleTrajectory;
+    HolderTrajectory: TAngleTrajectory;
+    HasShutterTraj: Boolean;
+    HasHolderTraj: Boolean;
+    AllSourcePoses: TArray<TSourcePose>;
     TrajHasSpan: Boolean;
     TrajT0: Double;
     TrajDt: Double;
@@ -565,17 +572,19 @@ end;
 procedure TallySubstrateAndProbeHit(AShared: PTransportShared; ATally: PWorkerTally;
   const AHitPosMm, ADir: TVec3; ASpeciesIdx, ASrcIdx: Integer;
   AIsDepositingMetal: Boolean; AMassAmu, AEnergyEv, AParticleWeightPerS,
-  AInvFilmMassRef: Double; var ARng: TXoshiro256);
+  AInvFilmMassRef, AHolderAngleRad: Double; var ARng: TXoshiro256);
 var
   Ix, Iy, CellIdx, PrIdx, IE, ITheta, IPhi, BinIdx: Integer;
   CosPol, PolarRad, AzimRad, ResputY, MomFactor: Double;
-  RotAngle, CosA, SinA, ProbeX, ProbeY, DxProbe, DyProbe: Double;
+  RotAngle, CosA, SinA, LocalX, LocalY, ProbeX, ProbeY, DxProbe, DyProbe: Double;
 begin
   if AShared^.IsPass1 then
     Exit;
 
-  Ix := Floor((AHitPosMm.X + AShared^.HalfWx) * AShared^.InvDx);
-  Iy := Floor((AHitPosMm.Y + AShared^.HalfWy) * AShared^.InvDy);
+  WorldToSubstrateLocalXY(AShared^.Geometry, AHitPosMm.X, AHitPosMm.Y,
+    AHolderAngleRad, LocalX, LocalY);
+  Ix := Floor((LocalX + AShared^.HalfWx) * AShared^.InvDx);
+  Iy := Floor((LocalY + AShared^.HalfWy) * AShared^.InvDy);
   if Ix >= AShared^.GridNx then Ix := AShared^.GridNx - 1;
   if Iy >= AShared^.GridNy then Iy := AShared^.GridNy - 1;
   if (Ix < 0) or (Iy < 0) then
@@ -616,9 +625,11 @@ begin
       RotAngle := ARng.NextDouble * (2.0 * Pi);
       CosA := Cos(RotAngle);
       SinA := Sin(RotAngle);
-      ProbeX := CosA * AHitPosMm.X + SinA * AHitPosMm.Y;
-      ProbeY := -SinA * AHitPosMm.X + CosA * AHitPosMm.Y;
+      ProbeX := CosA * LocalX + SinA * LocalY;
+      ProbeY := -SinA * LocalX + CosA * LocalY;
       AzimRad := ArcTan2(ADir.Y, ADir.X) - RotAngle;
+      if AShared^.Geometry.CarouselEnabled then
+        AzimRad := AzimRad - AHolderAngleRad;
       while AzimRad < -Pi do
         AzimRad := AzimRad + 2.0 * Pi;
       while AzimRad >= Pi do
@@ -626,9 +637,17 @@ begin
     end
     else
     begin
-      ProbeX := AHitPosMm.X;
-      ProbeY := AHitPosMm.Y;
+      ProbeX := LocalX;
+      ProbeY := LocalY;
       AzimRad := ArcTan2(ADir.Y, ADir.X);
+      if AShared^.Geometry.CarouselEnabled then
+      begin
+        AzimRad := AzimRad - AHolderAngleRad;
+        while AzimRad < -Pi do
+          AzimRad := AzimRad + 2.0 * Pi;
+        while AzimRad >= Pi do
+          AzimRad := AzimRad - 2.0 * Pi;
+      end;
     end;
 
     for PrIdx := 0 to High(AShared^.MdProbes) do
@@ -681,7 +700,7 @@ var
   Vp, EnergyEv, MassAmu, ParticleWeightPerS, BladePacketWeight: Double;
   SpeciesIdx, LutGrpIdx, SliceIdx: Integer;
   StripKind: Byte;
-  BladeX, TraceBladeX, TSample: Double;
+  BladeX, TraceBladeX, TSample, ShutterAngleRad, HolderAngleRad, TimeSampleAngle: Double;
   RecordBladeNow, RecordedBlade, Alive, NeedTrace, NeedRateUpdate: Boolean;
   Hit: TGeometryHit;
   DistToBound: Double;
@@ -791,6 +810,26 @@ begin
 
       RecordedBlade := False;
 
+      ShutterAngleRad := DegToRad(AShared^.Geometry.ShutterAngleDeg);
+      HolderAngleRad := DegToRad(AShared^.Geometry.HolderAngleDeg);
+      if (AShared^.Geometry.ShutterMotion <> smmFixed) or
+         (AShared^.Geometry.HolderMotion <> cmmFixed) then
+      begin
+        TimeSampleAngle := ARng.NextDouble * AShared^.DepositionTimeSec;
+        case AShared^.Geometry.ShutterMotion of
+          smmContinuousSpin: ShutterAngleRad := ARng.NextDouble * (2.0 * Pi);
+          smmTrajectory:
+            if AShared^.HasShutterTraj then
+              ShutterAngleRad := DegToRad(InterpolateAngleDeg(AShared^.ShutterTrajectory, TimeSampleAngle));
+        end;
+        case AShared^.Geometry.HolderMotion of
+          cmmContinuousOrbit: HolderAngleRad := ARng.NextDouble * (2.0 * Pi);
+          cmmTrajectory:
+            if AShared^.HasHolderTraj then
+              HolderAngleRad := DegToRad(InterpolateAngleDeg(AShared^.HolderTrajectory, TimeSampleAngle));
+        end;
+      end;
+
       if not AShared^.HasGas then
       begin
         Alive := True;
@@ -803,7 +842,8 @@ begin
           else
             TraceBladeX := BladeX;
 
-          Hit := TraceRayChamber(AShared^.Geometry, Pose, Pos, Dir, TraceBladeX, RecordBladeNow);
+          Hit := TraceRayChamberEx(AShared^.Geometry, Pose, AShared^.AllSourcePoses,
+            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad);
 
           if Hit.Kind = ghBladePlaneOpen then
           begin
@@ -834,7 +874,7 @@ begin
           begin
             TallySubstrateAndProbeHit(AShared, ATally, Hit.PosMm, Dir,
               SpeciesIdx, SrcIdx, LocalChannels[ChIdx].IsDepositingMetal,
-              MassAmu, EnergyEv, ParticleWeightPerS, InvFilmMassRef, ARng);
+              MassAmu, EnergyEv, ParticleWeightPerS, InvFilmMassRef, HolderAngleRad, ARng);
             Alive := False;
           end
           else
@@ -867,7 +907,8 @@ begin
           else
             TraceBladeX := BladeX;
 
-          Hit := TraceRayChamber(AShared^.Geometry, Pose, Pos, Dir, TraceBladeX, RecordBladeNow);
+          Hit := TraceRayChamberEx(AShared^.Geometry, Pose, AShared^.AllSourcePoses,
+            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad);
           if Hit.Kind = ghNone then
             Break;
           DistToBound := Hit.DistanceMm;
@@ -962,7 +1003,7 @@ begin
           begin
             TallySubstrateAndProbeHit(AShared, ATally, Hit.PosMm, Dir,
               SpeciesIdx, SrcIdx, LocalChannels[ChIdx].IsDepositingMetal,
-              MassAmu, EnergyEv, ParticleWeightPerS, InvFilmMassRef, ARng);
+              MassAmu, EnergyEv, ParticleWeightPerS, InvFilmMassRef, HolderAngleRad, ARng);
             Alive := False;
           end
           else
@@ -1719,7 +1760,8 @@ function IsAxisymmetricStaticBatch(const AGeometry: TChamberGeometry;
 var
   I: Integer;
 begin
-  if AGeometry.BladeEnabled or (Length(APoses) = 0) then
+  if AGeometry.BladeEnabled or AGeometry.CarouselEnabled or
+     (AGeometry.ShutterModel = shmRotaryAperture) or (Length(APoses) = 0) then
     Exit(False);
   for I := 0 to High(APoses) do
     if (Abs(APoses[I].CenterXMm) > 1.0e-6) or
@@ -2024,6 +2066,8 @@ begin
 
   if AConfig.Geometry.BladeEnabled and (AConfig.SubstrateMotion = smRotate) then
     raise EArgumentException.Create('Moving blade and substrate rotation are mutually interlocked');
+  if AConfig.Geometry.BladeEnabled and AConfig.Geometry.CarouselEnabled then
+    raise EArgumentException.Create('Linear blade and carousel holder are mutually interlocked');
   if Length(AConfig.Sources) = 0 then
     raise EArgumentException.Create('At least one source configuration is required');
   if AConfig.DepositionTimeSec < 0.0 then
@@ -2232,6 +2276,15 @@ begin
     Shared.RecordBladePackets := AConfig.RecordBladePackets;
     Shared.UseTimeSlicedBlade := AConfig.UseTimeSlicedBlade;
     Shared.BladeTrajectory := AConfig.BladeTrajectory;
+    Shared.ShutterTrajectory := AConfig.ShutterTrajectory;
+    Shared.HolderTrajectory := AConfig.HolderTrajectory;
+    Shared.HasShutterTraj := (Length(AConfig.ShutterTrajectory.TimesSec) >= 1) and
+      (Length(AConfig.ShutterTrajectory.AnglesDeg) >= 1);
+    Shared.HasHolderTraj := (Length(AConfig.HolderTrajectory.TimesSec) >= 1) and
+      (Length(AConfig.HolderTrajectory.AnglesDeg) >= 1);
+    SetLength(Shared.AllSourcePoses, Length(AConfig.Sources));
+    for I := 0 to High(AConfig.Sources) do
+      Shared.AllSourcePoses[I] := AConfig.Sources[I].Pose;
     if (Length(AConfig.BladeTrajectory.TimesSec) >= 2) and
        (Length(AConfig.BladeTrajectory.BladePosXMm) >= 2) and
        (AConfig.BladeTrajectory.TimesSec[Min(High(AConfig.BladeTrajectory.TimesSec),
