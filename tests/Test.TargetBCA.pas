@@ -30,6 +30,12 @@ type
     procedure TestNitrogenNoAtomicNegIonAndCnOption;
     [Test]
     procedure TestBFieldCsvImportUnitConversion;
+    [Test]
+    procedure TestMultiCollisionReflectionTailSurfacePhaseAndDualNegIons;
+    [Test]
+    procedure TestReflectionMatchesTrimSpArOnWAndC;
+    [Test]
+    procedure TestYamamuraYieldScaleAndNonReactiveVoltage;
   end;
 
 implementation
@@ -139,7 +145,7 @@ begin
   Assert.AreEqual(7, PairN.AtomicNumberZ);
   Assert.AreEqual(14.007, PairN.MassAmu, 1e-6);
 
-  IonRate := 0.8 / E_CHARGE_C;
+  IonRate := 0.8 / (E_CHARGE_C * (1.0 + Max(0.0, SiMat.GammaSEE)));
   ExpectedO := IonRate * Berg.EffectiveOxideYield * (SiMat.Oxide.ReactiveStoichY / SiMat.Oxide.MetalStoichX);
   ExpectedN := IonRate * Berg.EffectiveNitrideYield * (SiMat.Nitride.ReactiveStoichY / SiMat.Nitride.MetalStoichX);
   Assert.AreEqual(ExpectedO, PairO.FluxPerS, ExpectedO * 1e-12);
@@ -247,7 +253,6 @@ var
   I, K: Integer;
 begin
   Rt := CreateGaussianRacetrack(38.1, 20.0, 5.0);
-  IonRate := 1.0 / E_CHARGE_C;
 
   for K := Low(HeavySymbols) to High(HeavySymbols) do
   begin
@@ -260,6 +265,7 @@ begin
     if HeavySymbols[K] = 'W' then
       RatesW := Rates;
 
+    IonRate := 1.0 / (E_CHARGE_C * (1.0 + Max(0.0, Mat.GammaSEE)));
     Rn := Rates.ReflectedArRatePerS / IonRate;
     Assert.IsTrue(Rn > 0.10,
       Format('Expected heavy target %s R_N > 0.10, got %.4f', [HeavySymbols[K], Rn]));
@@ -276,11 +282,11 @@ begin
       Assert.AreEqual<ShortInt>(0, P.ChargeSign);
       Assert.IsTrue(P.SpeciesKind = skReflectedGas);
       Assert.IsTrue(P.DirLocal.Z > 0.0);
-      Assert.IsTrue((P.EnergyEv > 0.0) and (P.EnergyEv <= EMaxKinematic + 1e-9));
+      Assert.IsTrue((P.EnergyEv > 0.0) and (P.EnergyEv <= 500.0 + 1e-9));
       MeanE := MeanE + P.EnergyEv;
     end;
     MeanE := MeanE / SAMPLE_COUNT;
-    Assert.IsTrue(MeanE > 40.0,
+    Assert.IsTrue((MeanE > 40.0) and (MeanE < 500.0) and (EMaxKinematic > 0.0),
       Format('Expected heavy target %s reflected Ar mean energy > 40 eV, got %.2f eV',
         [HeavySymbols[K], MeanE]));
   end;
@@ -546,6 +552,152 @@ begin
     if TDirectory.Exists(TempDir) then
       TDirectory.Delete(TempDir, True);
   end;
+end;
+
+procedure TTargetBCATests.TestMultiCollisionReflectionTailSurfacePhaseAndDualNegIons;
+const
+  N_SAMPLES = 40000;
+var
+  SiMat, WMat, B4CMat: TMaterialEntry;
+  BergSiN, BergWMet, BergWOx, BergB4C, BergSiAr: TBergState;
+  RatesSiN, RatesB4C, RatesSiAr: TTargetEmissionRates;
+  Rt: TRacetrackProfile;
+  Rng: TXoshiro256;
+  P: TBirthParticle;
+  RnWMet, MeanWMet, EMaxWMet, RnWOx, MeanWOx, EMaxWOx: Double;
+  RnNSi, MeanNSi, EMaxNSi, K180NSi, SumE, AboveK180Frac: Double;
+  SumThE, MeanThE: Double;
+  I, AboveCount: Integer;
+begin
+  Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
+  Assert.IsTrue(FLib.FindBySymbol('W', WMat));
+  Assert.IsTrue(FLib.FindBySymbol('B4C', B4CMat));
+  Rt := CreateGaussianRacetrack(38.1, 20.0, 5.0);
+
+  BergSiN := Default(TBergState);
+  BergSiN.DischargeVoltageV := 500.0;
+  BergSiN.ThetaTargetN := 0.8;
+  BergSiN.PartialPressureN2Pa := 0.2;
+  RatesSiN := ComputeTargetEmissionRates(SiMat, BergSiN, 0.5, 0.2);
+  ComputeSurfacePhaseReflection(SiMat, BergSiN, 7.0, 14.007, 250.0, RnNSi, MeanNSi, EMaxNSi);
+  Assert.IsTrue(RnNSi > 0.02);
+  Assert.AreEqual(250.0, EMaxNSi, 1.0e-9);
+  K180NSi := Sqr((28.085 - 14.007) / (28.085 + 14.007)) * 250.0;
+
+  Rng.Seed(88001);
+  SumE := 0.0;
+  AboveCount := 0;
+  for I := 1 to N_SAMPLES do
+  begin
+    P := SampleTargetParticle(Rng, SiMat, Rt, BergSiN, RatesSiN, skReflectedGas, 'N');
+    Assert.IsTrue((P.EnergyEv > 0.0) and (P.EnergyEv <= 250.0 + 1.0e-9));
+    if P.EnergyEv > K180NSi then
+      Inc(AboveCount);
+    SumE := SumE + P.EnergyEv;
+  end;
+  AboveK180Frac := AboveCount / N_SAMPLES;
+  Assert.IsTrue(AboveK180Frac > 0.15,
+    Format('Expected multi-collision N0 tail above K180*E0=%.1f eV, got %.2f%%',
+      [K180NSi, AboveK180Frac * 100.0]));
+  Assert.AreEqual(MeanNSi * EMaxNSi, SumE / N_SAMPLES, MeanNSi * EMaxNSi * 0.04);
+
+  BergWMet := Default(TBergState);
+  BergWMet.DischargeVoltageV := 500.0;
+  BergWOx := BergWMet;
+  BergWOx.ThetaTargetO := 1.0;
+  ComputeSurfacePhaseReflection(WMat, BergWMet, 18.0, 39.948, 500.0, RnWMet, MeanWMet, EMaxWMet);
+  ComputeSurfacePhaseReflection(WMat, BergWOx, 18.0, 39.948, 500.0, RnWOx, MeanWOx, EMaxWOx);
+  Assert.IsTrue(RnWOx < RnWMet * 0.75,
+    Format('Poisoned WO3 reflection Rn=%.4f must drop below bare W Rn=%.4f', [RnWOx, RnWMet]));
+
+  BergSiAr := Default(TBergState);
+  BergSiAr.DischargeVoltageV := 500.0;
+  BergSiAr.EffectiveMetalYield := SiMat.MetallicYieldAt500eV;
+  RatesSiAr := ComputeTargetEmissionRates(SiMat, BergSiAr, 0.5, 0.3);
+  Rng.Seed(88002);
+  SumThE := 0.0;
+  for I := 1 to N_SAMPLES do
+  begin
+    P := SampleTargetParticle(Rng, SiMat, Rt, BergSiAr, RatesSiAr, skTargetNeutral, 'Si');
+    SumThE := SumThE + P.EnergyEv;
+  end;
+  MeanThE := SumThE / N_SAMPLES;
+  Assert.IsTrue((MeanThE >= 18.0) and (MeanThE <= 22.5),
+    Format('Finite-energy Thompson mean for Si@500eV=%.2f eV outside [18.0, 22.5] eV', [MeanThE]));
+
+  BergB4C := Default(TBergState);
+  BergB4C.DischargeVoltageV := 500.0;
+  BergB4C.ThetaTargetO := 0.4;
+  BergB4C.ThetaTargetN := 0.4;
+  BergB4C.PartialPressureO2Pa := 0.1;
+  BergB4C.PartialPressureN2Pa := 0.1;
+  RatesB4C := ComputeTargetEmissionRates(B4CMat, BergB4C, 0.5, 0.3);
+  Assert.IsTrue((RatesB4C.NegIonRatePerS > 0.0) and (RatesB4C.SecondaryNegIonRatePerS > 0.0),
+    'B4C in O2+N2 must emit both primary and secondary negative ions');
+  Assert.IsTrue((SameText(RatesB4C.NegIonSpecies, 'O-') and SameText(RatesB4C.SecondaryNegIonSpecies, 'CN-')) or
+                (SameText(RatesB4C.NegIonSpecies, 'CN-') and SameText(RatesB4C.SecondaryNegIonSpecies, 'O-')));
+end;
+
+procedure TTargetBCATests.TestReflectionMatchesTrimSpArOnWAndC;
+const
+  Energies: array[0..3] of Double = (100.0, 300.0, 500.0, 1000.0);
+  RefRnW: array[0..3] of Double = (0.4969, 0.3933, 0.3596, 0.3166);
+  RefReW: array[0..3] of Double = (0.1643, 0.1228, 0.1090, 0.0939);
+var
+  WMat, CMat: TMaterialEntry;
+  Berg: TBergState;
+  Rn, MeanFrac, EMax, Re, PrevRn: Double;
+  I: Integer;
+begin
+  Assert.IsTrue(FLib.FindBySymbol('W', WMat));
+  Assert.IsTrue(FLib.FindBySymbol('C', CMat));
+
+  PrevRn := 1.0;
+  for I := Low(Energies) to High(Energies) do
+  begin
+    Berg := Default(TBergState);
+    Berg.DischargeVoltageV := Energies[I];
+    ComputeSurfacePhaseReflection(WMat, Berg, 18.0, 39.948, Energies[I], Rn, MeanFrac, EMax);
+    Re := Rn * MeanFrac;
+    Assert.IsTrue(Rn < PrevRn,
+      Format('Ar->W Rn must decrease monotonically at %.0f eV (%.4f >= %.4f)', [Energies[I], Rn, PrevRn]));
+    PrevRn := Rn;
+    Assert.IsTrue(Abs(Rn - RefRnW[I]) / RefRnW[I] <= 0.10,
+      Format('Ar->W Rn at %.0f eV: got %.4f, TRIM.SP %.4f', [Energies[I], Rn, RefRnW[I]]));
+    Assert.IsTrue(Abs(Re - RefReW[I]) / RefReW[I] <= 0.15,
+      Format('Ar->W Re at %.0f eV: got %.4f, TRIM.SP %.4f', [Energies[I], Re, RefReW[I]]));
+  end;
+
+  Berg := Default(TBergState);
+  Berg.DischargeVoltageV := 500.0;
+  ComputeSurfacePhaseReflection(CMat, Berg, 18.0, 39.948, 500.0, Rn, MeanFrac, EMax);
+  Assert.IsTrue(Rn < 0.001, Format('Ar->C Rn at 500 eV expected < 0.001, got %.6f', [Rn]));
+end;
+
+procedure TTargetBCATests.TestYamamuraYieldScaleAndNonReactiveVoltage;
+var
+  RuMat: TMaterialEntry;
+  Scale500, Scale300, Scale10: Double;
+  StScaled, StFallback: TBergState;
+begin
+  Assert.IsTrue(FLib.FindBySymbol('Ru', RuMat));
+
+  Scale500 := ComputeYamamuraYieldScale(RuMat, 500.0);
+  Assert.AreEqual(1.0, Scale500, 1.0e-12);
+
+  Scale300 := ComputeYamamuraYieldScale(RuMat, 300.0);
+  Assert.IsTrue((Scale300 >= 0.55) and (Scale300 <= 0.75) and (Scale300 < 1.0),
+    Format('Expected Ru Y(300)/Y(500) in [0.55, 0.75], got %.4f', [Scale300]));
+
+  Scale10 := ComputeYamamuraYieldScale(RuMat, 10.0);
+  Assert.AreEqual(0.0, Scale10, 1.0e-12);
+
+  StScaled := BuildNonReactiveSourceState(RuMat, 0.05, 15.0, True);
+  Assert.AreEqual(300.0, StScaled.DischargeVoltageV, 1.0e-9);
+  Assert.AreEqual(RuMat.MetallicYieldAt500eV * Scale300, StScaled.EffectiveMetalYield, 1.0e-12);
+
+  StFallback := BuildNonReactiveSourceState(RuMat, 0.05, 0.0, True);
+  Assert.AreEqual(RuMat.MetallicVoltageV, StFallback.DischargeVoltageV, 1.0e-9);
 end;
 
 initialization

@@ -598,9 +598,8 @@ end;
 function SafeJsonFloat(AValue: Double): Double; inline;
 begin
   if IsNan(AValue) or IsInfinite(AValue) then
-    Result := 0.0
-  else
-    Result := AValue;
+    raise EArgumentOutOfRangeException.Create('Cannot serialize non-finite floating-point value to JSON');
+  Result := AValue;
 end;
 
 function SafeJsonNum(AValue: Double): TJSONNumber; inline;
@@ -679,8 +678,8 @@ begin
   Result.Reactive.OxideOverNitrideDisplacementRate := 1.0;
   Result.Reactive.AlphaTargetO2 := 0.8;
   Result.Reactive.AlphaWallO2 := 0.8;
-  Result.Reactive.AlphaTargetN2 := 0.0;
-  Result.Reactive.AlphaWallN2 := 0.0;
+  Result.Reactive.AlphaTargetN2 := -1.0;
+  Result.Reactive.AlphaWallN2 := -1.0;
   Result.Reactive.YieldVoltageExp := 0.0;
 
   Result.Substrate.WidthXMm := 20.0;
@@ -721,11 +720,11 @@ begin
   Result.Simulation.NumParticles := 200000;
   Result.Simulation.DepositionTimeSec := 120.0;
   Result.Simulation.RecordBladePackets := True;
-  Result.Simulation.UseTimeSlicedBlade := True;
+  Result.Simulation.UseTimeSlicedBlade := False;
   Result.Simulation.SplitMolecularImpacts := True;
   Result.Simulation.Seed := 42;
   Result.Simulation.NumThreads := 0;
-  Result.Simulation.UseGPU := False;
+  Result.Simulation.UseGPU := True;
   Result.Simulation.StaticFilterMode := sfmBoth;
   Result.Lfpso := DefaultLfpsoOptions;
 end;
@@ -1125,10 +1124,10 @@ begin
     Result.Reactive.InitThetaN := ReadJsonDouble(ReactiveObj, 'init_theta_N', 0.0);
     Result.Reactive.OxideOverNitrideDisplacementRate :=
       ReadJsonDouble(ReactiveObj, 'oxide_over_nitride_displacement_rate', 1.0);
-    Result.Reactive.AlphaTargetO2 := ReadJsonDouble(ReactiveObj, 'alpha_target_O2', 0.0);
-    Result.Reactive.AlphaWallO2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_O2', 0.0);
-    Result.Reactive.AlphaTargetN2 := ReadJsonDouble(ReactiveObj, 'alpha_target_N2', 0.0);
-    Result.Reactive.AlphaWallN2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_N2', 0.0);
+    Result.Reactive.AlphaTargetO2 := ReadJsonDouble(ReactiveObj, 'alpha_target_O2', -1.0);
+    Result.Reactive.AlphaWallO2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_O2', -1.0);
+    Result.Reactive.AlphaTargetN2 := ReadJsonDouble(ReactiveObj, 'alpha_target_N2', -1.0);
+    Result.Reactive.AlphaWallN2 := ReadJsonDouble(ReactiveObj, 'alpha_wall_N2', -1.0);
     Result.Reactive.YieldVoltageExp := ReadJsonDouble(ReactiveObj, 'yield_voltage_exp', 0.0);
   end;
 
@@ -1194,7 +1193,7 @@ begin
     Result.Simulation.SplitMolecularImpacts := ReadJsonBool(SimObj, 'split_molecular_impacts', True);
     Result.Simulation.Seed := ReadJsonUInt64(SimObj, 'seed', 42);
     Result.Simulation.NumThreads := ReadJsonInt(SimObj, 'num_threads', 0);
-    Result.Simulation.UseGPU := ReadJsonBool(SimObj, 'use_gpu', False);
+    Result.Simulation.UseGPU := ReadJsonBool(SimObj, 'use_gpu', True);
     Result.Simulation.StaticFilterMode := StrToStaticFilterMode(ReadJsonString(SimObj, 'static_filter_mode', 'both'));
   end;
 
@@ -1625,9 +1624,15 @@ begin
 end;
 
 function EnsureUserDemosSeeded(const AUserDemosDir: string): string;
+const
+  LEGACY_DEMO_PAIRS: array[0..1, 0..1] of string = (
+    ('01_ads_c310_sio2_lvf.pvdx', '01_ads_sio2_lvf.pvdx'),
+    ('06_ads_c310_real_6flange_carousel.pvdx', '06_ads_real_6flange_carousel.pvdx')
+  );
 var
-  SourceDir, TargetDir, SrcFile, DestFile: string;
+  SourceDir, TargetDir, SrcFile, DestFile, LegacyFile, CurrentFile: string;
   SrcFiles: TArray<string>;
+  I: Integer;
 begin
   SourceDir := ResolveDataDemosDir;
   TargetDir := Trim(AUserDemosDir);
@@ -1647,6 +1652,13 @@ begin
         if not TFile.Exists(DestFile) then
           TFile.Copy(SrcFile, DestFile, False);
       end;
+    end;
+    for I := Low(LEGACY_DEMO_PAIRS) to High(LEGACY_DEMO_PAIRS) do
+    begin
+      LegacyFile := TPath.Combine(TargetDir, LEGACY_DEMO_PAIRS[I, 0]);
+      CurrentFile := TPath.Combine(TargetDir, LEGACY_DEMO_PAIRS[I, 1]);
+      if TFile.Exists(LegacyFile) and TFile.Exists(CurrentFile) then
+        TFile.Delete(LegacyFile);
     end;
   except
     Exit(SourceDir);

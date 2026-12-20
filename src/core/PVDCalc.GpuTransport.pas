@@ -143,7 +143,10 @@ type
       EzX, EzY, EzZ: Single;
       TargetRadiusMm: Single;
       RelBatchWeight: Single;
-      Pad: Single;
+      IonFracAr: Single;
+      IonFracO2: Single;
+      Vd: Single;
+      Pad0, Pad1, Pad2: Single;
     end;
 
     TGpuChannelRec = packed record
@@ -257,7 +260,7 @@ const
   PROBE_E_MAX_EV = 1000.0;
   FIXED_SCALE = 1048576.0;
   INV_FIXED_SCALE = 1.0 / FIXED_SCALE;
-  PASS1_MAX_PARTICLES = 500000;
+  PASS1_MAX_PARTICLES = 100000;
 
   AVOGADRO = 6.02214076e23;
   MASS_O_AMU = 15.999;
@@ -410,7 +413,10 @@ const
         float EzX, EzY, EzZ;
         float TargetRadiusMm;
         float RelBatchWeight;
-        float Pad;
+        float IonFracAr;
+        float IonFracO2;
+        float Vd;
+        float Pad0, Pad1, Pad2;
     };
 
     struct TGpuChannel
@@ -661,15 +667,31 @@ const
         return c0 * (1.0f - te) + c1 * te;
     }
 
-    float NegIonStripA2(uint stripKind, float energyEv)
+    float NegIonStripA2(uint stripKind, float energyEv, float gasMassAmu)
     {
         if (energyEv <= 0.0f || stripKind == 0u) return 0.0f;
         float eth = stripKind == 1u ? 1.461f : 3.862f;
         float smax = stripKind == 1u ? 8.5f : 6.5f;
         float ehalf = stripKind == 1u ? 35.0f : 50.0f;
-        float de = energyEv - eth;
+        float projMass = stripKind == 1u ? 15.999f : 26.018f;
+        float ecm = gasMassAmu > 0.0f ? energyEv * (gasMassAmu / (projMass + gasMassAmu)) : energyEv;
+        float de = ecm - eth;
         if (de <= 0.0f) return 0.0f;
         return smax * (de / (de + ehalf)) * sqrt(de / (de + eth));
+    }
+
+    float LookupYamamuraQ(uint z2)
+    {
+        if (z2 == 5u) return 0.45f;
+        if (z2 == 6u) return 0.40f;
+        if (z2 == 13u) return 0.92f;
+        if (z2 == 14u) return 0.66f;
+        if (z2 == 22u) return 0.68f;
+        if (z2 == 29u) return 1.30f;
+        if (z2 == 42u) return 0.80f;
+        if (z2 == 44u) return 0.95f;
+        if (z2 == 74u) return 0.72f;
+        return 0.78f;
     }
 
     float ComputeYamamuraResputter(uint z1, float m1, uint z2, float m2, float us, float energyEv, float cosTheta)
@@ -678,10 +700,14 @@ const
             return 0.0f;
         float denomM = m1 + m2;
         float gamma = 4.0f * m1 * m2 / (denomM * denomM);
-        float eth = max(us, 2.0f * us / max(0.1f, gamma));
+        float eth = (m1 >= m2)
+            ? max(us, (6.7f * us) / max(1.0e-6f, gamma))
+            : max(us, ((1.0f + 5.7f * (m1 / m2)) * us) / max(1.0e-6f, gamma));
         if (energyEv <= eth) return 0.0f;
 
-        float zTerm = sqrt(pow((float)z1, 0.66666667f) + pow((float)z2, 0.66666667f));
+        float z1_23 = pow((float)z1, 0.66666667f);
+        float z2_23 = pow((float)z2, 0.66666667f);
+        float zTerm = sqrt(z1_23 + z2_23);
         float eps = (0.03255f / ((float)z1 * (float)z2 * zTerm)) * (m2 / denomM) * energyEv;
         if (eps <= 0.0f) return 0.0f;
 
@@ -692,13 +718,27 @@ const
 
         float snPhys = 84.78f * ((float)z1 * (float)z2 / zTerm) * (m1 / denomM) * snRed;
         float ratio = m2 / m1;
-        float alpha = clamp(0.249f * pow(ratio, 0.56f) + 0.0035f * pow(ratio, 1.5f), 0.15f, 1.5f);
-        float y0 = (0.042f * 0.6f * alpha * snPhys / us) * pow(max(0.0f, 1.0f - sqrt(eth / energyEv)), 2.5f);
+        float alpha = (m1 <= m2)
+            ? (0.249f * pow(ratio, 0.56f) + 0.0035f * pow(ratio, 1.5f))
+            : (0.0875f * pow(ratio, -0.15f) + 0.165f * ratio);
+        alpha = clamp(alpha, 0.10f, 1.8f);
+        float ke = 0.079f * (pow(denomM, 1.5f) / (pow(m1, 1.5f) * sqrt(m2))) *
+                   (z1_23 * sqrt((float)z2) / pow(z1_23 + z2_23, 0.75f));
+        float m1Ratio = m1 / 7.0f;
+        float gammaE = 1.0f / (1.0f + m1Ratio * m1Ratio * m1Ratio);
+        float qVal = LookupYamamuraQ(z2);
+        float y0 = ((0.042f * qVal * alpha * snPhys / us) / (1.0f + gammaE * ke * pow(eps, 0.3f))) *
+                   pow(max(0.0f, 1.0f - sqrt(eth / energyEv)), 2.8f);
         if (y0 <= 0.0f) return 0.0f;
         if (cosTheta <= 0.05f) return 0.0f;
         float expArg = -1.8f * 0.35f * ((1.0f / cosTheta) - 1.0f);
         if (expArg < -80.0f) return 0.0f;
         return max(0.0f, y0 * pow(cosTheta, -1.8f) * exp(expArg));
+    }
+
+    float WrapAnglePi(float a)
+    {
+        return a - TWO_PI_F * floor((a + PI_F) / TWO_PI_F);
     }
 
     struct TRayHit
@@ -713,7 +753,7 @@ const
         if (CarouselEnabled != 0u && CarouselOrbitRadiusMm > 0.0f)
         {
             float sH, cH;
-            sincos(holderAngleRad, sH, cH);
+            sincos(WrapAnglePi(holderAngleRad), sH, cH);
             float dx = wx - CarouselOrbitRadiusMm * cH;
             float dy = wy - CarouselOrbitRadiusMm * sH;
             return float2(dx * cH + dy * sH, -dx * sH + dy * cH);
@@ -787,9 +827,18 @@ const
                 float hy = orig.y + t * dir.y;
                 float2 lp = WorldToSubLocal(hx, hy, holderAngleRad);
                 bestT = t;
-                if (SubstrateWidthXMm > 0.0f && SubstrateWidthYMm > 0.0f &&
-                    abs(lp.x) <= 0.5f * SubstrateWidthXMm && abs(lp.y) <= 0.5f * SubstrateWidthYMm)
-                    bestKind = 1u;
+                if (SubstrateWidthXMm > 0.0f && SubstrateWidthYMm > 0.0f)
+                {
+                    if (SubstrateMotion == 1u)
+                    {
+                        float rSqMax = 0.25f * (SubstrateWidthXMm * SubstrateWidthXMm + SubstrateWidthYMm * SubstrateWidthYMm);
+                        bestKind = ((lp.x * lp.x + lp.y * lp.y) <= rSqMax) ? 1u : 4u;
+                    }
+                    else
+                    {
+                        bestKind = (abs(lp.x) <= 0.5f * SubstrateWidthXMm && abs(lp.y) <= 0.5f * SubstrateWidthYMm) ? 1u : 4u;
+                    }
+                }
                 else
                     bestKind = 4u;
             }
@@ -826,7 +875,7 @@ const
                     if (hx * hx + hy * hy <= ShutterDiskRadiusMm * ShutterDiskRadiusMm)
                     {
                         float sSh, cSh;
-                        sincos(shutterAngleRad, sSh, cSh);
+                        sincos(WrapAnglePi(shutterAngleRad), sSh, cSh);
                         float dxAp = hx - CarouselOrbitRadiusMm * cSh;
                         float dyAp = hy - CarouselOrbitRadiusMm * sSh;
                         if (dxAp * dxAp + dyAp * dyAp > ShutterApertureRadiusMm * ShutterApertureRadiusMm)
@@ -844,6 +893,35 @@ const
                 {
                     bestT = t;
                     bestKind = 4u;
+                }
+            }
+        }
+
+        [loop]
+        for (uint si = 0u; si < NumBatchSrc; ++si)
+        {
+            TGpuSource s = Sources[si];
+            if (s.TargetRadiusMm > 0.0f)
+            {
+                float3 ex = float3(s.ExX, s.ExY, s.ExZ);
+                float3 ey = float3(s.EyX, s.EyY, s.EyZ);
+                float3 ez = float3(s.EzX, s.EzY, s.EzZ);
+                float3 relO = orig - float3(s.CenterXMm, s.CenterYMm, s.LiftZMm);
+                float dLocZ = dot(dir, ez);
+                if (abs(dLocZ) > DIR_EPS)
+                {
+                    float t = -dot(relO, ez) / dLocZ;
+                    if (t > RAY_EPS_MM && t < bestT)
+                    {
+                        float3 relH = relO + t * dir;
+                        float hx = dot(relH, ex);
+                        float hy = dot(relH, ey);
+                        if (hx * hx + hy * hy <= s.TargetRadiusMm * s.TargetRadiusMm)
+                        {
+                            bestT = t;
+                            bestKind = 4u;
+                        }
+                    }
                 }
             }
         }
@@ -1049,11 +1127,50 @@ const
         float3 posLoc = float3(rBirth * cpPos, rBirth * spPos, 0.0f);
 
         float energyEv = 0.2f;
+        float dirParamUse = ch.DirParam;
         if (ch.EnergyMode == 0u)
         {
-            float uE = clamp(RngNextFloat(rng), 1.0e-7f, 0.9999999f);
-            float tE = ch.ParamC * sqrt(uE);
-            energyEv = min(ch.ParamB, ch.ParamA * tE / max(1.0e-7f, 1.0f - tE));
+            float usEv = ch.ParamA;
+            float eMaxEv = ch.ParamB;
+            float kFac = ch.ParamC;
+            if (src.IonFracAr < 0.9999f)
+            {
+                float uIon = RngNextFloat(rng);
+                float ionMass = 39.948f;
+                float ionE = src.Vd;
+                if (uIon >= src.IonFracAr)
+                {
+                    if (uIon < src.IonFracAr + src.IonFracO2)
+                    {
+                        ionMass = 15.999f;
+                        ionE = 0.5f * src.Vd;
+                    }
+                    else
+                    {
+                        ionMass = 14.007f;
+                        ionE = 0.5f * src.Vd;
+                    }
+                }
+                float sumM = ionMass + sp.MassAmu;
+                float gammaIon = 4.0f * ionMass * sp.MassAmu / max(1.0e-6f, sumM * sumM);
+                eMaxEv = max(usEv, gammaIon * ionE - usEv);
+                kFac = eMaxEv / (eMaxEv + usEv);
+                float alphaIon = 0.7f + 0.6f * clamp((ionE - 300.0f) / 700.0f, 0.0f, 1.0f);
+                dirParamUse = 1.0f / (alphaIon + 1.0f);
+            }
+            float gammaEion = eMaxEv + usEv;
+            energyEv = 0.5f * usEv;
+            [loop]
+            for (uint attempt = 0u; attempt < 64u; ++attempt)
+            {
+                float uE = clamp(RngNextFloat(rng), 1.0e-7f, 0.9999999f);
+                float tE = kFac * sqrt(uE);
+                float candE = min(eMaxEv, usEv * tE / max(1.0e-7f, 1.0f - tE));
+                float accept = 1.0f - sqrt((candE + usEv) / max(1.0e-6f, gammaEion));
+                energyEv = candE;
+                if (accept > 0.0f && RngNextFloat(rng) <= accept)
+                    break;
+            }
         }
         else if (ch.EnergyMode == 1u)
         {
@@ -1074,7 +1191,7 @@ const
         if (ch.DirMode == 0u)
         {
             float uD = clamp(RngNextFloat(rng), 0.0f, 0.9999999f);
-            cosTheta = clamp(pow(max(1.0e-7f, 1.0f - uD), ch.DirParam), 1.0e-6f, 1.0f);
+            cosTheta = clamp(pow(max(1.0e-7f, 1.0f - uD), dirParamUse), 1.0e-6f, 1.0f);
             sinTheta = sqrt(max(0.0f, 1.0f - cosTheta * cosTheta));
         }
         else
@@ -1185,8 +1302,10 @@ const
             float nuMaxStrip = 0.0f;
             float nuMaxTot = 0.0f;
 
+            bool particleAlive = true;
+
             [loop]
-            while (collisions < 2000u && steps < 50000u)
+            while (collisions < 10000u && steps < 100000u)
             {
                 steps += 1u;
                 if (needTrace)
@@ -1194,7 +1313,7 @@ const
                     bool recordBladeNow = (IsPass1 == 0u) && (RecordBladePackets != 0u) && (BladeEnabled != 0u) && (!recordedBlade);
                     float traceBladeX = recordBladeNow ? -1.0e30f : BladeEdgeXMm;
                     hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow, shutterAngleRad, holderAngleRad);
-                    if (hit.Kind == 0u) break;
+                    if (hit.Kind == 0u) { particleAlive = false; break; }
                     distToBound = hit.Distance;
                     needTrace = false;
                 }
@@ -1204,8 +1323,8 @@ const
                     nuMaxTot = 0.0f;
                     if (GasActive0 != 0u && lutGrp >= 0)
                     {
-                        gMax0 = vp + 6.0f * GasSigmaVBound0;
-                        float vMin = vp - 6.0f * GasSigmaVBound0;
+                        gMax0 = vp + 4.5f * GasSigmaVBound0;
+                        float vMin = vp - 4.5f * GasSigmaVBound0;
                         if (vMin > 0.0f)
                         {
                             float eMin = vMin * vMin * GetLutMu((uint)lutGrp, 0u) * INV_EV_TO_V2;
@@ -1220,8 +1339,8 @@ const
 
                     if (GasActive1 != 0u && lutGrp >= 0)
                     {
-                        gMax1 = vp + 6.0f * GasSigmaVBound1;
-                        float vMin = vp - 6.0f * GasSigmaVBound1;
+                        gMax1 = vp + 4.5f * GasSigmaVBound1;
+                        float vMin = vp - 4.5f * GasSigmaVBound1;
                         if (vMin > 0.0f)
                         {
                             float eMin = vMin * vMin * GetLutMu((uint)lutGrp, 1u) * INV_EV_TO_V2;
@@ -1236,8 +1355,8 @@ const
 
                     if (GasActive2 != 0u && lutGrp >= 0)
                     {
-                        gMax2 = vp + 6.0f * GasSigmaVBound2;
-                        float vMin = vp - 6.0f * GasSigmaVBound2;
+                        gMax2 = vp + 4.5f * GasSigmaVBound2;
+                        float vMin = vp - 4.5f * GasSigmaVBound2;
                         if (vMin > 0.0f)
                         {
                             float eMin = vMin * vMin * GetLutMu((uint)lutGrp, 2u) * INV_EV_TO_V2;
@@ -1253,7 +1372,12 @@ const
                     nuMaxStrip = 0.0f;
                     if (stripKind != 0u)
                     {
-                        nuMaxStrip = TotalNMaxEff * vp * NegIonStripA2(stripKind, energyEv);
+                        if (GasActive0 != 0u)
+                            nuMaxStrip += GasNMaxEff0 * vp * NegIonStripA2(stripKind, energyEv, GasMassAmu0);
+                        if (GasActive1 != 0u)
+                            nuMaxStrip += GasNMaxEff1 * vp * NegIonStripA2(stripKind, energyEv, GasMassAmu1);
+                        if (GasActive2 != 0u)
+                            nuMaxStrip += GasNMaxEff2 * vp * NegIonStripA2(stripKind, energyEv, GasMassAmu2);
                         nuMaxTot += nuMaxStrip;
                     }
                     needRateUpdate = false;
@@ -1291,7 +1415,10 @@ const
                             }
                         }
                         if (hit.Pos.x <= BladeEdgeXMm)
+                        {
+                            particleAlive = false;
                             break;
+                        }
                         pos = hit.Pos;
                         needTrace = true;
                     }
@@ -1299,10 +1426,12 @@ const
                     {
                         pos = hit.Pos;
                         hitSubstrate = true;
+                        particleAlive = false;
                         break;
                     }
                     else
                     {
+                        particleAlive = false;
                         break;
                     }
                 }
@@ -1385,12 +1514,16 @@ const
                                     vProj = vCm + gPrime * (mg * invMTot);
                                 }
                                 vp = length(vProj);
-                                if (vp <= 1.0e-7f) break;
+                                if (vp <= 1.0e-7f) { particleAlive = false; break; }
                                 energyEv = vp * vp * massAmu * INV_EV_TO_V2;
-                                if (IsPass1 != 0u && eBefore > energyEv)
+                                if (IsPass1 != 0u)
                                 {
-                                    AtomicAddScaledFloat(EnergyLossSlotBase + (uint)sliceIdx,
-                                        (eBefore - energyEv) * src.RelBatchWeight, RngNextFloat(rng));
+                                    if (eBefore > energyEv)
+                                        AtomicAddScaledFloat(EnergyLossSlotBase + (uint)sliceIdx,
+                                            (eBefore - energyEv) * src.RelBatchWeight, RngNextFloat(rng));
+                                    else if (energyEv > eBefore)
+                                        AtomicAddScaledFloat(EnergyLossSlotBase + 32u + (uint)sliceIdx,
+                                            (energyEv - eBefore) * src.RelBatchWeight, RngNextFloat(rng));
                                 }
                                 dir = vProj / vp;
                                 collisions += 1u;
@@ -1402,6 +1535,8 @@ const
                     }
                 }
             }
+            if (IsPass1 == 0u && particleAlive)
+                AtomicAddU64(SubstrateHitCounterIdx + 2u, 1u, 0u);
         }
 
         if (IsPass1 != 0u)
@@ -1413,6 +1548,18 @@ const
         if (hitSubstrate)
         {
             float2 subLoc = WorldToSubLocal(pos.x, pos.y, holderAngleRad);
+            float rotAngle = 0.0f;
+            if (SubstrateMotion == 1u)
+            {
+                rotAngle = TWO_PI_F * RngNextFloat(rng);
+                float sinA, cosA;
+                sincos(rotAngle, sinA, cosA);
+                float rx = cosA * subLoc.x + sinA * subLoc.y;
+                float ry = -sinA * subLoc.x + cosA * subLoc.y;
+                if (abs(rx) > HalfWx || abs(ry) > HalfWy)
+                    return;
+                subLoc = float2(rx, ry);
+            }
             int ix = (int)floor((subLoc.x + HalfWx) * InvDx);
             int iy = (int)floor((subLoc.y + HalfWy) * InvDy);
             if (ix >= (int)GridNx) ix = (int)GridNx - 1;
@@ -1447,22 +1594,9 @@ const
 
                 if (NumProbes > 0u)
                 {
-                    float probeX, probeY, azimRad;
-                    if (SubstrateMotion == 1u)
-                    {
-                        float rotAngle = TWO_PI_F * RngNextFloat(rng);
-                        float sinA, cosA;
-                        sincos(rotAngle, sinA, cosA);
-                        probeX = cosA * subLoc.x + sinA * subLoc.y;
-                        probeY = -sinA * subLoc.x + cosA * subLoc.y;
-                        azimRad = atan2(dir.y, dir.x) - rotAngle;
-                    }
-                    else
-                    {
-                        probeX = subLoc.x;
-                        probeY = subLoc.y;
-                        azimRad = atan2(dir.y, dir.x);
-                    }
+                    float probeX = subLoc.x;
+                    float probeY = subLoc.y;
+                    float azimRad = atan2(dir.y, dir.x) - rotAngle;
                     if (CarouselEnabled != 0u)
                         azimRad -= holderAngleRad;
                     azimRad = azimRad - TWO_PI_F * floor((azimRad + PI_F) / TWO_PI_F);
@@ -1657,7 +1791,7 @@ begin
 
   AtomVolM := (VmM / AVOGADRO) * 1.0e10;
 
-  SetLength(Result.Channels, Length(Result.Rates.SputteredRatesPerS) + 4);
+  SetLength(Result.Channels, Length(Result.Rates.SputteredRatesPerS) + 5);
   ChCount := 0;
 
   for I := 0 to High(Result.Rates.SputteredRatesPerS) do
@@ -1743,6 +1877,27 @@ begin
       Result.Channels[ChCount].Kind := skNegativeIon;
       Result.Channels[ChCount].SpeciesName := Result.Rates.NegIonSpecies;
       Result.Channels[ChCount].RatePerS := Result.Rates.NegIonRatePerS;
+      Result.Channels[ChCount].IsDepositingMetal := False;
+      Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
+      Inc(ChCount);
+    end;
+
+    if (Result.Rates.SecondaryNegIonRatePerS > 0.0) and
+       (SameText(Result.Rates.SecondaryNegIonSpecies, 'O-') or
+        SameText(Result.Rates.SecondaryNegIonSpecies, 'CN-')) then
+    begin
+      SIdx := FindOrAddSpecies(ASpecies, Result.Rates.SecondaryNegIonSpecies, skNegativeIon,
+        Result.Rates.SecondaryNegIonAtomicNumberZ, Result.Rates.SecondaryNegIonMassAmu, -1);
+      if SameText(Result.Rates.SecondaryNegIonSpecies, 'O-') then
+        StripIdx := FindOrAddSpecies(ASpecies, 'O', skCxNeutral, Z_O, MASS_O_AMU, 0)
+      else
+        StripIdx := FindOrAddSpecies(ASpecies, 'CN', skCxNeutral, Z_CN, MASS_CN_AMU, 0);
+      ASpecies[SIdx].StrippedSpeciesIdx := StripIdx;
+
+      Result.Channels[ChCount].SpeciesIdx := SIdx;
+      Result.Channels[ChCount].Kind := skNegativeIon;
+      Result.Channels[ChCount].SpeciesName := Result.Rates.SecondaryNegIonSpecies;
+      Result.Channels[ChCount].RatePerS := Result.Rates.SecondaryNegIonRatePerS;
       Result.Channels[ChCount].IsDepositingMetal := False;
       Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
       Inc(ChCount);
@@ -1835,44 +1990,12 @@ begin
     Result := 5.0;
 end;
 
-procedure ComputeReflectedChannelParams(const AMat: TMaterialEntry; Vd: Double;
-  const ASpeciesName: string; out AMeanFrac, AEReflMax: Double);
+procedure ComputeReflectedChannelParams(const AMat: TMaterialEntry;
+  const ABerg: TBergState; Vd: Double; const ASpeciesName: string;
+  out AMeanFrac, AEReflMax: Double);
 var
-  I: Integer;
-  FracSum, ZSum, MSum, ZTarget, MassTarget, ProjZ, ProjMass, ProjE: Double;
-  ScreeningA, Eps, Mu, K180: Double;
+  ProjZ, ProjMass, ProjE, RnTmp: Double;
 begin
-  if AMat.IsCompoundTarget and (Length(AMat.Components) > 0) then
-  begin
-    FracSum := 0.0;
-    ZSum := 0.0;
-    MSum := 0.0;
-    for I := 0 to High(AMat.Components) do
-    begin
-      if AMat.Components[I].Fraction > 0.0 then
-      begin
-        FracSum := FracSum + AMat.Components[I].Fraction;
-        ZSum := ZSum + AMat.Components[I].Fraction * AMat.Components[I].AtomicNumberZ;
-        MSum := MSum + AMat.Components[I].Fraction * AMat.Components[I].MassAmu;
-      end;
-    end;
-    if FracSum > 0.0 then
-    begin
-      ZTarget := ZSum / FracSum;
-      MassTarget := MSum / FracSum;
-    end
-    else
-    begin
-      ZTarget := Max(1.0, Double(AMat.AtomicNumberZ));
-      MassTarget := Max(1.0, AMat.MassAmu);
-    end;
-  end
-  else
-  begin
-    ZTarget := Max(1.0, Double(AMat.AtomicNumberZ));
-    MassTarget := Max(1.0, AMat.MassAmu);
-  end;
-
   if SameText(ASpeciesName, 'O') then
   begin
     ProjZ := Z_O;
@@ -1892,29 +2015,8 @@ begin
     ProjE := Vd;
   end;
 
-  if ProjE <= 0.0 then
-  begin
-    AMeanFrac := 0.5;
-    AEReflMax := 0.0;
-    Exit;
-  end;
-
-  Mu := MassTarget / ProjMass;
-  ScreeningA := 0.8853 * BOHR_ANGSTROM / (Power(ProjZ, 0.23) + Power(ZTarget, 0.23));
-  Eps := Max(1.0e-9, ProjE * (MassTarget / (ProjMass + MassTarget)) *
-    (ScreeningA / (ProjZ * ZTarget * COULOMB_EV_ANGSTROM)));
-
-  if Mu > 1.0 then
-  begin
-    K180 := Sqr((Mu - 1.0) / (Mu + 1.0));
-    AEReflMax := K180 * ProjE;
-    AMeanFrac := EnsureRange(0.93 / (1.0 + 0.55 * Power(Eps, 0.35)), 0.35, 0.88);
-  end
-  else
-  begin
-    AEReflMax := 0.05 * ProjE;
-    AMeanFrac := 0.45;
-  end;
+  ComputeSurfacePhaseReflection(AMat, ABerg, ProjZ, ProjMass, ProjE,
+    RnTmp, AMeanFrac, AEReflMax);
 end;
 
 procedure ApplyRossnagelProfile(const AEnergyLossEvPerS: array of Double;
@@ -2023,7 +2125,53 @@ begin
   Result.NumParticles := 500000;
   Result.DepositionTimeSec := 10.0;
   Result.IncludeResputtering := False;
+  Result.StaticFilterMode := sfmOff;
   Result.Seed := 12345;
+end;
+
+function BuildSelfCheckReactiveConfig: TTransportConfig;
+begin
+  Result := BuildSelfCheckSiConfig;
+  Result.Sources[0].Material.Oxide.Formula := 'SiO2';
+  Result.Sources[0].Material.Oxide.MetalStoichX := 1.0;
+  Result.Sources[0].Material.Oxide.ReactiveStoichY := 2.0;
+  Result.Sources[0].Material.Oxide.DensityGcm3 := 2.20;
+  Result.Sources[0].Material.Oxide.SurfaceBindingEv := 6.0;
+  Result.Sources[0].Material.Oxide.SputterYieldAt500eV := 0.14;
+  Result.Sources[0].Material.Oxide.GammaSEE := 0.22;
+  Result.Sources[0].Material.Oxide.DischargeVoltageV := 385.0;
+  Result.Sources[0].Material.Oxide.AlphaWall := 0.6;
+  Result.Sources[0].Material.Oxide.NegIonSpecies := 'O-';
+  Result.Sources[0].Material.Oxide.NegIonYield := 0.03;
+  Result.Sources[0].BergState.ThetaTargetO := 0.7;
+  Result.Sources[0].BergState.PartialPressureO2Pa := MTorrToPa(0.4);
+  Result.Sources[0].BergState.DischargeVoltageV := 500.0;
+  Result.Sources[0].BergState.EffectiveMetalYield := 0.15;
+  Result.Sources[0].BergState.EffectiveOxideYield := 0.10;
+  Result.Sources[0].BergState.EffectiveGammaSEE := 0.18;
+  Result.PressureO2Pa := MTorrToPa(0.4);
+  Result.RarefactionAlpha := 0.5;
+  Result.IncludeResputtering := True;
+  Result.NumParticles := 500000;
+  Result.Seed := 22345;
+end;
+
+function BuildSelfCheckTiltedProbeConfig: TTransportConfig;
+begin
+  Result := BuildSelfCheckSiConfig;
+  Result.Sources[0].Pose.CenterXMm := 25.0;
+  Result.Sources[0].Pose.TiltThetaRad := DegToRad(15.0);
+  Result.Sources[0].Pose.TiltPhiRad := DegToRad(180.0);
+  Result.Geometry.BladeEnabled := True;
+  Result.Geometry.BladeEdgeXMm := -5.0;
+  Result.RecordBladePackets := True;
+  SetLength(Result.MdProbes, 1);
+  Result.MdProbes[0].Name := 'center';
+  Result.MdProbes[0].XMm := 10.0;
+  Result.MdProbes[0].YMm := 0.0;
+  Result.MdProbes[0].RadiusMm := 15.0;
+  Result.NumParticles := 500000;
+  Result.Seed := 32345;
 end;
 
 { TGpuTransportEvaluator }
@@ -2328,22 +2476,23 @@ end;
 procedure TGpuTransportEvaluator.SelfCheck(out AThicknessRmse, AEnergyRelDiff: Double);
 const
   NUM_RINGS = 8;
-var
-  CfgCpu, CfgGpu: TTransportConfig;
-  ResCpu, ResGpu: TTransportResult;
-  Ix, Iy, B, S, CellIdx: Integer;
-  Dx, Dy, Xc, Yc, R2, RMax2, FracR2: Double;
-  RingGpu, RingCpu: array[0..NUM_RINGS - 1] of Double;
-  RingCnt: array[0..NUM_RINGS - 1] of Integer;
-  MaxRef, SumSq, Diff, FCellGpu, FCellCpu, SumEGpu, SumECpu, SumFGpu, SumFCpu, MeanEGpu, MeanECpu: Double;
-begin
-  FInSelfCheck := True;
-  try
-    CfgGpu := BuildSelfCheckSiConfig;
-    CfgCpu := CfgGpu;
-    CfgCpu.NumParticles := 1000000;
+
+  procedure EvalOneCase(const ACfgGpu: TTransportConfig; ACpuParticles: Int64;
+    out ACaseRmse, ACaseEnergyDiff: Double);
+  var
+    CfgCpu: TTransportConfig;
+    ResCpu, ResGpu: TTransportResult;
+    Ix, Iy, B, S, CellIdx: Integer;
+    Dx, Dy, Xc, Yc, R2, RMax2, FracR2: Double;
+    RingGpu, RingCpu: array[0..NUM_RINGS - 1] of Double;
+    RingCnt: array[0..NUM_RINGS - 1] of Integer;
+    MaxRef, SumSq, Diff, FCellGpu, FCellCpu, SumEGpu, SumECpu, SumFGpu, SumFCpu, MeanEGpu, MeanECpu: Double;
+    SpSumGpu, SpSumCpu, SpDiff: Double;
+  begin
+    CfgCpu := ACfgGpu;
+    CfgCpu.NumParticles := ACpuParticles;
     ResCpu := RunTransportMC(CfgCpu);
-    ResGpu := RunTransport(CfgGpu);
+    ResGpu := RunTransport(ACfgGpu);
 
     for B := 0 to NUM_RINGS - 1 do
     begin
@@ -2352,21 +2501,21 @@ begin
       RingCnt[B] := 0;
     end;
 
-    Dx := CfgGpu.Geometry.SubstrateWidthXMm / CfgGpu.GridNx;
-    Dy := CfgGpu.Geometry.SubstrateWidthYMm / CfgGpu.GridNy;
-    RMax2 := Sqr(0.5 * Min(CfgGpu.Geometry.SubstrateWidthXMm, CfgGpu.Geometry.SubstrateWidthYMm));
+    Dx := ACfgGpu.Geometry.SubstrateWidthXMm / ACfgGpu.GridNx;
+    Dy := ACfgGpu.Geometry.SubstrateWidthYMm / ACfgGpu.GridNy;
+    RMax2 := Sqr(0.5 * Min(ACfgGpu.Geometry.SubstrateWidthXMm, ACfgGpu.Geometry.SubstrateWidthYMm));
     SumEGpu := 0.0;
     SumECpu := 0.0;
     SumFGpu := 0.0;
     SumFCpu := 0.0;
 
-    for Iy := 0 to CfgGpu.GridNy - 1 do
+    for Iy := 0 to ACfgGpu.GridNy - 1 do
     begin
-      Yc := -0.5 * CfgGpu.Geometry.SubstrateWidthYMm + (Iy + 0.5) * Dy;
-      for Ix := 0 to CfgGpu.GridNx - 1 do
+      Yc := -0.5 * ACfgGpu.Geometry.SubstrateWidthYMm + (Iy + 0.5) * Dy;
+      for Ix := 0 to ACfgGpu.GridNx - 1 do
       begin
-        Xc := -0.5 * CfgGpu.Geometry.SubstrateWidthXMm + (Ix + 0.5) * Dx;
-        CellIdx := Iy * CfgGpu.GridNx + Ix;
+        Xc := -0.5 * ACfgGpu.Geometry.SubstrateWidthXMm + (Ix + 0.5) * Dx;
+        CellIdx := Iy * ACfgGpu.GridNx + Ix;
         R2 := Xc * Xc + Yc * Yc;
         if R2 < RMax2 then
         begin
@@ -2404,7 +2553,7 @@ begin
     end;
 
     if MaxRef <= 0.0 then
-      AThicknessRmse := 1.0
+      ACaseRmse := 1.0
     else
     begin
       SumSq := 0.0;
@@ -2413,18 +2562,49 @@ begin
         Diff := RingGpu[B] - RingCpu[B];
         SumSq := SumSq + Diff * Diff;
       end;
-      AThicknessRmse := Sqrt(SumSq / NUM_RINGS) / MaxRef;
+      ACaseRmse := Sqrt(SumSq / NUM_RINGS) / MaxRef;
     end;
 
     if (SumFGpu > 0.0) and (SumFCpu > 0.0) then
     begin
       MeanEGpu := SumEGpu / SumFGpu;
       MeanECpu := SumECpu / SumFCpu;
-      AEnergyRelDiff := Abs(MeanEGpu - MeanECpu) / Max(1.0e-12, MeanECpu);
+      ACaseEnergyDiff := Abs(MeanEGpu - MeanECpu) / Max(1.0e-12, MeanECpu);
     end
     else
-      AEnergyRelDiff := 1.0;
+      ACaseEnergyDiff := 1.0;
 
+    if (Length(ResGpu.FluxBySpecies) = Length(ResCpu.FluxBySpecies)) and (SumFCpu > 0.0) then
+    begin
+      for S := 0 to High(ResCpu.FluxBySpecies) do
+      begin
+        SpSumGpu := 0.0;
+        SpSumCpu := 0.0;
+        for CellIdx := 0 to High(ResCpu.FluxBySpecies[S]) do
+        begin
+          SpSumGpu := SpSumGpu + ResGpu.FluxBySpecies[S][CellIdx];
+          SpSumCpu := SpSumCpu + ResCpu.FluxBySpecies[S][CellIdx];
+        end;
+        if SpSumCpu > 0.05 * SumFCpu then
+        begin
+          SpDiff := Abs(SpSumGpu - SpSumCpu) / SpSumCpu;
+          if SpDiff > ACaseRmse then
+            ACaseRmse := SpDiff;
+        end;
+      end;
+    end;
+  end;
+var
+  Rmse1, En1, Rmse2, En2, Rmse3, En3: Double;
+begin
+  FInSelfCheck := True;
+  try
+    EvalOneCase(BuildSelfCheckSiConfig, 600000, Rmse1, En1);
+    EvalOneCase(BuildSelfCheckReactiveConfig, 600000, Rmse2, En2);
+    EvalOneCase(BuildSelfCheckTiltedProbeConfig, 600000, Rmse3, En3);
+
+    AThicknessRmse := Max(Rmse1, Max(Rmse2, Rmse3));
+    AEnergyRelDiff := Max(En1, Max(En2, En3));
     FSelfCheckError := AThicknessRmse;
     FSelfCheckEnergyError := AEnergyRelDiff;
   finally
@@ -2462,7 +2642,7 @@ var
   I, J, K, G, S, BatchIdx, NumBatches, BatchStart, BatchEnd, NumBatchSrc: Integer;
   BatchSources: TArray<TPreparedSource>;
   MaxLiftZ, WeightedZ, WeightedM, WeightedUs, TotalRateAll, MaxBatchRate: Double;
-  BatchTotalRate, SumBatchFlux, AvgWeightPerS, EstBatchHits, HitsPerCell, StaticTargetHits: Double;
+  EstBatchHits, HitsPerCell, StaticTargetHits: Double;
   BatchPoses: TArray<TSourcePose>;
   BatchAxisymmetric, UseAzimuthal: Boolean;
   FilmZRef: Integer;
@@ -2484,9 +2664,14 @@ var
   ChimR, ChimH, ChimBotZ, ChimTopZ, ZLiftCand: Double;
   NumActiveChimneys, ShutterTrajCnt, HolderTrajCnt: Integer;
 
-  GridStride, EnergyLossSlotBase, GridAccumWordCount, CollisionSlot, PacketCounterSlot, SubstrateHitSlot: Integer;
-  NumCells64, GridStride64, CollisionSlot64, PacketCounterSlot64, SubstrateHitSlot64: Int64;
+  GridStride, EnergyLossSlotBase, GridAccumWordCount, CollisionSlot, PacketCounterSlot, SubstrateHitSlot, TruncatedSlot: Integer;
+  NumCells64, GridStride64, CollisionSlot64, PacketCounterSlot64, SubstrateHitSlot64, TruncatedSlot64: Int64;
   EnergyLossSlotBase64, GridAccumWordCount64, GridAccumBytes64: Int64;
+  RarefPass: Integer;
+  AngleBaseDeg, AvgHitsPerCell, EffHitsPerCell, LastStaticTargetHits: Double;
+  LastUseAzimuthal: Boolean;
+  TotalLaunchedParticles, BatchSubstrateHits: Int64;
+  GainU64: UInt64;
   NumProbes, P, ProbeAccumWordCount: Integer;
   ProbeAccumWordCount64, ProbeAccumBytes64, PairBase64, PairWordBase: Int64;
   ProbeAreaMm2, ProbeFluxVal: Double;
@@ -2600,6 +2785,9 @@ begin
   Stopwatch := TStopwatch.StartNew;
   Result := Default(TTransportResult);
   Cancelled := False;
+  TotalLaunchedParticles := 0;
+  LastUseAzimuthal := False;
+  LastStaticTargetHits := 0.0;
 
   if AConfig.Geometry.BladeEnabled and (AConfig.SubstrateMotion = smRotate) then
     raise EArgumentException.Create('Moving blade and substrate rotation are mutually interlocked');
@@ -2609,7 +2797,7 @@ begin
     raise EArgumentException.Create('At least one source configuration is required');
   if AConfig.DepositionTimeSec < 0.0 then
     raise EArgumentOutOfRangeException.Create('DepositionTimeSec must be non-negative');
-  if AConfig.UseTimeSlicedBlade then
+  if AConfig.Geometry.BladeEnabled and AConfig.UseTimeSlicedBlade then
     raise EGpuTransportError.Create('GPU transport does not support UseTimeSlicedBlade');
   if AConfig.NumParticles > Int64(High(UINT)) then
     raise EGpuTransportError.CreateFmt('GPU transport particle count %d exceeds 32-bit UINT dispatch limit',
@@ -3005,7 +3193,13 @@ begin
       SourceRecs[J].EzZ := Single(-CosT);
       SourceRecs[J].TargetRadiusMm := Single(BatchSources[J].Config.Pose.TargetRadiusMm);
       SourceRecs[J].RelBatchWeight := Single(BatchSources[J].TotalRatePerS / MaxBatchRate);
-      SourceRecs[J].Pad := 0.0;
+      Vd := EffectiveVd(BatchSources[J].Config.Material, BatchSources[J].Config.BergState);
+      SourceRecs[J].IonFracAr := Single(BatchSources[J].Rates.IonFracAr);
+      SourceRecs[J].IonFracO2 := Single(BatchSources[J].Rates.IonFracO2);
+      SourceRecs[J].Vd := Single(Vd);
+      SourceRecs[J].Pad0 := 0.0;
+      SourceRecs[J].Pad1 := 0.0;
+      SourceRecs[J].Pad2 := 0.0;
 
       for I := 0 to NRt - 1 do
       begin
@@ -3014,7 +3208,6 @@ begin
       end;
       Inc(RtCursor, NRt);
 
-      Vd := EffectiveVd(BatchSources[J].Config.Material, BatchSources[J].Config.BergState);
       for K := 0 to NCh - 1 do
       begin
         ChannelRecs[ChCursor + K] := Default(TGpuChannelRec);
@@ -3054,13 +3247,14 @@ begin
               end;
             skReflectedGas:
               begin
-                ComputeReflectedChannelParams(BatchSources[J].Config.Material, Vd,
+                ComputeReflectedChannelParams(BatchSources[J].Config.Material,
+                  BatchSources[J].Config.BergState, Vd,
                   BatchSources[J].Channels[K].SpeciesName, MeanFrac, EReflMax);
-                MeanX := EnsureRange(MeanFrac, 0.35, 0.88);
-                Beta := (2.0 * MeanX - 1.0) / (1.0 - MeanX);
+                MeanX := EnsureRange(MeanFrac, 0.08, 0.85);
+                Beta := (1.0 - MeanX) / MeanX;
                 ChannelRecs[ChCursor + K].EnergyMode := 1;
                 ChannelRecs[ChCursor + K].ParamA := Single(EReflMax);
-                ChannelRecs[ChCursor + K].ParamB := Single(1.0 / (Beta + 1.0));
+                ChannelRecs[ChCursor + K].ParamB := Single(Beta);
                 ChannelRecs[ChCursor + K].DirMode := 0;
                 ChannelRecs[ChCursor + K].DirParam := 0.5;
               end;
@@ -3107,8 +3301,9 @@ begin
     CollisionSlot64 := Int64(NumCells) * GridStride64 * 2;
     PacketCounterSlot64 := CollisionSlot64 + 2;
     SubstrateHitSlot64 := PacketCounterSlot64 + 2;
-    EnergyLossSlotBase64 := Int64(NumCells) * GridStride64 + 3;
-    GridAccumWordCount64 := (EnergyLossSlotBase64 + Int64(NUM_Z_SLICES)) * 2;
+    TruncatedSlot64 := SubstrateHitSlot64 + 2;
+    EnergyLossSlotBase64 := Int64(NumCells) * GridStride64 + 4;
+    GridAccumWordCount64 := (EnergyLossSlotBase64 + Int64(2 * NUM_Z_SLICES)) * 2;
     GridAccumBytes64 := GridAccumWordCount64 * SizeOf(UInt32);
     if (GridAccumWordCount64 <= 0) or (GridAccumWordCount64 > High(Integer)) or
        (GridAccumBytes64 > MAX_BUFFER_BYTES) then
@@ -3118,6 +3313,7 @@ begin
     CollisionSlot := Integer(CollisionSlot64);
     PacketCounterSlot := Integer(PacketCounterSlot64);
     SubstrateHitSlot := Integer(SubstrateHitSlot64);
+    TruncatedSlot := Integer(TruncatedSlot64);
     EnergyLossSlotBase := Integer(EnergyLossSlotBase64);
     GridAccumWordCount := Integer(GridAccumWordCount64);
 
@@ -3216,11 +3412,14 @@ begin
     if ShutterTrajCnt = 0 then
       ShutterTrajRecs[0] := Default(TGpuAngleKeyRec)
     else
+    begin
+      AngleBaseDeg := 360.0 * Floor(AConfig.ShutterTrajectory.AnglesDeg[0] / 360.0);
       for I := 0 to ShutterTrajCnt - 1 do
       begin
         ShutterTrajRecs[I].TimeSec := Single(AConfig.ShutterTrajectory.TimesSec[I]);
-        ShutterTrajRecs[I].AngleRad := Single(DegToRad(AConfig.ShutterTrajectory.AnglesDeg[I]));
+        ShutterTrajRecs[I].AngleRad := Single(DegToRad(AConfig.ShutterTrajectory.AnglesDeg[I] - AngleBaseDeg));
       end;
+    end;
     ShutterTrajBuf := CreateStructuredBuffer(SizeOf(TGpuAngleKeyRec), UINT(Length(ShutterTrajRecs)),
       D3D11_BIND_SHADER_RESOURCE, @ShutterTrajRecs[0]);
     Check(FDev.CreateShaderResourceView(ShutterTrajBuf, nil, ShutterTrajSRV), 'SRV(shuttertraj)');
@@ -3230,11 +3429,14 @@ begin
     if HolderTrajCnt = 0 then
       HolderTrajRecs[0] := Default(TGpuAngleKeyRec)
     else
+    begin
+      AngleBaseDeg := 360.0 * Floor(AConfig.HolderTrajectory.AnglesDeg[0] / 360.0);
       for I := 0 to HolderTrajCnt - 1 do
       begin
         HolderTrajRecs[I].TimeSec := Single(AConfig.HolderTrajectory.TimesSec[I]);
-        HolderTrajRecs[I].AngleRad := Single(DegToRad(AConfig.HolderTrajectory.AnglesDeg[I]));
+        HolderTrajRecs[I].AngleRad := Single(DegToRad(AConfig.HolderTrajectory.AnglesDeg[I] - AngleBaseDeg));
       end;
+    end;
     HolderTrajBuf := CreateStructuredBuffer(SizeOf(TGpuAngleKeyRec), UINT(Length(HolderTrajRecs)),
       D3D11_BIND_SHADER_RESOURCE, @HolderTrajRecs[0]);
     Check(FDev.CreateShaderResourceView(HolderTrajBuf, nil, HolderTrajSRV), 'SRV(holdertraj)');
@@ -3350,47 +3552,60 @@ begin
       Pass1EndPct := BatchStartPct + Round(0.15 * (BatchEndPct - BatchStartPct));
       Pass2StartPct := Pass1EndPct;
       Pass1Particles := Min(AConfig.NumParticles, Int64(PASS1_MAX_PARTICLES));
-      SeedBatch := AConfig.Seed xor (UInt64($A5A55A5A00000001) + UInt64(BatchIdx));
-      ParamsCB.SeedLo := UINT(SeedBatch and $FFFFFFFF);
-      ParamsCB.SeedHi := UINT(SeedBatch shr 32);
-      ParamsCB.IsPass1 := 1;
-      DispatchSources(Pass1Particles, BatchStartPct, Pass1EndPct, BatchLabel + ' (rarefaction)');
-      if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+      for RarefPass := 0 to 1 do
       begin
-        Cancelled := True;
+        SeedBatch := DeriveStreamSeed(AConfig.Seed xor UInt64($A5A55A5A00000001),
+          UInt64(BatchIdx) * 4 + UInt64(RarefPass));
+        ParamsCB.SeedLo := UINT(SeedBatch and $FFFFFFFF);
+        ParamsCB.SeedHi := UINT(SeedBatch shr 32);
+        ParamsCB.IsPass1 := 1;
+        if RarefPass = 0 then
+          DispatchSources(Pass1Particles, BatchStartPct, (BatchStartPct + Pass1EndPct) div 2,
+            BatchLabel + ' (rarefaction)')
+        else
+          DispatchSources(Pass1Particles, (BatchStartPct + Pass1EndPct) div 2, Pass1EndPct,
+            BatchLabel + ' (rarefaction)');
+        if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+        begin
+          Cancelled := True;
+          Break;
+        end;
+
+        FCtx.ClearState;
+        FCtx.CopyResource(GridAccumStage, GridAccumBuf);
+        Check(FCtx.Map(GridAccumStage, 0, D3D11_MAP_READ, 0, Mapped), 'Map(pass1)');
+        try
+          SetLength(AccumHost, GridAccumWordCount);
+          Move(Mapped.pData^, AccumHost[0], GridAccumWordCount * SizeOf(UInt32));
+        finally
+          FCtx.Unmap(GridAccumStage, 0);
+        end;
+
+        EnergyLossScale := (MaxBatchRate / Pass1Particles) * INV_FIXED_SCALE;
+        for I := 0 to NUM_Z_SLICES - 1 do
+        begin
+          K := (EnergyLossSlotBase + I) * 2;
+          RawU64 := UInt64(AccumHost[K]) or (UInt64(AccumHost[K + 1]) shl 32);
+          K := (EnergyLossSlotBase + NUM_Z_SLICES + I) * 2;
+          GainU64 := UInt64(AccumHost[K]) or (UInt64(AccumHost[K + 1]) shl 32);
+          EnergyLossSlices[I] := (Double(RawU64) - Double(GainU64)) * EnergyLossScale;
+        end;
+        ApplyRossnagelProfile(EnergyLossSlices, MaxLiftZ, GasTempK, AConfig.RarefactionAlpha,
+          GasSigmaV0, GasTempSlices, GasSigmaVBound);
+        for I := 0 to NUM_Z_SLICES - 1 do
+        begin
+          Result.GasTempProfileK[I] := GasTempSlices[I];
+          GasTempSlicesF[I] := Single(GasTempSlices[I]);
+        end;
+        FCtx.UpdateSubresource(GasSlicesBuf, 0, nil, @GasTempSlicesF[0], 0, 0);
+        FCtx.UpdateSubresource(GridAccumBuf, 0, nil, @ZeroAccum[0], 0, 0);
+
+        ParamsCB.GasSigmaVBound0 := Single(GasSigmaVBound[0]);
+        ParamsCB.GasSigmaVBound1 := Single(GasSigmaVBound[1]);
+        ParamsCB.GasSigmaVBound2 := Single(GasSigmaVBound[2]);
+      end;
+      if Cancelled then
         Break;
-      end;
-
-      FCtx.ClearState;
-      FCtx.CopyResource(GridAccumStage, GridAccumBuf);
-      Check(FCtx.Map(GridAccumStage, 0, D3D11_MAP_READ, 0, Mapped), 'Map(pass1)');
-      try
-        SetLength(AccumHost, GridAccumWordCount);
-        Move(Mapped.pData^, AccumHost[0], GridAccumWordCount * SizeOf(UInt32));
-      finally
-        FCtx.Unmap(GridAccumStage, 0);
-      end;
-
-      EnergyLossScale := (MaxBatchRate / Pass1Particles) * INV_FIXED_SCALE;
-      for I := 0 to NUM_Z_SLICES - 1 do
-      begin
-        K := (EnergyLossSlotBase + I) * 2;
-        RawU64 := UInt64(AccumHost[K]) or (UInt64(AccumHost[K + 1]) shl 32);
-        EnergyLossSlices[I] := Double(RawU64) * EnergyLossScale;
-      end;
-      ApplyRossnagelProfile(EnergyLossSlices, MaxLiftZ, GasTempK, AConfig.RarefactionAlpha,
-        GasSigmaV0, GasTempSlices, GasSigmaVBound);
-      for I := 0 to NUM_Z_SLICES - 1 do
-      begin
-        Result.GasTempProfileK[I] := GasTempSlices[I];
-        GasTempSlicesF[I] := Single(GasTempSlices[I]);
-      end;
-      FCtx.UpdateSubresource(GasSlicesBuf, 0, nil, @GasTempSlicesF[0], 0, 0);
-      FCtx.UpdateSubresource(GridAccumBuf, 0, nil, @ZeroAccum[0], 0, 0);
-
-      ParamsCB.GasSigmaVBound0 := Single(GasSigmaVBound[0]);
-      ParamsCB.GasSigmaVBound1 := Single(GasSigmaVBound[1]);
-      ParamsCB.GasSigmaVBound2 := Single(GasSigmaVBound[2]);
     end
     else
     begin
@@ -3423,7 +3638,11 @@ begin
     RawU64 := UInt64(AccumHost[CollisionSlot]) or (UInt64(AccumHost[CollisionSlot + 1]) shl 32);
     Result.TotalGasCollisions := Result.TotalGasCollisions + Int64(RawU64);
     RawU64 := UInt64(AccumHost[SubstrateHitSlot]) or (UInt64(AccumHost[SubstrateHitSlot + 1]) shl 32);
-    Result.TotalSubstrateHits := Result.TotalSubstrateHits + Int64(RawU64);
+    BatchSubstrateHits := Int64(RawU64);
+    Result.TotalSubstrateHits := Result.TotalSubstrateHits + BatchSubstrateHits;
+    RawU64 := UInt64(AccumHost[TruncatedSlot]) or (UInt64(AccumHost[TruncatedSlot + 1]) shl 32);
+    Result.TruncatedParticles := Result.TruncatedParticles + Int64(RawU64);
+    TotalLaunchedParticles := TotalLaunchedParticles + Int64(NumBatchSrc) * AConfig.NumParticles;
 
     BatchScale := (MaxBatchRate / AConfig.NumParticles) * INV_FIXED_SCALE;
 
@@ -3505,22 +3724,7 @@ begin
       end;
     end;
 
-    BatchTotalRate := 0.0;
-    for J := 0 to NumBatchSrc - 1 do
-      BatchTotalRate := BatchTotalRate + BatchSources[J].TotalRatePerS;
-    SumBatchFlux := 0.0;
-    for I := 0 to NumCells - 1 do
-      SumBatchFlux := SumBatchFlux + BatchSumFlux[I];
-    if (NumBatchSrc > 0) and (AConfig.NumParticles > 0) and (BatchTotalRate > 0.0) then
-    begin
-      AvgWeightPerS := BatchTotalRate / (Double(NumBatchSrc) * Double(AConfig.NumParticles));
-      if AvgWeightPerS > 0.0 then
-        EstBatchHits := SumBatchFlux / AvgWeightPerS
-      else
-        EstBatchHits := 0.0;
-    end
-    else
-      EstBatchHits := 0.0;
+    EstBatchHits := Double(BatchSubstrateHits);
 
     if AConfig.SubstrateMotion = smRotate then
     begin
@@ -3534,9 +3738,9 @@ begin
     end
     else
     begin
-      SetLength(BatchPoses, NumBatchSrc);
-      for J := 0 to NumBatchSrc - 1 do
-        BatchPoses[J] := BatchSources[J].Config.Pose;
+      SetLength(BatchPoses, Length(AConfig.Sources));
+      for J := 0 to High(AConfig.Sources) do
+        BatchPoses[J] := AConfig.Sources[J].Pose;
       BatchAxisymmetric := IsAxisymmetricStaticBatch(AConfig.Geometry, BatchPoses);
       case AConfig.StaticFilterMode of
         sfmOff:
@@ -3552,7 +3756,7 @@ begin
         sfmAdaptiveStrong:
           begin
             UseAzimuthal := False;
-            StaticTargetHits := 1000.0;
+            StaticTargetHits := 6000.0;
           end;
         sfmAxisymmetricAuto:
           begin
@@ -3568,7 +3772,7 @@ begin
             if UseAzimuthal then
               StaticTargetHits := 0.0
             else
-              StaticTargetHits := 1000.0;
+              StaticTargetHits := 6000.0;
           end;
       else
         UseAzimuthal := False;
@@ -3576,6 +3780,8 @@ begin
       end;
     end;
 
+    LastUseAzimuthal := UseAzimuthal;
+    LastStaticTargetHits := StaticTargetHits;
     if UseAzimuthal then
     begin
       for S := 0 to NumSpecies - 1 do
@@ -3947,8 +4153,30 @@ begin
     end;
   end;
 
-  if (Result.TotalSubstrateHits > 0) and (NumBatches > 0) then
-    Result.McRelStdErrPct := 200.0 / Sqrt(Double(Result.TotalSubstrateHits) / Double(NumBatches))
+  if TotalLaunchedParticles > 0 then
+    Result.TruncatedParticleFraction := Double(Result.TruncatedParticles) / Double(TotalLaunchedParticles)
+  else
+    Result.TruncatedParticleFraction := 0.0;
+
+  if (Result.TotalSubstrateHits > 0) and (NumBatches > 0) and (NumCells > 0) then
+  begin
+    AvgHitsPerCell := (Double(Result.TotalSubstrateHits) / Double(NumBatches)) / Double(NumCells);
+    if LastUseAzimuthal then
+      EffHitsPerCell := Max(AvgHitsPerCell,
+        (Double(Result.TotalSubstrateHits) / Double(NumBatches)) / Max(1.0, 0.5 * Max(GridNx, GridNy)))
+    else if LastStaticTargetHits > 0.0 then
+    begin
+      if LastStaticTargetHits > 200.0 then
+        EffHitsPerCell := Max(AvgHitsPerCell,
+          Min(LastStaticTargetHits, (Double(Result.TotalSubstrateHits) / Double(NumBatches)) * 0.16))
+      else
+        EffHitsPerCell := Max(AvgHitsPerCell,
+          Min(LastStaticTargetHits, (Double(Result.TotalSubstrateHits) / Double(NumBatches)) * 0.0625));
+    end
+    else
+      EffHitsPerCell := AvgHitsPerCell;
+    Result.McRelStdErrPct := 100.0 / Sqrt(Max(1.0, EffHitsPerCell));
+  end
   else
     Result.McRelStdErrPct := 0.0;
 
@@ -3971,7 +4199,7 @@ begin
     Exit(RunTransportMC(AConfig));
   end;
 
-  if AConfig.UseTimeSlicedBlade then
+  if AConfig.Geometry.BladeEnabled and AConfig.UseTimeSlicedBlade then
   begin
     ADeviceUsed := 'CPU (time-sliced blade unsupported on GPU)';
     AGpuError := '';

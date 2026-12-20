@@ -207,7 +207,7 @@
     "split_molecular_impacts": true,
     "seed": 42,
     "num_threads": 0,
-    "use_gpu": false,
+    "use_gpu": true,
     "static_filter_mode": "both"
   }
 }

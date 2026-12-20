@@ -212,7 +212,7 @@ begin
   DefaultPath := ResolveDataFilePath('default_ads.pvdx');
   Baseline := LoadProjectFromFile(DefaultPath);
   Assert.IsTrue(ValidateProject(Baseline, Errors));
-  Assert.IsFalse(Baseline.Simulation.UseGPU);
+  Assert.IsTrue(Baseline.Simulation.UseGPU);
   Assert.AreEqual(0.0, Baseline.Reactive.YieldVoltageExp, 1.0e-12);
   Assert.IsFalse(Baseline.Substrate.IncludeIonBiasResputtering);
   Assert.AreEqual<Integer>(0, Length(Baseline.CalibrationDatasets));

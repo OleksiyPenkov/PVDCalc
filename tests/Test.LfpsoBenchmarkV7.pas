@@ -57,6 +57,8 @@ type
     procedure TestCalibrationGasPrecedenceAndCosputterSourceIndex;
     [Test]
     procedure TestOptimizeProcessSetpointsPowerCurrentCouplingAndSequentialWB4C;
+    [Test]
+    procedure TestSmoothNonUniformityAndMultilayerXrcxRatePairing;
   end;
 
 implementation
@@ -1353,6 +1355,7 @@ begin
   Proj.Lfpso.MaxIterations := 6;
   Proj.Lfpso.FitParticles := 15000;
   Proj.Simulation.NumThreads := 1;
+  Proj.Simulation.UseGPU := False;
 
   Targets := Default(TProcessSetpointTargets);
   Targets.HasTargetRate := True;
@@ -1469,6 +1472,160 @@ begin
   Assert.IsTrue((Abs(OptRes.OptimizedProject.Sources[1].Pose.LiftZMm - Proj.Sources[1].Pose.LiftZMm) > 1.0e-3) or
                 (Abs(OptRes.OptimizedProject.Sources[1].DischargePowerW - Proj.Sources[1].DischargePowerW) > 0.5),
     'Single-target B4C optimization must adjust B4C setpoints');
+end;
+
+procedure TLfpsoBenchmarkV7Tests.TestSmoothNonUniformityAndMultilayerXrcxRatePairing;
+const
+  NX = 12;
+  NY = 12;
+var
+  CleanMap, NoisyMap: TArray<Double>;
+  Ix, Iy: Integer;
+  Xn, Yn, Val, ExactMin, ExactMax, ExactSum, ExactNonUnif, SmoothClean, RawNoisy, SmoothNoisy: Double;
+  MinRaw, MaxRaw, SumRaw, U1, U2, Gauss: Double;
+  Rng: TXoshiro256;
+  TempDir, XrcxPath, DscPath: string;
+  Utf8NoBom: TUTF8Encoding;
+  Proj: TPvdProject;
+  WMat: TMaterialEntry;
+  Cfg: TTransportConfig;
+  TrRes: TTransportResult;
+  TrueCenterThickA, PeriodThickA: Double;
+  FitRes: TFitChamberResult;
+begin
+  SetLength(CleanMap, NX * NY);
+  SetLength(NoisyMap, NX * NY);
+  ExactMin := 1.0e30;
+  ExactMax := 0.0;
+  ExactSum := 0.0;
+  MinRaw := 1.0e30;
+  MaxRaw := 0.0;
+  SumRaw := 0.0;
+  Rng.Seed(99123);
+
+  for Iy := 0 to NY - 1 do
+  begin
+    Yn := (-25.0 + (Iy + 0.5) * (50.0 / NY)) / 25.0;
+    for Ix := 0 to NX - 1 do
+    begin
+      Xn := (-25.0 + (Ix + 0.5) * (50.0 / NX)) / 25.0;
+      Val := 100.0 * (1.0 - 0.1 * (Xn * Xn + Yn * Yn));
+      CleanMap[Iy * NX + Ix] := Val;
+      ExactSum := ExactSum + Val;
+      if Val < ExactMin then ExactMin := Val;
+      if Val > ExactMax then ExactMax := Val;
+
+      U1 := Max(1.0e-12, Rng.NextDouble);
+      U2 := Rng.NextDouble;
+      Gauss := Sqrt(-2.0 * Ln(U1)) * Cos(2.0 * Pi * U2);
+      Val := Max(1.0, 100.0 * (1.0 + 0.10 * Gauss));
+      NoisyMap[Iy * NX + Ix] := Val;
+      SumRaw := SumRaw + Val;
+      if Val < MinRaw then MinRaw := Val;
+      if Val > MaxRaw then MaxRaw := Val;
+    end;
+  end;
+
+  ExactNonUnif := 100.0 * (ExactMax - ExactMin) / (2.0 * (ExactSum / (NX * NY)));
+  SmoothClean := ComputeSmoothNonUniformityPct(CleanMap, NX, NY, 50.0, 50.0, False);
+  Assert.AreEqual(ExactNonUnif, SmoothClean, 1.0e-3,
+    'Smooth non-uniformity must match exact analytic quadratic profile');
+
+  RawNoisy := 100.0 * (MaxRaw - MinRaw) / (2.0 * (SumRaw / (NX * NY)));
+  SmoothNoisy := ComputeSmoothNonUniformityPct(NoisyMap, NX, NY, 50.0, 50.0, False);
+  Assert.IsTrue(RawNoisy > 18.0);
+  Assert.IsTrue(SmoothNoisy < 5.0,
+    Format('Smooth non-uniformity %.2f%% must suppress MC shot noise (raw %.2f%%)',
+      [SmoothNoisy, RawNoisy]));
+
+  TempDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcMultilayerXrcx_' + TGuid.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempDir);
+  Utf8NoBom := TUTF8Encoding.Create(False);
+  try
+    Assert.IsTrue(FLib.FindBySymbol('W', WMat));
+    Proj := MakeBaseWProject(16, 16, 60.0);
+    Proj.Simulation.DepositionTimeSec := 200.0;
+    Proj.Simulation.UseGPU := False;
+    Proj.Lfpso.Population := 4;
+    Proj.Lfpso.MaxIterations := 1;
+    Proj.Lfpso.FitParticles := 8000;
+    Proj.Lfpso.RelSigma := 0.05;
+
+    Cfg := Default(TTransportConfig);
+    Cfg.Geometry := Proj.Chamber;
+    Cfg.SourceMode := srmSequential;
+    SetLength(Cfg.Sources, 1);
+    Cfg.Sources[0].Pose := Proj.Sources[0].Pose;
+    Cfg.Sources[0].Material := WMat;
+    Cfg.Sources[0].Racetrack := CreateGaussianRacetrack(50.8, 30.0, 7.0);
+    Cfg.Sources[0].IonCurrentA := Proj.Sources[0].IonCurrentA;
+    Cfg.Sources[0].BergState.DischargeVoltageV := WMat.MetallicVoltageV;
+    Cfg.Sources[0].BergState.EffectiveGammaSEE := WMat.GammaSEE;
+    Cfg.Sources[0].BergState.EffectiveMetalYield := WMat.MetallicYieldAt500eV;
+    Cfg.Sources[0].NegIonYieldOverride := -1.0;
+    Cfg.SubstrateMotion := smRotate;
+    Cfg.PressureArPa := MTorrToPa(Proj.Gas.PressureArMTorr);
+    Cfg.GasTempK := 300.0;
+    Cfg.RarefactionAlpha := Proj.Gas.RarefactionAlpha;
+    Cfg.Potential := pmZBL;
+    Cfg.ChiMinDeg := 1.0;
+    Cfg.GridNx := 16;
+    Cfg.GridNy := 16;
+    Cfg.NumParticles := 20000;
+    Cfg.DepositionTimeSec := 200.0;
+    Cfg.Seed := 42;
+    TrRes := RunTransportMC(Cfg);
+    TrueCenterThickA := SampleCenterlineAtX(TrRes, 60.0, 60.0, 0.0);
+    PeriodThickA := TrueCenterThickA / 20.0;
+
+    XrcxPath := TPath.Combine(TempDir, 'wb4c_n20.xrcx');
+    TFile.WriteAllText(XrcxPath,
+      Format('{"chiSquared":1.0,"structure":{"stacks":[{"name":"ML","repetitions":20,"layers":[' +
+        '{"material":"W","thickness":{"value":%.4f},"roughness":{"value":2.0},"density":{"value":19.0}},' +
+        '{"material":"B4C","thickness":{"value":35.0},"roughness":{"value":2.0},"density":{"value":2.5}}' +
+        ']}],"substrate":{"material":"Si"}}}', [PeriodThickA], TFormatSettings.Invariant), Utf8NoBom);
+
+    DscPath := TPath.Combine(TempDir, 'wb4c_n20.dsc');
+    TFile.WriteAllText(DscPath,
+      'var P 3.0' + sLineBreak +
+      'var StageHeight 110' + sLineBreak +
+      'var timeW 10' + sLineBreak +
+      'var timeB4C 25' + sLineBreak +
+      'start' + sLineBreak +
+      '  loop 20' + sLineBreak +
+      '    deposit W timeW Home' + sLineBreak +
+      '    deposit B4C timeB4C Home' + sLineBreak +
+      '  endloop' + sLineBreak +
+      'finish' + sLineBreak, Utf8NoBom);
+
+    SetLength(Proj.CalibrationDatasets, 1);
+    Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
+    Proj.CalibrationDatasets[0].Name := 'W_N20_rate';
+    Proj.CalibrationDatasets[0].Kind := cdkXrcxRatePoint;
+    Proj.CalibrationDatasets[0].Enabled := True;
+    Proj.CalibrationDatasets[0].Weight := 1.0;
+    Proj.CalibrationDatasets[0].FilePath := XrcxPath;
+    Proj.CalibrationDatasets[0].RecipePath := DscPath;
+    Proj.CalibrationDatasets[0].TargetLayerMaterial := 'W';
+
+    SetLength(Proj.FitBounds, 1);
+    Proj.FitBounds[0].Param := fpRacetrackR0;
+    Proj.FitBounds[0].SourceIndex := 0;
+    Proj.FitBounds[0].Enabled := True;
+    Proj.FitBounds[0].MinVal := 29.0;
+    Proj.FitBounds[0].MaxVal := 31.0;
+    Proj.FitBounds[0].InitVal := 30.0;
+
+    FitRes := FitChamberParameters(Proj, TempDir);
+    Assert.AreEqual<Integer>(1, Length(FitRes.DatasetResiduals));
+    Assert.IsTrue(FitRes.DatasetResiduals[0].RelRmsePct < 15.0,
+      Format('Multilayer N=20 XRCX rate point RelRmsePct=%.2f%% indicates period/total mismatch',
+        [FitRes.DatasetResiduals[0].RelRmsePct]));
+  finally
+    Utf8NoBom.Free;
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
 end;
 
 initialization

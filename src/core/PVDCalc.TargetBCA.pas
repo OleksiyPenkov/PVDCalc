@@ -36,7 +36,22 @@ type
     NegIonSpecies: string;
     NegIonAtomicNumberZ: Integer;
     NegIonMassAmu: Double;
+    SecondaryNegIonRatePerS: Double;
+    SecondaryNegIonSpecies: string;
+    SecondaryNegIonAtomicNumberZ: Integer;
+    SecondaryNegIonMassAmu: Double;
+    IonFracAr: Double;
+    IonFracO2: Double;
+    IonFracN2: Double;
   end;
+
+function ComputeYamamuraYieldScale(const AMat: TMaterialEntry; AIonEnergyEv: Double): Double;
+
+function BuildNonReactiveSourceState(const AMat: TMaterialEntry;
+  AIonCurrentA, ADischargePowerW: Double; AUseEnergyScaledYield: Boolean = True): TBergState;
+
+procedure ComputeSurfacePhaseReflection(const AMat: TMaterialEntry; const ABerg: TBergState;
+  AProjZ, AProjMass, AEnergyEv: Double; out ARn, AMeanEnergyFracOfMax, AEReflMax: Double);
 
 function CreateGaussianRacetrack(ATargetRadiusMm, ARadiusR0Mm, ASigmaRMm: Double): TRacetrackProfile;
 
@@ -197,6 +212,61 @@ begin
   AMassTarget := Max(1.0, AMat.MassAmu);
 end;
 
+function ComputeYamamuraYieldScale(const AMat: TMaterialEntry; AIonEnergyEv: Double): Double;
+const
+  Z1 = 18.0;
+  M1 = 39.948;
+
+  function EvalShape(AEnergyEv, AZ2, AM2, AUs, AEth: Double): Double;
+  var
+    Eps, Se, Sn: Double;
+  begin
+    if AEnergyEv <= AEth then
+      Exit(0.0);
+    Eps := (0.03255 / (Z1 * AZ2 * Sqrt(Power(Z1, 2.0 / 3.0) + Power(AZ2, 2.0 / 3.0)))) *
+      (AM2 / (M1 + AM2)) * AEnergyEv;
+    Se := Sqrt(Eps);
+    Sn := (3.441 * Se * Ln(Eps + 2.718281828459045)) /
+      (1.0 + 6.355 * Se + Eps * (6.882 * Se - 1.708));
+    Result := Sn * Power(1.0 - Sqrt(AEth / AEnergyEv), 2.5);
+  end;
+
+var
+  Z2, M2, Us, Gamma, Eth, RefVal: Double;
+begin
+  if AIonEnergyEv <= 0.0 then
+    Exit(0.0);
+  GetTargetScatteringAtom(AMat, Z2, M2);
+  Us := Max(0.5, AMat.SurfaceBindingEv);
+  Gamma := 4.0 * M1 * M2 / Sqr(M1 + M2);
+  if M1 >= M2 then
+    Eth := Us * (6.7 / Gamma)
+  else
+    Eth := Us * (1.0 + 5.7 * (M1 / M2)) / Gamma;
+  RefVal := EvalShape(500.0, Z2, M2, Us, Eth);
+  if RefVal <= 0.0 then
+    Exit(1.0);
+  Result := EvalShape(AIonEnergyEv, Z2, M2, Us, Eth) / RefVal;
+end;
+
+function BuildNonReactiveSourceState(const AMat: TMaterialEntry;
+  AIonCurrentA, ADischargePowerW: Double; AUseEnergyScaledYield: Boolean = True): TBergState;
+begin
+  Result := Default(TBergState);
+  if (ADischargePowerW > 0.0) and (AIonCurrentA > 0.0) then
+    Result.DischargeVoltageV := EnsureRange(ADischargePowerW / AIonCurrentA, 50.0, 5000.0)
+  else if AMat.MetallicVoltageV > 0.0 then
+    Result.DischargeVoltageV := AMat.MetallicVoltageV
+  else
+    Result.DischargeVoltageV := 500.0;
+  Result.EffectiveGammaSEE := AMat.GammaSEE;
+  if AUseEnergyScaledYield then
+    Result.EffectiveMetalYield := AMat.MetallicYieldAt500eV *
+      ComputeYamamuraYieldScale(AMat, Result.DischargeVoltageV)
+  else
+    Result.EffectiveMetalYield := AMat.MetallicYieldAt500eV;
+end;
+
 function ComputeReducedEnergy(AProjZ, AProjMass, ATargetZ, ATargetMass, AEnergyEv: Double): Double;
 var
   ScreeningA: Double;
@@ -205,7 +275,8 @@ begin
      (AProjMass <= 0.0) or (ATargetMass <= 0.0) then
     Exit(0.0);
 
-  ScreeningA := 0.8853 * BOHR_ANGSTROM / (Power(AProjZ, 0.23) + Power(ATargetZ, 0.23));
+  ScreeningA := 0.8853 * BOHR_ANGSTROM /
+    Sqrt(Power(AProjZ, 2.0 / 3.0) + Power(ATargetZ, 2.0 / 3.0));
   Result := AEnergyEv * (ATargetMass / (AProjMass + ATargetMass)) *
     (ScreeningA / (AProjZ * ATargetZ * COULOMB_EV_ANGSTROM));
 end;
@@ -213,10 +284,10 @@ end;
 procedure ComputeEcksteinReflection(AProjZ, AProjMass, ATargetZ, ATargetMass, AEnergyEv: Double;
   out ARn, AMeanEnergyFracOfMax, AEReflMax: Double);
 var
-  Mu, Eps, RnUniv, MassFactor, K180: Double;
+  Mu, Eps, EpsRn, EpsEf, RnUniv, MassFactor, MuPow: Double;
 begin
   ARn := 0.0;
-  AMeanEnergyFracOfMax := 0.5;
+  AMeanEnergyFracOfMax := 0.35;
   AEReflMax := 0.0;
 
   if (AEnergyEv <= 0.0) or (AProjMass <= 0.0) or (ATargetMass <= 0.0) then
@@ -225,20 +296,115 @@ begin
   Mu := ATargetMass / AProjMass;
   Eps := Max(1.0e-9, ComputeReducedEnergy(AProjZ, AProjMass, ATargetZ, ATargetMass, AEnergyEv));
 
-  RnUniv := 0.70 / (1.0 + 2.5 * Power(Eps, 0.35) + 1.4 * Power(Eps, 1.5));
-  MassFactor := 1.0 / (1.0 + Power(3.6 / Mu, 2.5));
+  EpsRn := Eps / Power(1.0 + Mu, 2.52);
+  RnUniv := 1.2 / (1.0 + 19.7489 * Power(EpsRn, 0.2148) + 200.0 * Power(EpsRn, 0.9655));
+  MassFactor := 1.0 / (1.0 + Power(1.9244 / Mu, 3.7279));
   ARn := EnsureRange(RnUniv * MassFactor, 0.0, 0.95);
 
-  if Mu > 1.0 then
+  AEReflMax := AEnergyEv;
+  EpsEf := Eps / Power(1.0 + Mu, 2.5);
+  MuPow := Power(Mu, 1.665);
+  AMeanEnergyFracOfMax := EnsureRange(
+    (0.65 * MuPow / (MuPow + 9.4959)) / (1.0 + 0.4201 * Power(EpsEf, 0.08)),
+    0.02, 0.85);
+end;
+
+procedure ComputeSurfacePhaseReflection(const AMat: TMaterialEntry; const ABerg: TBergState;
+  AProjZ, AProjMass, AEnergyEv: Double; out ARn, AMeanEnergyFracOfMax, AEReflMax: Double);
+var
+  ThetaO, ThetaN, ThetaM, FracSum, AtomWeight: Double;
+  SumW, SumRn, SumRe, RnC, MeanC, EMaxC, StoichSum, MetalFrac, ReactFrac: Double;
+  ZMetal, MassMetal: Double;
+
+  procedure AccumulateAtom(AWeight, AZ, AMass: Double);
   begin
-    K180 := Sqr((Mu - 1.0) / (Mu + 1.0));
-    AEReflMax := K180 * AEnergyEv;
-    AMeanEnergyFracOfMax := EnsureRange(0.93 / (1.0 + 0.55 * Power(Eps, 0.35)), 0.35, 0.88);
+    if AWeight <= 0.0 then
+      Exit;
+    ComputeEcksteinReflection(AProjZ, AProjMass, AZ, AMass, AEnergyEv, RnC, MeanC, EMaxC);
+    SumW := SumW + AWeight;
+    SumRn := SumRn + AWeight * RnC;
+    SumRe := SumRe + AWeight * RnC * MeanC;
+  end;
+
+  procedure AccumulateMetalPhase(APhaseWeight: Double);
+  var
+    K: Integer;
+  begin
+    if APhaseWeight <= 0.0 then
+      Exit;
+    if AMat.IsCompoundTarget and (Length(AMat.Components) > 0) then
+    begin
+      FracSum := 0.0;
+      for K := 0 to High(AMat.Components) do
+        if AMat.Components[K].Fraction > 0.0 then
+          FracSum := FracSum + AMat.Components[K].Fraction;
+      if FracSum > 0.0 then
+      begin
+        for K := 0 to High(AMat.Components) do
+          if AMat.Components[K].Fraction > 0.0 then
+            AccumulateAtom(APhaseWeight * (AMat.Components[K].Fraction / FracSum),
+              AMat.Components[K].AtomicNumberZ, AMat.Components[K].MassAmu);
+        Exit;
+      end;
+    end;
+    AccumulateAtom(APhaseWeight, Max(1.0, Double(AMat.AtomicNumberZ)), Max(1.0, AMat.MassAmu));
+  end;
+begin
+  ARn := 0.0;
+  AMeanEnergyFracOfMax := 0.35;
+  AEReflMax := Max(0.0, AEnergyEv);
+  if AEnergyEv <= 0.0 then
+    Exit;
+
+  ThetaO := EnsureRange(ABerg.ThetaTargetO, 0.0, 1.0);
+  ThetaN := EnsureRange(ABerg.ThetaTargetN, 0.0, 1.0);
+  if ThetaO + ThetaN > 1.0 then
+  begin
+    AtomWeight := ThetaO + ThetaN;
+    ThetaO := ThetaO / AtomWeight;
+    ThetaN := ThetaN / AtomWeight;
+  end;
+  ThetaM := Max(0.0, 1.0 - ThetaO - ThetaN);
+
+  SumW := 0.0;
+  SumRn := 0.0;
+  SumRe := 0.0;
+
+  AccumulateMetalPhase(ThetaM);
+
+  if (ThetaO > 0.0) and (AMat.Oxide.MetalStoichX > 0.0) and (AMat.Oxide.ReactiveStoichY > 0.0) then
+  begin
+    StoichSum := AMat.Oxide.MetalStoichX + AMat.Oxide.ReactiveStoichY;
+    MetalFrac := AMat.Oxide.MetalStoichX / StoichSum;
+    ReactFrac := AMat.Oxide.ReactiveStoichY / StoichSum;
+    AccumulateMetalPhase(ThetaO * MetalFrac);
+    AccumulateAtom(ThetaO * ReactFrac, Z_O, MASS_O_AMU);
   end
-  else
+  else if ThetaO > 0.0 then
+    AccumulateMetalPhase(ThetaO);
+
+  if (ThetaN > 0.0) and (AMat.Nitride.MetalStoichX > 0.0) and (AMat.Nitride.ReactiveStoichY > 0.0) then
   begin
-    AEReflMax := 0.05 * AEnergyEv;
-    AMeanEnergyFracOfMax := 0.45;
+    StoichSum := AMat.Nitride.MetalStoichX + AMat.Nitride.ReactiveStoichY;
+    MetalFrac := AMat.Nitride.MetalStoichX / StoichSum;
+    ReactFrac := AMat.Nitride.ReactiveStoichY / StoichSum;
+    AccumulateMetalPhase(ThetaN * MetalFrac);
+    AccumulateAtom(ThetaN * ReactFrac, Z_N, MASS_N_AMU);
+  end
+  else if ThetaN > 0.0 then
+    AccumulateMetalPhase(ThetaN);
+
+  if SumW > 0.0 then
+  begin
+    ARn := EnsureRange(SumRn / SumW, 0.0, 0.95);
+    if SumRn > 1.0e-18 then
+      AMeanEnergyFracOfMax := EnsureRange(SumRe / SumRn, 0.02, 0.85)
+    else
+    begin
+      GetTargetScatteringAtom(AMat, ZMetal, MassMetal);
+      ComputeEcksteinReflection(AProjZ, AProjMass, ZMetal, MassMetal, AEnergyEv, RnC, MeanC, EMaxC);
+      AMeanEnergyFracOfMax := MeanC;
+    end;
   end;
 end;
 
@@ -544,8 +710,8 @@ end;
 function ComputeTargetEmissionRates(const AMat: TMaterialEntry; const ABerg: TBergState;
   AIonCurrentA, APressureArPa: Double; ANegIonYieldOverride: Double = -1.0): TTargetEmissionRates;
 var
-  IonRate, EffMetalY, EffOxideY, EffNitrideY, TotalMatrixY: Double;
-  FracSum, Vd, ZTarget, MassTarget: Double;
+  IonRate, GammaEff, EffMetalY, EffOxideY, EffNitrideY, TotalMatrixY: Double;
+  FracSum, Vd: Double;
   PAr, PO2, PN2, PTot, FracAr, FracO2, FracN2: Double;
   RnAr, RnO, RnN, MeanFrac, EMaxTmp: Double;
   YieldO, YieldCN, RateO, RateCN: Double;
@@ -554,8 +720,12 @@ var
 begin
   Result := Default(TTargetEmissionRates);
   Result.NegIonSpecies := 'none';
+  Result.SecondaryNegIonSpecies := 'none';
 
-  IonRate := Max(0.0, AIonCurrentA) / E_CHARGE_C;
+  GammaEff := ABerg.EffectiveGammaSEE;
+  if GammaEff <= 0.0 then
+    GammaEff := Max(0.0, AMat.GammaSEE);
+  IonRate := Max(0.0, AIonCurrentA) / (E_CHARGE_C * (1.0 + Max(0.0, GammaEff)));
   ResolveEffectiveYields(AMat, ABerg, EffMetalY, EffOxideY, EffNitrideY);
   TotalMatrixY := EffMetalY + EffOxideY + EffNitrideY;
 
@@ -640,12 +810,15 @@ begin
     FracN2 := PN2 / PTot;
   end;
 
-  Vd := EffectiveDischargeVoltageV(AMat, ABerg);
-  GetTargetScatteringAtom(AMat, ZTarget, MassTarget);
+  Result.IonFracAr := FracAr;
+  Result.IonFracO2 := FracO2;
+  Result.IonFracN2 := FracN2;
 
-  ComputeEcksteinReflection(Z_AR, MASS_AR_AMU, ZTarget, MassTarget, Vd, RnAr, MeanFrac, EMaxTmp);
-  ComputeEcksteinReflection(Z_O, MASS_O_AMU, ZTarget, MassTarget, 0.5 * Vd, RnO, MeanFrac, EMaxTmp);
-  ComputeEcksteinReflection(Z_N, MASS_N_AMU, ZTarget, MassTarget, 0.5 * Vd, RnN, MeanFrac, EMaxTmp);
+  Vd := EffectiveDischargeVoltageV(AMat, ABerg);
+
+  ComputeSurfacePhaseReflection(AMat, ABerg, Z_AR, MASS_AR_AMU, Vd, RnAr, MeanFrac, EMaxTmp);
+  ComputeSurfacePhaseReflection(AMat, ABerg, Z_O, MASS_O_AMU, 0.5 * Vd, RnO, MeanFrac, EMaxTmp);
+  ComputeSurfacePhaseReflection(AMat, ABerg, Z_N, MASS_N_AMU, 0.5 * Vd, RnN, MeanFrac, EMaxTmp);
 
   Result.ReflectedArRatePerS := IonRate * FracAr * RnAr;
   Result.ReflectedORatePerS := 2.0 * IonRate * FracO2 * RnO;
@@ -677,6 +850,13 @@ begin
     Result.NegIonSpecies := 'O-';
     Result.NegIonAtomicNumberZ := Z_O;
     Result.NegIonMassAmu := MASS_O_AMU;
+    if RateCN > 0.0 then
+    begin
+      Result.SecondaryNegIonRatePerS := RateCN;
+      Result.SecondaryNegIonSpecies := 'CN-';
+      Result.SecondaryNegIonAtomicNumberZ := Z_CN;
+      Result.SecondaryNegIonMassAmu := MASS_CN_AMU;
+    end;
   end
   else if RateCN > 0.0 then
   begin
@@ -684,6 +864,13 @@ begin
     Result.NegIonSpecies := 'CN-';
     Result.NegIonAtomicNumberZ := Z_CN;
     Result.NegIonMassAmu := MASS_CN_AMU;
+    if RateO > 0.0 then
+    begin
+      Result.SecondaryNegIonRatePerS := RateO;
+      Result.SecondaryNegIonSpecies := 'O-';
+      Result.SecondaryNegIonAtomicNumberZ := Z_O;
+      Result.SecondaryNegIonMassAmu := MASS_O_AMU;
+    end;
   end;
 end;
 
@@ -750,16 +937,26 @@ end;
 
 function SampleThompsonEnergyEv(var ARng: TXoshiro256; AUsEv, AEmaxEv: Double): Double;
 var
-  Us, Emax, K, U, T: Double;
+  Us, Emax, K, U, T, E, GammaEion, Accept: Double;
+  Attempt: Integer;
 begin
   Us := Max(0.1, AUsEv);
   Emax := Max(Us, AEmaxEv);
   K := Emax / (Emax + Us);
-  U := EnsureRange(ARng.NextDouble, 1.0e-12, 1.0 - 1.0e-15);
-  T := K * Sqrt(U);
-  Result := Us * T / (1.0 - T);
-  if Result > Emax then
-    Result := Emax;
+  GammaEion := Emax + Us;
+
+  for Attempt := 0 to 63 do
+  begin
+    U := EnsureRange(ARng.NextDouble, 1.0e-12, 1.0 - 1.0e-15);
+    T := K * Sqrt(U);
+    E := Us * T / (1.0 - T);
+    if E > Emax then
+      E := Emax;
+    Accept := 1.0 - Sqrt((E + Us) / GammaEion);
+    if (Accept > 0.0) and (ARng.NextDouble <= Accept) then
+      Exit(E);
+    Result := E;
+  end;
 end;
 
 function ComputeYamamuraAlpha(AIonEnergyEv: Double): Double;
@@ -772,14 +969,14 @@ end;
 
 function SampleReflectedEnergyEv(var ARng: TXoshiro256; AMeanFrac, AEReflMax: Double): Double;
 var
-  MeanX, Beta, U: Double;
+  MeanX, ExpPower, U: Double;
 begin
   if AEReflMax <= 0.0 then
     Exit(0.0);
-  MeanX := EnsureRange(AMeanFrac, 0.35, 0.88);
-  Beta := (2.0 * MeanX - 1.0) / (1.0 - MeanX);
+  MeanX := EnsureRange(AMeanFrac, 0.02, 0.85);
+  ExpPower := (1.0 - MeanX) / MeanX;
   U := EnsureRange(ARng.NextDouble, 1.0e-12, 1.0);
-  Result := AEReflMax * Power(U, 1.0 / (Beta + 1.0));
+  Result := AEReflMax * Power(U, ExpPower);
 end;
 
 procedure ResolveSputteredSpeciesParams(var ARng: TXoshiro256; const AMat: TMaterialEntry;
@@ -890,8 +1087,8 @@ function SampleTargetParticle(var ARng: TXoshiro256; const AMat: TMaterialEntry;
   const ARates: TTargetEmissionRates; ASelectKind: TSpeciesKind;
   const ASpeciesName: string): TBirthParticle;
 var
-  Vd, UsEv, Gamma, Emax, Alpha: Double;
-  ZTarget, MassTarget, ProjZ, ProjMass, ProjE: Double;
+  Vd, UsEv, Gamma, Emax, Alpha, IonMass, IonE: Double;
+  ProjZ, ProjMass, ProjE: Double;
   Rn, MeanFrac, EReflMax, TotalRefl, Pick, EBirth: Double;
   ReqName, ChosenName: string;
 begin
@@ -908,10 +1105,34 @@ begin
         ResolveSputteredSpeciesParams(ARng, AMat, ABerg, ARates, ReqName,
           Result.SpeciesName, Result.AtomicNumberZ, Result.MassAmu, UsEv);
         Result.ChargeSign := 0;
-        Gamma := 4.0 * MASS_AR_AMU * Result.MassAmu / Sqr(MASS_AR_AMU + Result.MassAmu);
-        Emax := Max(UsEv, Gamma * Vd - UsEv);
+        if (ARates.IonFracO2 > 0.0) or (ARates.IonFracN2 > 0.0) then
+        begin
+          Pick := ARng.NextDouble;
+          if Pick < ARates.IonFracAr then
+          begin
+            IonMass := MASS_AR_AMU;
+            IonE := Vd;
+          end
+          else if Pick < ARates.IonFracAr + ARates.IonFracO2 then
+          begin
+            IonMass := MASS_O_AMU;
+            IonE := 0.5 * Vd;
+          end
+          else
+          begin
+            IonMass := MASS_N_AMU;
+            IonE := 0.5 * Vd;
+          end;
+        end
+        else
+        begin
+          IonMass := MASS_AR_AMU;
+          IonE := Vd;
+        end;
+        Gamma := 4.0 * IonMass * Result.MassAmu / Sqr(IonMass + Result.MassAmu);
+        Emax := Max(UsEv, Gamma * IonE - UsEv);
         Result.EnergyEv := SampleThompsonEnergyEv(ARng, UsEv, Emax);
-        Alpha := ComputeYamamuraAlpha(Vd);
+        Alpha := ComputeYamamuraAlpha(IonE);
         Result.DirLocal := SampleCosinePowerDirection(ARng, Alpha);
       end;
 
@@ -967,8 +1188,7 @@ begin
         end;
 
         Result.ChargeSign := 0;
-        GetTargetScatteringAtom(AMat, ZTarget, MassTarget);
-        ComputeEcksteinReflection(ProjZ, ProjMass, ZTarget, MassTarget, ProjE,
+        ComputeSurfacePhaseReflection(AMat, ABerg, ProjZ, ProjMass, ProjE,
           Rn, MeanFrac, EReflMax);
         Result.EnergyEv := SampleReflectedEnergyEv(ARng, MeanFrac, EReflMax);
         Result.DirLocal := SampleCosinePowerDirection(ARng, 1.0);

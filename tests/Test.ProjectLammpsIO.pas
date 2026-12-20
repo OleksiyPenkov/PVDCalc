@@ -36,6 +36,8 @@ type
     procedure TestMultiKindSpeciesEadFilenameDisambiguation;
     [Test]
     procedure TestPostSheathStressProxiesAndLargeSeedClamping;
+    [Test]
+    procedure TestLammpsThermostatMassGuardAbsoluteVelocityAndNanReject;
   end;
 
 implementation
@@ -1113,6 +1115,58 @@ begin
     if TDirectory.Exists(OutDirNeg) then
       TDirectory.Delete(OutDirNeg, True);
   end;
+end;
+
+procedure TProjectLammpsIOTests.TestLammpsThermostatMassGuardAbsoluteVelocityAndNanReject;
+var
+  OutDir, ScriptText: string;
+  Tr: TTransportResult;
+  Proj, NanProj: TPvdProject;
+  SheathRes: TSheathResult;
+  Summary: TLammpsExportSummary;
+  MeanE, MeanTheta, MeanPhi, VelAr100: Double;
+  RaisedNan: Boolean;
+  Obj: TJSONObject;
+begin
+  VelAr100 := EvToVelocityAps(100.0, 39.948);
+  Assert.AreEqual(219.805, VelAr100, 0.05,
+    '100 eV Ar absolute velocity must equal 219.805 A/ps');
+
+  OutDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcLammpsM8_' + TGuid.NewGuid.ToString);
+  TDirectory.CreateDirectory(OutDir);
+  try
+    Proj := CreateDefaultAdsProject;
+    Tr := MakeSyntheticSiO2N2Transport(MeanE, MeanTheta, MeanPhi);
+    SheathRes := Default(TSheathResult);
+    Assert.IsTrue((MeanE > 0.0) and (MeanTheta >= 0.0) and (MeanPhi >= -360.0));
+    Summary := ExportLammpsBundle(OutDir, Proj, Tr, SheathRes, 0, 400, 777);
+    ScriptText := TFile.ReadAllText(Summary.DepositScriptPath, TEncoding.UTF8);
+    Assert.IsTrue(Pos('fix nve_all all nve', ScriptText) > 0,
+      'deposit_stream.in must include NVE time integration');
+    Assert.IsTrue(Pos('langevin', ScriptText) > 0,
+      'deposit_stream.in must include substrate Langevin thermostat');
+    Assert.IsTrue(Pos('dt/reset', ScriptText) > 0,
+      'deposit_stream.in must include adaptive dt/reset');
+  finally
+    if TDirectory.Exists(OutDir) then
+      TDirectory.Delete(OutDir, True);
+  end;
+
+  NanProj := CreateDefaultAdsProject;
+  NanProj.Gas.PressureArMTorr := NaN;
+  RaisedNan := False;
+  Obj := nil;
+  try
+    try
+      Obj := ProjectToJsonObject(NanProj);
+    except
+      on E: EArgumentOutOfRangeException do
+        RaisedNan := True;
+    end;
+  finally
+    Obj.Free;
+  end;
+  Assert.IsTrue(RaisedNan, 'ProjectToJsonObject must reject NaN instead of writing 0.0');
 end;
 
 initialization

@@ -171,9 +171,16 @@ begin
 
   TempDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcDemosSeedTest_' + TGUID.NewGuid.ToString);
   try
+    TDirectory.CreateDirectory(TempDir);
+    TFile.WriteAllText(TPath.Combine(TempDir, '01_ads_c310_sio2_lvf.pvdx'), '{}', TEncoding.UTF8);
+    TFile.WriteAllText(TPath.Combine(TempDir, '06_ads_c310_real_6flange_carousel.pvdx'), '{}', TEncoding.UTF8);
     ReturnedDir := EnsureUserDemosSeeded(TempDir);
     Assert.IsTrue(SameText(TPath.GetFullPath(TempDir), TPath.GetFullPath(ReturnedDir)));
     Assert.IsTrue(TDirectory.Exists(TempDir));
+    Assert.IsFalse(TFile.Exists(TPath.Combine(TempDir, '01_ads_c310_sio2_lvf.pvdx')),
+      'Legacy C310 demo 01 must be removed once renamed demo is seeded');
+    Assert.IsFalse(TFile.Exists(TPath.Combine(TempDir, '06_ads_c310_real_6flange_carousel.pvdx')),
+      'Legacy C310 demo 06 must be removed once renamed demo is seeded');
 
     SeededEntries := ListDemoProjects(TempDir);
     Assert.AreEqual(Length(Entries), Length(SeededEntries), 'All demos must be seeded into empty dir');

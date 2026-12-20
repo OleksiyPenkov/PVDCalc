@@ -237,6 +237,23 @@ begin
   Result := Lo;
 end;
 
+function EnergyBinCenterEv(const AEdges: TArray<Double>; AIndex: Integer): Double;
+var
+  E0, E1, D0, D1: Double;
+begin
+  E0 := AEdges[AIndex];
+  E1 := AEdges[AIndex + 1];
+  if (E0 > 0.0) and (E1 > E0) and (Length(AEdges) >= 4) and
+     (AEdges[1] > AEdges[0]) and (AEdges[2] > AEdges[1]) then
+  begin
+    D0 := AEdges[1] - AEdges[0];
+    D1 := AEdges[2] - AEdges[1];
+    if Abs(D1 - D0) > 1.0e-4 * Max(Abs(D0), Abs(D1)) then
+      Exit(Sqrt(E0 * E1));
+  end;
+  Result := Max(0.0, 0.5 * (E0 + E1));
+end;
+
 procedure WriteEadTablesForSpecies(const AOutDir, AFileStem: string;
   const AProbe: TProbeEad3D; const ASpec: TProbeSpeciesEad; ATotalCounts: Double;
   out APath3D, APath2D: string);
@@ -262,7 +279,7 @@ begin
 
     for IE := 0 to NumE - 1 do
     begin
-      ECenter := 0.5 * (AProbe.EnergyEdgesEv[IE] + AProbe.EnergyEdgesEv[IE + 1]);
+      ECenter := EnergyBinCenterEv(AProbe.EnergyEdgesEv, IE);
       for IT := 0 to NumT - 1 do
       begin
         TCenterDeg := RadToDeg(0.5 * (AProbe.PolarEdgesRad[IT] + AProbe.PolarEdgesRad[IT + 1]));
@@ -301,11 +318,11 @@ procedure ComputeProbeSummaryMetrics(const AProject: TPvdProject;
   const AProbe: TProbeEad3D;
   out AIonToNeutral, AReflRatio, ANegIonRatio, AEdepEv, APStar: Double);
 var
-  S, Ix, Iy, CellIdx: Integer;
+  S, Ix, Iy, CellIdx, IE, IT, IP, BinIdx, NumE, NumT, NumP, TotalBins: Integer;
   DepFlux, PosIonFlux, ReflFlux, NegIonFlux, AllNeutralFlux, TotalFlux: Double;
-  SumEF, SumMom, FilmMassSum, FilmMassRef: Double;
+  SumEF, SumMom, FilmMassSum, FilmMassRef, CountSum, SpecSqrtE, ECenter, BinW: Double;
   HalfWx, HalfWy: Double;
-  HaveGridStress: Boolean;
+  HaveGridStress, HasEadGrid: Boolean;
 begin
   DepFlux := 0.0;
   PosIonFlux := 0.0;
@@ -321,12 +338,13 @@ begin
     TotalFlux := TotalFlux + AProbe.Species[S].FluxMm2S;
     if AProbe.Species[S].ChargeSign = 0 then
       AllNeutralFlux := AllNeutralFlux + AProbe.Species[S].FluxMm2S;
+    if IsDepositingMetalSpecies(AProbe.Species[S].Kind, AProbe.Species[S].SpeciesName) or
+       ((AProbe.Species[S].Kind = skPositiveIon) and SameText(AProbe.Species[S].SpeciesName, 'M+')) then
+    begin
+      DepFlux := DepFlux + AProbe.Species[S].FluxMm2S;
+      FilmMassSum := FilmMassSum + AProbe.Species[S].FluxMm2S * AProbe.Species[S].MassAmu;
+    end;
     case AProbe.Species[S].Kind of
-      skTargetNeutral:
-        begin
-          DepFlux := DepFlux + AProbe.Species[S].FluxMm2S;
-          FilmMassSum := FilmMassSum + AProbe.Species[S].FluxMm2S * AProbe.Species[S].MassAmu;
-        end;
       skPositiveIon:
         PosIonFlux := PosIonFlux + AProbe.Species[S].FluxMm2S;
       skReflectedGas:
@@ -367,6 +385,12 @@ begin
     (Length(ATransport.DepEnergyPerAtomEv) = ATransport.GridNx * ATransport.GridNy) and
     (Length(ATransport.PeeningMomentumPStar) = ATransport.GridNx * ATransport.GridNy);
 
+  NumE := AProbe.NumEnergyBins;
+  NumT := AProbe.NumPolarBins;
+  NumP := AProbe.NumAzimuthBins;
+  TotalBins := NumE * NumT * NumP;
+  HasEadGrid := (TotalBins > 0) and (Length(AProbe.EnergyEdgesEv) = NumE + 1);
+
   if DepFlux > 0.0 then
   begin
     AEdepEv := SumEF / DepFlux;
@@ -376,10 +400,43 @@ begin
       FilmMassRef := 28.085;
     SumMom := 0.0;
     for S := 0 to High(AProbe.Species) do
-      if AProbe.Species[S].FluxMm2S > 0.0 then
+    begin
+      if AProbe.Species[S].FluxMm2S <= 0.0 then
+        Continue;
+      if HasEadGrid and (Length(AProbe.Species[S].Counts3D) = TotalBins) then
+      begin
+        CountSum := 0.0;
+        SpecSqrtE := 0.0;
+        for IE := 0 to NumE - 1 do
+        begin
+          ECenter := EnergyBinCenterEv(AProbe.EnergyEdgesEv, IE);
+          BinW := 0.0;
+          for IT := 0 to NumT - 1 do
+            for IP := 0 to NumP - 1 do
+            begin
+              BinIdx := (IE * NumT + IT) * NumP + IP;
+              if AProbe.Species[S].Counts3D[BinIdx] > 0.0 then
+                BinW := BinW + AProbe.Species[S].Counts3D[BinIdx];
+            end;
+          if BinW > 0.0 then
+          begin
+            CountSum := CountSum + BinW;
+            SpecSqrtE := SpecSqrtE + BinW * Sqrt(ECenter);
+          end;
+        end;
+        if CountSum > 0.0 then
+          SumMom := SumMom + AProbe.Species[S].FluxMm2S *
+            Sqrt(Max(1.0e-6, AProbe.Species[S].MassAmu) / FilmMassRef) * (SpecSqrtE / CountSum)
+        else
+          SumMom := SumMom + AProbe.Species[S].FluxMm2S *
+            Sqrt((Max(1.0e-6, AProbe.Species[S].MassAmu) / FilmMassRef) *
+                 Max(0.0, AProbe.Species[S].MeanEnergyEv));
+      end
+      else
         SumMom := SumMom + AProbe.Species[S].FluxMm2S *
           Sqrt((Max(1.0e-6, AProbe.Species[S].MassAmu) / FilmMassRef) *
                Max(0.0, AProbe.Species[S].MeanEnergyEv));
+    end;
     APStar := SumMom / DepFlux;
   end
   else if HaveGridStress then
@@ -544,6 +601,11 @@ begin
     SB.AppendLine('variable i_imp loop ${N_IMPACTS}');
     SB.AppendLine('');
     SB.AppendLine('timestep 0.001');
+    SB.AppendLine('region thermo_layer block INF INF INF INF 0.0 5.0 units box');
+    SB.AppendLine('group thermo_atoms region thermo_layer');
+    SB.AppendLine('fix nve_all all nve');
+    SB.AppendLine('fix thermo_sub thermo_atoms langevin ${T_SUBSTRATE_K} ${T_SUBSTRATE_K} 0.1 ${SEED}');
+    SB.AppendLine('fix dt_adapt all dt/reset 1 NULL 0.001 0.05 units box');
     SB.AppendLine('thermo 100');
     SB.AppendLine('thermo_modify lost ignore');
     SB.AppendLine('');
@@ -767,6 +829,19 @@ begin
           TypeInfo.CanonicalName := CanonKey;
           TypeInfo.MassAmu := SplitRows[J].MassAmu;
           TypeList.Add(TypeInfo);
+        end
+        else if Abs(TypeList[TypeId - 1].MassAmu - SplitRows[J].MassAmu) > 0.05 then
+        begin
+          CanonKey := Format('%s_%.1f', [CanonKey, SplitRows[J].MassAmu], TFormatSettings.Invariant);
+          if not TypeMap.TryGetValue(CanonKey, TypeId) then
+          begin
+            TypeId := TypeList.Count + 1;
+            TypeMap.Add(CanonKey, TypeId);
+            TypeInfo.TypeId := TypeId;
+            TypeInfo.CanonicalName := CanonKey;
+            TypeInfo.MassAmu := SplitRows[J].MassAmu;
+            TypeList.Add(TypeInfo);
+          end;
         end;
         SplitRows[J].SpeciesTypeId := TypeId;
         SplitRows[J].Index := EmittedList.Count + 1;

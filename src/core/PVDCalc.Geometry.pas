@@ -78,7 +78,8 @@ procedure WorldToSubstrateLocalXY(const AGeom: TChamberGeometry;
 function TraceRayChamberEx(const AGeom: TChamberGeometry; const ASourcePose: TSourcePose;
   const AAllSources: TArray<TSourcePose>; const AOriginMm, ADirUnit: TVec3;
   ABladeEdgeXMm: Double; ARecordBladePlane: Boolean;
-  AShutterAngleRad, AHolderAngleRad: Double): TGeometryHit;
+  AShutterAngleRad, AHolderAngleRad: Double;
+  ARotateSubstrate: Boolean = False): TGeometryHit;
 function TraceRayChamber(const AGeom: TChamberGeometry; const ASourcePose: TSourcePose;
   const AOriginMm, ADirUnit: TVec3; ABladeEdgeXMm: Double; ARecordBladePlane: Boolean): TGeometryHit;
 
@@ -244,11 +245,12 @@ end;
 function TraceRayChamberEx(const AGeom: TChamberGeometry; const ASourcePose: TSourcePose;
   const AAllSources: TArray<TSourcePose>; const AOriginMm, ADirUnit: TVec3;
   ABladeEdgeXMm: Double; ARecordBladePlane: Boolean;
-  AShutterAngleRad, AHolderAngleRad: Double): TGeometryHit;
+  AShutterAngleRad, AHolderAngleRad: Double;
+  ARotateSubstrate: Boolean = False): TGeometryHit;
 var
   BestT, T, Hx, Hy, Hz, Lx, Ly, TopZ, ApX, ApY: Double;
   BestKind: TGeometryHitKind;
-  A, B, C, Disc, SqrtDisc, T1, T2, ZLoc, ChimR, ChimH, ChimBotZ, ChimTopZ: Double;
+  A, B, C, Disc, SqrtDisc, T1, T2, ZLoc, DLocZ, ChimR, ChimH, ChimBotZ, ChimTopZ: Double;
   Ex, Ey, Ez, RelO, OLoc, DLoc: TVec3;
   K: Integer;
   ChimEn: Boolean;
@@ -283,10 +285,21 @@ begin
       Hy := AOriginMm.Y + T * ADirUnit.Y;
       WorldToSubstrateLocalXY(AGeom, Hx, Hy, AHolderAngleRad, Lx, Ly);
       BestT := T;
-      if (AGeom.SubstrateWidthXMm > 0.0) and (AGeom.SubstrateWidthYMm > 0.0) and
-         (Abs(Lx) <= 0.5 * AGeom.SubstrateWidthXMm) and
-         (Abs(Ly) <= 0.5 * AGeom.SubstrateWidthYMm) then
-        BestKind := ghSubstrate
+      if (AGeom.SubstrateWidthXMm > 0.0) and (AGeom.SubstrateWidthYMm > 0.0) then
+      begin
+        if ARotateSubstrate then
+        begin
+          if (Lx * Lx + Ly * Ly) <= 0.25 * (Sqr(AGeom.SubstrateWidthXMm) + Sqr(AGeom.SubstrateWidthYMm)) then
+            BestKind := ghSubstrate
+          else
+            BestKind := ghChamberWall;
+        end
+        else if (Abs(Lx) <= 0.5 * AGeom.SubstrateWidthXMm) and
+                (Abs(Ly) <= 0.5 * AGeom.SubstrateWidthYMm) then
+          BestKind := ghSubstrate
+        else
+          BestKind := ghChamberWall;
+      end
       else
         BestKind := ghChamberWall;
     end;
@@ -346,6 +359,29 @@ begin
   for K := 0 to High(AAllSources) do
   begin
     SrcPoseK := AAllSources[K];
+    if SrcPoseK.TargetRadiusMm > 0.0 then
+    begin
+      BuildSourceBasis(SrcPoseK, Ex, Ey, Ez);
+      RelO := TVec3.Create(
+        AOriginMm.X - SrcPoseK.CenterXMm,
+        AOriginMm.Y - SrcPoseK.CenterYMm,
+        AOriginMm.Z - SrcPoseK.LiftZMm);
+      DLocZ := ADirUnit.Dot(Ez);
+      if Abs(DLocZ) > DIR_EPS then
+      begin
+        T1 := -RelO.Dot(Ez) / DLocZ;
+        if (T1 > RAY_EPS_MM) and (T1 < BestT) then
+        begin
+          Hx := (RelO.X + T1 * ADirUnit.X) * Ex.X + (RelO.Y + T1 * ADirUnit.Y) * Ex.Y + (RelO.Z + T1 * ADirUnit.Z) * Ex.Z;
+          Hy := (RelO.X + T1 * ADirUnit.X) * Ey.X + (RelO.Y + T1 * ADirUnit.Y) * Ey.Y + (RelO.Z + T1 * ADirUnit.Z) * Ey.Z;
+          if Hx * Hx + Hy * Hy <= Sqr(SrcPoseK.TargetRadiusMm) then
+          begin
+            BestT := T1;
+            BestKind := ghChamberWall;
+          end;
+        end;
+      end;
+    end;
     ResolveSourceChimney(AGeom, SrcPoseK, ChimEn, ChimR, ChimH, ChimBotZ);
     if not ChimEn or (ChimR <= 0.0) then
       Continue;

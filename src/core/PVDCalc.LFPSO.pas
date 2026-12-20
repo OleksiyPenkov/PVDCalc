@@ -142,10 +142,14 @@ type
 
 function ComputeMeanSubstrateMetalFlux(const ATransport: TTransportResult): Double;
 
+function ComputeSmoothNonUniformityPct(const AMap: TArray<Double>;
+  ANx, ANy: Integer; AWidthXMm, AWidthYMm: Double;
+  AIsRotate: Boolean = False): Double;
+
 procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
   const AMat: TMaterialEntry; ATotalPowerW, APressureArPa, APressureO2Pa,
   APressureN2Pa: Double; var ATransport: TTransportResult;
-  ASourceIdx: Integer = 0);
+  ASourceIdx: Integer = 0; AMetalFluxOverride: Double = -1.0);
 
 procedure ApplySheathResputteringForProject(const AProject: TPvdProject;
   const AMats: TArray<TMaterialEntry>; ATotalPowerW, APressureArPa,
@@ -193,6 +197,9 @@ type
     Telemetry: TAdsTelemetryLog;
     Profilm: TProfilmProfile;
     XrcxTargetThickA: Double;
+    XrcxPerPeriodThickA: Double;
+    XrcxTotalThickA: Double;
+    XrcxBilayersN: Integer;
     HystPoints: TArray<THysteresisDataPoint>;
     GasIsN2: Boolean;
     DatasetSeed: UInt64;
@@ -286,34 +293,189 @@ end;
 
 function ComputeNormalYamamuraYield(AZ1: Integer; AM1: Double;
   AZ2: Integer; AM2, AUsEv, AEnergyEv: Double): Double;
-var
-  Gamma, Eth, ZTerm, Eps, SqrtEps, SnRed, SnPhys, Alpha: Double;
 begin
-  if (AEnergyEv <= AUsEv) or (AUsEv <= 0.0) or (AM1 <= 0.0) or (AM2 <= 0.0) or
-     (AZ1 <= 0) or (AZ2 <= 0) then
-    Exit(0.0);
+  Result := ComputeYamamuraResputterYield(AZ1, AM1, AZ2, AM2, AUsEv, AEnergyEv, 0.0);
+end;
 
-  Gamma := 4.0 * AM1 * AM2 / Sqr(AM1 + AM2);
-  Eth := Max(AUsEv, 2.0 * AUsEv / Max(0.1, Gamma));
-  if AEnergyEv <= Eth then
-    Exit(0.0);
+function SolveSmallLinearSystem(var AA: TArray<TArray<Double>>;
+  var AB: TArray<Double>; AN: Integer; out AX: TArray<Double>): Boolean;
+var
+  I, J, K, Pivot: Integer;
+  MaxVal, Factor, Tmp, SumVal: Double;
+  TmpRow: TArray<Double>;
+begin
+  SetLength(AX, AN);
+  for I := 0 to AN - 1 do
+    AX[I] := 0.0;
 
-  ZTerm := Sqrt(Power(AZ1, 2.0 / 3.0) + Power(AZ2, 2.0 / 3.0));
-  Eps := (0.03255 / (AZ1 * AZ2 * ZTerm)) * (AM2 / (AM1 + AM2)) * AEnergyEv;
-  if Eps <= 0.0 then
-    Exit(0.0);
+  for K := 0 to AN - 1 do
+  begin
+    Pivot := K;
+    MaxVal := Abs(AA[K][K]);
+    for I := K + 1 to AN - 1 do
+      if Abs(AA[I][K]) > MaxVal then
+      begin
+        MaxVal := Abs(AA[I][K]);
+        Pivot := I;
+      end;
+    if MaxVal < 1.0e-18 then
+      Exit(False);
+    if Pivot <> K then
+    begin
+      TmpRow := AA[K];
+      AA[K] := AA[Pivot];
+      AA[Pivot] := TmpRow;
+      Tmp := AB[K];
+      AB[K] := AB[Pivot];
+      AB[Pivot] := Tmp;
+    end;
+    for I := K + 1 to AN - 1 do
+    begin
+      Factor := AA[I][K] / AA[K][K];
+      AA[I][K] := 0.0;
+      for J := K + 1 to AN - 1 do
+        AA[I][J] := AA[I][J] - Factor * AA[K][J];
+      AB[I] := AB[I] - Factor * AB[K];
+    end;
+  end;
 
-  SqrtEps := Sqrt(Eps);
-  SnRed := (3.441 * SqrtEps * Ln(Eps + 2.718281828459045)) /
-    (1.0 + 6.355 * SqrtEps + Eps * (6.882 * SqrtEps - 1.708));
-  if SnRed <= 0.0 then
-    Exit(0.0);
+  for I := AN - 1 downto 0 do
+  begin
+    SumVal := AB[I];
+    for J := I + 1 to AN - 1 do
+      SumVal := SumVal - AA[I][J] * AX[J];
+    AX[I] := SumVal / AA[I][I];
+  end;
+  Result := True;
+end;
 
-  SnPhys := 84.78 * (AZ1 * AZ2 / ZTerm) * (AM1 / (AM1 + AM2)) * SnRed;
-  Alpha := EnsureRange(0.249 * Power(AM2 / AM1, 0.56) +
-    0.0035 * Power(AM2 / AM1, 1.5), 0.15, 1.5);
-  Result := Max(0.0, (0.042 * 0.6 * Alpha * SnPhys / AUsEv) *
-    Power(1.0 - Sqrt(Eth / AEnergyEv), 2.5));
+function ComputeSmoothNonUniformityPct(const AMap: TArray<Double>;
+  ANx, ANy: Integer; AWidthXMm, AWidthYMm: Double;
+  AIsRotate: Boolean): Double;
+var
+  NumCells, Ix, Iy, I, P, Q, Dof: Integer;
+  SumRaw, MeanRaw, MinVal, MaxVal, Val, SumFit, MeanFit: Double;
+  Wx, Wy, HalfWx, HalfWy, Dx, Dy, Xn, Yn, R2Max, UVal: Double;
+  Basis: array[0..5] of Double;
+  Ata: TArray<TArray<Double>>;
+  Atb, Coeffs: TArray<Double>;
+begin
+  NumCells := ANx * ANy;
+  if (ANx <= 0) or (ANy <= 0) or (Length(AMap) <> NumCells) then
+    Exit(100.0);
+
+  SumRaw := 0.0;
+  MinVal := 1.0e30;
+  MaxVal := 0.0;
+  for I := 0 to NumCells - 1 do
+  begin
+    Val := AMap[I];
+    SumRaw := SumRaw + Val;
+    if Val < MinVal then MinVal := Val;
+    if Val > MaxVal then MaxVal := Val;
+  end;
+  MeanRaw := SumRaw / NumCells;
+  if MeanRaw <= 1.0e-12 then
+    Exit(100.0);
+
+  if NumCells <= 6 then
+    Exit(100.0 * (MaxVal - MinVal) / (2.0 * MeanRaw));
+
+  Wx := Max(1.0e-6, AWidthXMm);
+  Wy := Max(1.0e-6, AWidthYMm);
+  HalfWx := 0.5 * Wx;
+  HalfWy := 0.5 * Wy;
+  Dx := Wx / ANx;
+  Dy := Wy / ANy;
+  R2Max := Max(1.0e-12, HalfWx * HalfWx + HalfWy * HalfWy);
+
+  if AIsRotate then
+    Dof := 3
+  else
+    Dof := 6;
+
+  SetLength(Ata, Dof);
+  SetLength(Atb, Dof);
+  for P := 0 to Dof - 1 do
+  begin
+    SetLength(Ata[P], Dof);
+    Atb[P] := 0.0;
+    for Q := 0 to Dof - 1 do
+      Ata[P][Q] := 0.0;
+  end;
+
+  for Iy := 0 to ANy - 1 do
+  begin
+    Yn := (-HalfWy + (Iy + 0.5) * Dy) / HalfWy;
+    for Ix := 0 to ANx - 1 do
+    begin
+      Xn := (-HalfWx + (Ix + 0.5) * Dx) / HalfWx;
+      Val := AMap[Iy * ANx + Ix];
+      if AIsRotate then
+      begin
+        UVal := (Sqr(Xn * HalfWx) + Sqr(Yn * HalfWy)) / R2Max;
+        Basis[0] := 1.0;
+        Basis[1] := UVal;
+        Basis[2] := UVal * UVal;
+      end
+      else
+      begin
+        Basis[0] := 1.0;
+        Basis[1] := Xn;
+        Basis[2] := Yn;
+        Basis[3] := Xn * Xn;
+        Basis[4] := Xn * Yn;
+        Basis[5] := Yn * Yn;
+      end;
+
+      for P := 0 to Dof - 1 do
+      begin
+        Atb[P] := Atb[P] + Basis[P] * Val;
+        for Q := P to Dof - 1 do
+          Ata[P][Q] := Ata[P][Q] + Basis[P] * Basis[Q];
+      end;
+    end;
+  end;
+
+  for P := 0 to Dof - 1 do
+  begin
+    for Q := 0 to P - 1 do
+      Ata[P][Q] := Ata[Q][P];
+    Ata[P][P] := Ata[P][P] + 1.0e-10 * NumCells;
+  end;
+
+  if not SolveSmallLinearSystem(Ata, Atb, Dof, Coeffs) then
+    Exit(100.0 * (MaxVal - MinVal) / (2.0 * MeanRaw));
+
+  MinVal := 1.0e30;
+  MaxVal := 0.0;
+  SumFit := 0.0;
+  for Iy := 0 to ANy - 1 do
+  begin
+    Yn := (-HalfWy + (Iy + 0.5) * Dy) / HalfWy;
+    for Ix := 0 to ANx - 1 do
+    begin
+      Xn := (-HalfWx + (Ix + 0.5) * Dx) / HalfWx;
+      if AIsRotate then
+      begin
+        UVal := (Sqr(Xn * HalfWx) + Sqr(Yn * HalfWy)) / R2Max;
+        Val := Coeffs[0] + Coeffs[1] * UVal + Coeffs[2] * UVal * UVal;
+      end
+      else
+        Val := Coeffs[0] + Coeffs[1] * Xn + Coeffs[2] * Yn +
+               Coeffs[3] * Xn * Xn + Coeffs[4] * Xn * Yn + Coeffs[5] * Yn * Yn;
+      Val := Max(0.0, Val);
+      SumFit := SumFit + Val;
+      if Val < MinVal then MinVal := Val;
+      if Val > MaxVal then MaxVal := Val;
+    end;
+  end;
+
+  MeanFit := SumFit / NumCells;
+  if MeanFit > 1.0e-12 then
+    Result := 100.0 * (MaxVal - MinVal) / (2.0 * MeanFit)
+  else
+    Result := 100.0;
 end;
 
 function ComputeMeanSubstrateMetalFlux(const ATransport: TTransportResult): Double;
@@ -493,7 +655,7 @@ end;
 procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
   const AMat: TMaterialEntry; ATotalPowerW, APressureArPa, APressureO2Pa,
   APressureN2Pa: Double; var ATransport: TTransportResult;
-  ASourceIdx: Integer);
+  ASourceIdx: Integer; AMetalFluxOverride: Double);
 var
   GridNx, GridNy, NumCells, Ix, Iy, I, RIdx, K, S, SrcIdx: Integer;
   WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp: Double;
@@ -542,7 +704,10 @@ begin
   SheathIn := BuildSheathInputFromProject(AProject, AMat, ATotalPowerW,
     APressureArPa, APressureO2Pa, APressureN2Pa, SrcIdx);
 
-  MeanMetalFlux := ComputeMeanSubstrateMetalFlux(ATransport);
+  if AMetalFluxOverride >= 0.0 then
+    MeanMetalFlux := AMetalFluxOverride
+  else
+    MeanMetalFlux := ComputeMeanSubstrateMetalFlux(ATransport);
   SeedBase := AProject.Simulation.Seed;
   if SeedBase = 0 then
     SeedBase := 42;
@@ -623,12 +788,20 @@ procedure ApplySheathResputteringForProject(const AProject: TPvdProject;
   const AMats: TArray<TMaterialEntry>; ATotalPowerW, APressureArPa,
   APressureO2Pa, APressureN2Pa: Double; var ATransport: TTransportResult);
 var
-  S, I, NumCells: Integer;
-  SumW, W, EffZ, EffMass, EffUs, EffOxUs, EffNitUs, EffDensity, EffOxD, EffNitD: Double;
-  EffMat: TMaterialEntry;
-  SavedThick, TotalThick: TArray<Double>;
+  S, I, Ix, Iy, K, RIdx, NumSources, GridNx, GridNy, NumCells: Integer;
+  SumW, W, EffMass, SrcPower, MeanMetalFlux, LayerMetalFlux, TotalThickSum, LayerThickSum: Double;
+  WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp, DepTimeSec: Double;
+  ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux: Double;
+  SumAtomWeight, CellTotalNew, FracS, OldThickS, NewThickS: Double;
+  SheathMat: TMaterialEntry;
+  SheathIn: TSheathInput;
+  RingRadii: TArray<Double>;
+  RingSheaths: TArray<TSheathResult>;
+  VmM, VmO, VmN, UsM, UsO, UsN, FallbackW, AtomVolCell, AtomWeightCell, UsCell: TArray<Double>;
+  TotalThick: TArray<Double>;
   LayerTransport: TTransportResult;
-  SrcPower: Double;
+  HasSourceMaps: Boolean;
+  SeedBase: UInt64;
 begin
   if (not AProject.Substrate.IncludeIonBiasResputtering) or
      (Length(AProject.Sources) = 0) or (Length(AMats) = 0) then
@@ -641,26 +814,45 @@ begin
     Exit;
   end;
 
+  GridNx := ATransport.GridNx;
+  GridNy := ATransport.GridNy;
   NumCells := Length(ATransport.ThicknessAngstrom);
+  if (NumCells <= 0) or (NumCells <> GridNx * GridNy) then
+    Exit;
+
+  NumSources := Min(Length(AProject.Sources), Length(AMats));
   if (AProject.SourceMode = srmSequential) and
      (Length(ATransport.SourceThicknessAngstrom) = Length(AProject.Sources)) then
   begin
+    MeanMetalFlux := ComputeMeanSubstrateMetalFlux(ATransport);
+    TotalThickSum := 0.0;
+    for I := 0 to NumCells - 1 do
+      TotalThickSum := TotalThickSum + Max(0.0, ATransport.ThicknessAngstrom[I]);
+
     SetLength(TotalThick, NumCells);
     for I := 0 to NumCells - 1 do
       TotalThick[I] := 0.0;
-    for S := 0 to High(AProject.Sources) do
+    for S := 0 to NumSources - 1 do
     begin
-      if (S > High(AMats)) or (Length(ATransport.SourceThicknessAngstrom[S]) <> NumCells) then
+      if Length(ATransport.SourceThicknessAngstrom[S]) <> NumCells then
         Continue;
+      LayerThickSum := 0.0;
+      for I := 0 to NumCells - 1 do
+        LayerThickSum := LayerThickSum + Max(0.0, ATransport.SourceThicknessAngstrom[S][I]);
+      if TotalThickSum > 1.0e-12 then
+        LayerMetalFlux := MeanMetalFlux * (LayerThickSum / TotalThickSum)
+      else
+        LayerMetalFlux := MeanMetalFlux / NumSources;
+
       LayerTransport := ATransport;
       LayerTransport.ThicknessAngstrom := Copy(ATransport.SourceThicknessAngstrom[S]);
       LayerTransport.SourceThicknessAngstrom := nil;
       if AProject.Sources[S].DischargePowerW > 0.0 then
         SrcPower := AProject.Sources[S].DischargePowerW
       else
-        SrcPower := ATotalPowerW / Length(AProject.Sources);
+        SrcPower := ATotalPowerW / NumSources;
       ApplySheathIonResputteringToMap(AProject, AMats[S], SrcPower,
-        APressureArPa, APressureO2Pa, APressureN2Pa, LayerTransport, S);
+        APressureArPa, APressureO2Pa, APressureN2Pa, LayerTransport, S, LayerMetalFlux);
       ATransport.SourceThicknessAngstrom[S] := LayerTransport.ThicknessAngstrom;
       for I := 0 to NumCells - 1 do
         TotalThick[I] := TotalThick[I] + LayerTransport.ThicknessAngstrom[I];
@@ -669,49 +861,172 @@ begin
     Exit;
   end;
 
-  SavedThick := Copy(ATransport.ThicknessAngstrom);
+  DepTimeSec := AProject.Simulation.DepositionTimeSec;
+  if DepTimeSec <= 0.0 then
+    Exit;
+
+  WidthX := AProject.Substrate.WidthXMm;
+  if WidthX <= 0.0 then
+    WidthX := AProject.Chamber.SubstrateWidthXMm;
+  WidthY := AProject.Substrate.WidthYMm;
+  if WidthY <= 0.0 then
+    WidthY := AProject.Chamber.SubstrateWidthYMm;
+  if (WidthX <= 0.0) or (WidthY <= 0.0) then
+    Exit;
+
+  SetLength(VmM, NumSources);
+  SetLength(VmO, NumSources);
+  SetLength(VmN, NumSources);
+  SetLength(UsM, NumSources);
+  SetLength(UsO, NumSources);
+  SetLength(UsN, NumSources);
+  SetLength(FallbackW, NumSources);
+  SetLength(AtomVolCell, NumSources);
+  SetLength(AtomWeightCell, NumSources);
+  SetLength(UsCell, NumSources);
+
   SumW := 0.0;
-  EffZ := 0.0;
   EffMass := 0.0;
-  EffUs := 0.0;
-  EffOxUs := 0.0;
-  EffNitUs := 0.0;
-  EffDensity := 0.0;
-  EffOxD := 0.0;
-  EffNitD := 0.0;
-  for S := 0 to Min(High(AProject.Sources), High(AMats)) do
+  for S := 0 to NumSources - 1 do
   begin
+    ComputeFilmMolarVolumes(AMats[S], VmM[S], VmO[S], VmN[S], UsM[S], UsO[S], UsN[S]);
     W := Max(0.0, AProject.Sources[S].DischargePowerW);
     if W <= 0.0 then
       W := Max(1.0, AProject.Sources[S].IonCurrentA);
+    FallbackW[S] := W;
     SumW := SumW + W;
-    EffZ := EffZ + W * AMats[S].AtomicNumberZ;
     EffMass := EffMass + W * AMats[S].MassAmu;
-    EffUs := EffUs + W * AMats[S].SurfaceBindingEv;
-    EffOxUs := EffOxUs + W * AMats[S].Oxide.SurfaceBindingEv;
-    EffNitUs := EffNitUs + W * AMats[S].Nitride.SurfaceBindingEv;
-    EffDensity := EffDensity + W * AMats[S].DensityGcm3;
-    EffOxD := EffOxD + W * AMats[S].Oxide.DensityGcm3;
-    EffNitD := EffNitD + W * AMats[S].Nitride.DensityGcm3;
   end;
-  EffMat := AMats[0];
-  if SumW > 0.0 then
+  if SumW <= 0.0 then
+    SumW := 1.0;
+  for S := 0 to NumSources - 1 do
+    FallbackW[S] := FallbackW[S] / SumW;
+
+  SheathMat := AMats[0];
+  SheathMat.MassAmu := Max(1.0, EffMass / SumW);
+  if AProject.Substrate.Motion = smRotate then
   begin
-    EffMat.AtomicNumberZ := Max(1, Round(EffZ / SumW));
-    EffMat.MassAmu := EffMass / SumW;
-    EffMat.SurfaceBindingEv := EffUs / SumW;
-    EffMat.Oxide.SurfaceBindingEv := EffOxUs / SumW;
-    EffMat.Nitride.SurfaceBindingEv := EffNitUs / SumW;
-    EffMat.DensityGcm3 := EffDensity / SumW;
-    EffMat.Oxide.DensityGcm3 := EffOxD / SumW;
-    EffMat.Nitride.DensityGcm3 := EffNitD / SumW;
+    SrcX := 0.0;
+    SrcY := 0.0;
+  end
+  else
+  begin
+    SrcX := 0.0;
+    SrcY := 0.0;
+    for S := 0 to NumSources - 1 do
+    begin
+      SrcX := SrcX + FallbackW[S] * AProject.Sources[S].Pose.CenterXMm;
+      SrcY := SrcY + FallbackW[S] * AProject.Sources[S].Pose.CenterYMm;
+    end;
   end;
-  ApplySheathIonResputteringToMap(AProject, EffMat, ATotalPowerW,
-    APressureArPa, APressureO2Pa, APressureN2Pa, ATransport, 0);
-  if Length(SavedThick) = NumCells then
-    for I := 0 to NumCells - 1 do
-      if SavedThick[I] <= 0.0 then
-        ATransport.ThicknessAngstrom[I] := 0.0;
+  RMax := Hypot(0.5 * WidthX + Abs(SrcX), 0.5 * WidthY + Abs(SrcY));
+  if RMax <= 1.0e-6 then
+    RMax := 1.0;
+
+  SheathIn := BuildSheathInputFromProject(AProject, SheathMat, ATotalPowerW,
+    APressureArPa, APressureO2Pa, APressureN2Pa, 0);
+  MeanMetalFlux := ComputeMeanSubstrateMetalFlux(ATransport);
+  SeedBase := AProject.Simulation.Seed;
+  if SeedBase = 0 then
+    SeedBase := 42;
+
+  SetLength(RingRadii, RESPUTTER_RADIAL_RINGS);
+  SetLength(RingSheaths, RESPUTTER_RADIAL_RINGS);
+  for RIdx := 0 to RESPUTTER_RADIAL_RINGS - 1 do
+  begin
+    RingRadii[RIdx] := RMax * (RIdx / (RESPUTTER_RADIAL_RINGS - 1));
+    SheathIn.RadialOffsetMm := RingRadii[RIdx];
+    RingSheaths[RIdx] := SolveBipolarSheath(SheathIn, MeanMetalFlux,
+      DeriveStreamSeed(SeedBase, UInt64(RIdx + 1)));
+  end;
+
+  HasSourceMaps := (Length(ATransport.SourceThicknessAngstrom) >= NumSources);
+  if HasSourceMaps then
+    for S := 0 to NumSources - 1 do
+      if Length(ATransport.SourceThicknessAngstrom[S]) <> NumCells then
+      begin
+        HasSourceMaps := False;
+        Break;
+      end;
+
+  Dx := WidthX / GridNx;
+  Dy := WidthY / GridNy;
+  for Iy := 0 to GridNy - 1 do
+  begin
+    Yc := -0.5 * WidthY + (Iy + 0.5) * Dy;
+    for Ix := 0 to GridNx - 1 do
+    begin
+      I := Iy * GridNx + Ix;
+      if ATransport.ThicknessAngstrom[I] <= 0.0 then
+        Continue;
+
+      Xc := -0.5 * WidthX + (Ix + 0.5) * Dx;
+      RVal := EnsureRange(Hypot(Xc - SrcX, Yc - SrcY), 0.0, RMax);
+      K := Floor((RVal / RMax) * (RESPUTTER_RADIAL_RINGS - 1));
+      if K >= RESPUTTER_RADIAL_RINGS - 1 then
+      begin
+        K := RESPUTTER_RADIAL_RINGS - 2;
+        TInterp := 1.0;
+      end
+      else
+        TInterp := EnsureRange((RVal - RingRadii[K]) / Max(1.0e-12, RingRadii[K + 1] - RingRadii[K]), 0.0, 1.0);
+
+      if I <= High(ATransport.SubstrateThetaO) then
+        ThetaO := EnsureRange(ATransport.SubstrateThetaO[I], 0.0, 1.0)
+      else
+        ThetaO := 0.0;
+      if I <= High(ATransport.SubstrateThetaN) then
+        ThetaN := EnsureRange(ATransport.SubstrateThetaN[I], 0.0, 1.0)
+      else
+        ThetaN := 0.0;
+      ThetaM := Max(0.0, 1.0 - ThetaO - ThetaN);
+
+      SumAtomWeight := 0.0;
+      for S := 0 to NumSources - 1 do
+      begin
+        VmEff := ThetaM * VmM[S] + ThetaO * VmO[S] + ThetaN * VmN[S];
+        UsEff := ThetaM * UsM[S] + ThetaO * UsO[S] + ThetaN * UsN[S];
+        AtomVolEff := Max(1.0e-30, (VmEff / AVOGADRO) * 1.0e10);
+        AtomVolCell[S] := AtomVolEff;
+        UsCell[S] := UsEff;
+        if HasSourceMaps then
+          OldThickS := Max(0.0, ATransport.SourceThicknessAngstrom[S][I])
+        else
+          OldThickS := ATransport.ThicknessAngstrom[I] * FallbackW[S];
+        AtomWeightCell[S] := OldThickS / AtomVolEff;
+        SumAtomWeight := SumAtomWeight + AtomWeightCell[S];
+      end;
+
+      if SumAtomWeight <= 0.0 then
+        Continue;
+
+      CellTotalNew := 0.0;
+      for S := 0 to NumSources - 1 do
+      begin
+        if HasSourceMaps then
+          OldThickS := Max(0.0, ATransport.SourceThicknessAngstrom[S][I])
+        else
+          OldThickS := ATransport.ThicknessAngstrom[I] * FallbackW[S];
+        FracS := AtomWeightCell[S] / SumAtomWeight;
+        if (FracS > 0.0) and (OldThickS > 0.0) then
+        begin
+          ResputFlux := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+              RingSheaths[K], AMats[S], AProject.Simulation.SplitMolecularImpacts,
+              Max(1, AMats[S].AtomicNumberZ), Max(1.0, AMats[S].MassAmu), UsCell[S]) +
+            TInterp * ComputeSheathResputterFluxForFilm(
+              RingSheaths[K + 1], AMats[S], AProject.Simulation.SplitMolecularImpacts,
+              Max(1, AMats[S].AtomicNumberZ), Max(1.0, AMats[S].MassAmu), UsCell[S]);
+          NewThickS := Max(0.0, OldThickS - FracS * ResputFlux * DepTimeSec * AtomVolCell[S]);
+        end
+        else
+          NewThickS := OldThickS;
+        if HasSourceMaps then
+          ATransport.SourceThicknessAngstrom[S][I] := NewThickS;
+        CellTotalNew := CellTotalNew + NewThickS;
+      end;
+      ATransport.ThicknessAngstrom[I] := CellTotalNew;
+    end;
+  end;
 end;
 
 procedure ApplySingleFitParam(var AProj: TPvdProject; const ABound: TFitParamBound;
@@ -1635,7 +1950,8 @@ begin
       BergInputs[I] := MakeBergInputForDataset(AProject, AProject.Sources[I], AMats[I]);
 
     if (AProject.SourceMode = srmCosputter) and (NumSources > 1) then
-      SolveBergCosputterSteadyState(BergInputs, ABergStates)
+      SolveBergCosputterSteadyState(BergInputs, ABergStates,
+        AProject.Reactive.InitThetaO, AProject.Reactive.InitThetaN)
     else
       for I := 0 to NumSources - 1 do
         ABergStates[I] := SolveBergSteadyState(BergInputs[I],
@@ -1644,15 +1960,8 @@ begin
   else
   begin
     for I := 0 to NumSources - 1 do
-    begin
-      ABergStates[I] := Default(TBergState);
-      if AMats[I].MetallicVoltageV > 0.0 then
-        ABergStates[I].DischargeVoltageV := AMats[I].MetallicVoltageV
-      else
-        ABergStates[I].DischargeVoltageV := 500.0;
-      ABergStates[I].EffectiveGammaSEE := AMats[I].GammaSEE;
-      ABergStates[I].EffectiveMetalYield := AMats[I].MetallicYieldAt500eV;
-    end;
+      ABergStates[I] := BuildNonReactiveSourceState(AMats[I],
+        AProject.Sources[I].IonCurrentA, AProject.Sources[I].DischargePowerW, True);
   end;
 
   APressureArPa := MTorrToPa(AProject.Gas.PressureArMTorr);
@@ -1793,7 +2102,8 @@ procedure ApplyDatasetOverrides(const AData: TLoadedCalDataset;
 var
   SrcIdx: Integer;
   Psu: TAdsPsuChannelSummary;
-  MaxAbsX, MaxAbsY: Double;
+  MaxAbsX, MaxAbsY, MatPerPeriodSec, MatTotalSec: Double;
+  MatKey: string;
   I: Integer;
 begin
   AProj := CloneProjectArrays(AProj);
@@ -1803,6 +2113,9 @@ begin
     Exit;
   end;
   SrcIdx := EnsureRange(AData.ResolvedSourceIdx, 0, High(AProj.Sources));
+  MatKey := Trim(AData.Spec.TargetLayerMaterial);
+  if MatKey = '' then
+    MatKey := AProj.Sources[SrcIdx].MaterialSymbol;
 
   if AData.HasRecipe then
   begin
@@ -1810,7 +2123,14 @@ begin
       AProj.Sources[SrcIdx].Pose.LiftZMm := AData.Recipe.StageHeightMm;
     if AData.Recipe.PressureMTorr > 0.0 then
       AProj.Gas.PressureArMTorr := AData.Recipe.PressureMTorr;
-    if AData.Recipe.DepositionTimeSec > 0.0 then
+    if AData.Recipe.TryGetMaterialDepositionTimeSec(MatKey, MatPerPeriodSec, MatTotalSec) then
+    begin
+      if AData.Recipe.LoopCount > 1 then
+        AProj.Simulation.DepositionTimeSec := MatTotalSec
+      else
+        AProj.Simulation.DepositionTimeSec := MatPerPeriodSec;
+    end
+    else if AData.Recipe.DepositionTimeSec > 0.0 then
       AProj.Simulation.DepositionTimeSec := AData.Recipe.DepositionTimeSec;
     if AData.Recipe.CurrentSetMa > 0.0 then
       AProj.Sources[SrcIdx].IonCurrentA := AData.Recipe.CurrentSetMa * 0.001;
@@ -1829,7 +2149,9 @@ begin
         AProj.Simulation.DepositionTimeSec := Psu.ActiveDurationSec;
       if Psu.MeanCurrentA > 0.0 then
         AProj.Sources[SrcIdx].IonCurrentA := Psu.MeanCurrentA;
-      if (Psu.MeanVoltageV > 50.0) and (Psu.MeanCurrentA > 0.0) then
+      if Psu.MeanPowerW > 0.0 then
+        AProj.Sources[SrcIdx].DischargePowerW := Psu.MeanPowerW
+      else if (Psu.MeanVoltageV > 50.0) and (Psu.MeanCurrentA > 0.0) then
         AProj.Sources[SrcIdx].DischargePowerW := Psu.MeanVoltageV * Psu.MeanCurrentA;
     end;
     if AData.Telemetry.IsO2 and (AData.Telemetry.FlowO2MeanSccm > 0.0) then
@@ -1990,7 +2312,7 @@ begin
   SumChi2 := 0.0;
   for I := 0 to N - 1 do
   begin
-    SigmaK := Max(ARelSigma * Max(Abs(AObs[I]), 0.05 * MeanAbs), 1.0e-6);
+    SigmaK := Max(Sqrt(Sqr(ARelSigma * AObs[I]) + Sqr(ARelSigma * 0.1 * MeanAbs)), 1.0e-6);
     SumSqErr := SumSqErr + Sqr(APred[I] - AObs[I]);
     SumChi2 := SumChi2 + Sqr((APred[I] - AObs[I]) / SigmaK);
   end;
@@ -2217,8 +2539,14 @@ begin
 
         if DsProj.Substrate.IncludeIonBiasResputtering and
            (Length(DsProj.Sources) > 0) and (Length(DsMats) > 0) then
-          ApplySheathIonResputteringToMap(DsProj, DsMats[MatIdx], TotalPowerW,
-            PArPa, PO2Pa, PN2Pa, TrRes, SrcIdx);
+        begin
+          if Length(DsProj.Sources) > 1 then
+            ApplySheathResputteringForProject(DsProj, DsMats, TotalPowerW,
+              PArPa, PO2Pa, PN2Pa, TrRes)
+          else
+            ApplySheathIonResputteringToMap(DsProj, DsMats[MatIdx], TotalPowerW,
+              PArPa, PO2Pa, PN2Pa, TrRes, SrcIdx);
+        end;
 
         if AData.Spec.Kind = cdkProfilmProfile then
         begin
@@ -2344,9 +2672,23 @@ begin
             MatKey := Trim(Spec.TargetLayerMaterial);
             if MatKey = '' then
               MatKey := AProject.Sources[Item.ResolvedSourceIdx].MaterialSymbol;
-            Item.XrcxTargetThickA := SelectXrcxLayerThicknessAngstrom(XrcxSum, MatKey, True);
-            if Item.XrcxTargetThickA <= 0.0 then
-              Item.XrcxTargetThickA := SelectXrcxLayerThicknessAngstrom(XrcxSum, MatKey, False);
+            Item.XrcxBilayersN := Max(1, XrcxSum.BilayersN);
+            Item.XrcxPerPeriodThickA := SelectXrcxLayerThicknessAngstrom(XrcxSum, MatKey, True);
+            Item.XrcxTotalThickA := SelectXrcxLayerThicknessAngstrom(XrcxSum, MatKey, False);
+            if Item.XrcxTotalThickA <= 0.0 then
+              Item.XrcxTotalThickA := Item.XrcxPerPeriodThickA * Item.XrcxBilayersN;
+            if Item.XrcxPerPeriodThickA <= 0.0 then
+              Item.XrcxPerPeriodThickA := Item.XrcxTotalThickA / Item.XrcxBilayersN;
+
+            if Item.XrcxBilayersN <= 1 then
+              Item.XrcxTargetThickA := Item.XrcxTotalThickA
+            else if Item.HasTelemetry or (Spec.DepositionTimeSecOverride > 0.0) then
+              Item.XrcxTargetThickA := Item.XrcxTotalThickA
+            else if Item.HasRecipe and (Item.Recipe.LoopCount <= 1) then
+              Item.XrcxTargetThickA := Item.XrcxPerPeriodThickA
+            else
+              Item.XrcxTargetThickA := Item.XrcxTotalThickA;
+
             if Item.XrcxTargetThickA <= 0.0 then
               raise EPvdOptimizeError.CreateFmt(
                 'No layer matching "%s" found in XRCX file: %s', [MatKey, FilePath]);
@@ -2869,14 +3211,15 @@ var
   XKnots, SegDx, SegAbsDx, SegMinX, SegMaxX, SegInvSpan: TArray<Double>;
   SegMaps: TArray<TArray<Double>>;
   AMat, HMat: TArray<TArray<Double>>;
-  GVec, TauLo, TauHi, Tau: TArray<Double>;
+  GVec, TauLo, TauHi, Tau, WorkTauLo, ProjTau: TArray<Double>;
   DummyDev, DummyErr: string;
   Pkt: TBladePlanePacket;
   GpuEval: TGpuTransportEvaluator;
   PktList: TList<TBladePlanePacket>;
-  ChunkIdx, NumChunks: Integer;
+  ChunkIdx, NumChunks, AccelIter: Integer;
   TotalGpuParticles, ParticlesPerChunk: Int64;
-  DtPrev, DtCurr, VPrev, VCurr, Accel: Double;
+  DtPrev, DtCurr, VPrev, VCurr, Accel, TauMinRest: Double;
+  AnyBoundRaised: Boolean;
   BaseSeed: UInt64;
   Errors: TArray<string>;
 begin
@@ -3229,10 +3572,36 @@ begin
       HMat[I][I] := HMat[I][I] + 1.0e-10 * MeanDiag;
   end;
 
-  SolveBoxQpActiveSet(HMat, GVec, TauLo, TauHi, Tau);
-  for I := 0 to M - 1 do
-    Tau[I] := Max(Tau[I], TauLo[I] * (1.0 + 1.0e-9));
-  ProjectSegmentAccelerationBounds(SegDx, MaxAccel, TauHi, Tau);
+  if (MaxAccel > 0.0) and (MaxAccel < 1.0e9) and (M >= 1) then
+  begin
+    TauMinRest := Sqrt(2.0 * SegAbsDx[0] / (MaxAccel * 0.99999)) * (1.0 + 1.0e-9);
+    TauLo[0] := Min(TauHi[0], Max(TauLo[0], TauMinRest));
+    if M > 1 then
+    begin
+      TauMinRest := Sqrt(2.0 * SegAbsDx[M - 1] / (MaxAccel * 0.99999)) * (1.0 + 1.0e-9);
+      TauLo[M - 1] := Min(TauHi[M - 1], Max(TauLo[M - 1], TauMinRest));
+    end;
+  end;
+
+  WorkTauLo := Copy(TauLo);
+  for AccelIter := 1 to 6 do
+  begin
+    SolveBoxQpActiveSet(HMat, GVec, WorkTauLo, TauHi, Tau);
+    for I := 0 to M - 1 do
+      Tau[I] := Max(Tau[I], WorkTauLo[I] * (1.0 + 1.0e-9));
+    ProjTau := Copy(Tau);
+    ProjectSegmentAccelerationBounds(SegDx, MaxAccel, TauHi, ProjTau);
+    AnyBoundRaised := False;
+    for I := 0 to M - 1 do
+      if ProjTau[I] > Tau[I] * (1.0 + 1.0e-7) then
+      begin
+        WorkTauLo[I] := Min(TauHi[I], Max(WorkTauLo[I], ProjTau[I]));
+        AnyBoundRaised := True;
+      end;
+    Tau := ProjTau;
+    if not AnyBoundRaised then
+      Break;
+  end;
 
   SetLength(Result.Trajectory.TimesSec, M + 1);
   SetLength(Result.Trajectory.BladePosXMm, M + 1);
@@ -3284,6 +3653,12 @@ begin
         Result.Trajectory.BladePosXMm[J]) / DtCurr;
       if Abs(VCurr) > Result.MaxSpeedUsedMmPerS then
         Result.MaxSpeedUsedMmPerS := Abs(VCurr);
+      if (J = 0) or (J = M - 1) then
+      begin
+        Accel := Abs(VCurr) / (0.5 * DtCurr);
+        if Accel > Result.MaxAccelUsedMmPerS2 then
+          Result.MaxAccelUsedMmPerS2 := Accel;
+      end;
     end;
     if J > 0 then
     begin
@@ -3418,10 +3793,11 @@ var
   BergStates: TArray<TBergState>;
   PArPa, PO2Pa, PN2Pa, TotalPowerW, DepTimeSec, MeanMetalFlux: Double;
   I, S, TargetSrc, NumCells, LayerCells: Integer;
-  SumThick, MinThick, MaxThick, MeanThick, SumEdep, W: Double;
-  GridScale, LayerSum, LayerMin, LayerMax, LayerMean, LayerNonUnif, SumRate, SumRateErr: Double;
-  LayerRates: TArray<Double>;
-  IsSeqMultiLayer: Boolean;
+  SumThick, MeanThick, SumEdep, SumEdepW, W, SubWx, SubWy: Double;
+  GridScale, LayerSum, LayerMean, LayerNonUnif, SumRate, SumRateErr: Double;
+  LayerRates, CellFluxW: TArray<Double>;
+  IsSeqMultiLayer, IsRotateSub: Boolean;
+  SpName: string;
   SheathIn: TSheathInput;
   SheathRes: TSheathResult;
 begin
@@ -3479,13 +3855,48 @@ begin
       PArPa, PO2Pa, PN2Pa, TrRes);
 
   NumCells := Length(TrRes.ThicknessAngstrom);
-  SumEdep := 0.0;
+  SetLength(CellFluxW, NumCells);
   for I := 0 to NumCells - 1 do
-    SumEdep := SumEdep + TrRes.DepEnergyPerAtomEv[I];
-  if NumCells > 0 then
-    AEdep := SumEdep / NumCells
+    CellFluxW[I] := 0.0;
+  for S := 0 to High(TrRes.SpeciesKinds) do
+  begin
+    if S <= High(TrRes.SpeciesNames) then
+      SpName := TrRes.SpeciesNames[S]
+    else
+      SpName := '';
+    if not IsDepositingMetalSpecies(TrRes.SpeciesKinds[S], SpName) then
+      Continue;
+    if S > High(TrRes.FluxBySpecies) then
+      Continue;
+    for I := 0 to Min(NumCells - 1, High(TrRes.FluxBySpecies[S])) do
+      CellFluxW[I] := CellFluxW[I] + Max(0.0, TrRes.FluxBySpecies[S][I]);
+  end;
+
+  SumEdep := 0.0;
+  SumEdepW := 0.0;
+  for I := 0 to NumCells - 1 do
+  begin
+    W := CellFluxW[I];
+    if W <= 0.0 then
+      W := Max(0.0, TrRes.ThicknessAngstrom[I]);
+    if (W > 0.0) and (I <= High(TrRes.DepEnergyPerAtomEv)) then
+    begin
+      SumEdep := SumEdep + TrRes.DepEnergyPerAtomEv[I] * W;
+      SumEdepW := SumEdepW + W;
+    end;
+  end;
+  if SumEdepW > 0.0 then
+    AEdep := SumEdep / SumEdepW
   else
     AEdep := 0.0;
+
+  SubWx := WorkProj.Substrate.WidthXMm;
+  if SubWx <= 0.0 then
+    SubWx := WorkProj.Chamber.SubstrateWidthXMm;
+  SubWy := WorkProj.Substrate.WidthYMm;
+  if SubWy <= 0.0 then
+    SubWy := WorkProj.Chamber.SubstrateWidthYMm;
+  IsRotateSub := WorkProj.Substrate.Motion = smRotate;
 
   IsSeqMultiLayer := (WorkProj.SourceMode = srmSequential) and
     (Length(TrRes.SourceThicknessAngstrom) > 1);
@@ -3498,15 +3909,8 @@ begin
     begin
       LayerCells := Length(TrRes.SourceThicknessAngstrom[S]);
       LayerSum := 0.0;
-      LayerMin := 1.0e30;
-      LayerMax := 0.0;
       for I := 0 to LayerCells - 1 do
-      begin
-        W := TrRes.SourceThicknessAngstrom[S][I];
-        LayerSum := LayerSum + W;
-        if W < LayerMin then LayerMin := W;
-        if W > LayerMax then LayerMax := W;
-      end;
+        LayerSum := LayerSum + TrRes.SourceThicknessAngstrom[S][I];
       if LayerCells > 0 then
         LayerMean := LayerSum / LayerCells
       else
@@ -3514,7 +3918,8 @@ begin
       LayerRates[S] := LayerMean / DepTimeSec;
       SumRate := SumRate + LayerRates[S];
       if LayerMean > 1.0e-12 then
-        LayerNonUnif := 100.0 * (LayerMax - LayerMin) / (2.0 * LayerMean)
+        LayerNonUnif := ComputeSmoothNonUniformityPct(TrRes.SourceThicknessAngstrom[S],
+          TrRes.GridNx, TrRes.GridNy, SubWx, SubWy, IsRotateSub)
       else
         LayerNonUnif := 100.0;
       if LayerNonUnif > ANonUnifPct then
@@ -3525,15 +3930,8 @@ begin
   else
   begin
     SumThick := 0.0;
-    MinThick := 1.0e30;
-    MaxThick := 0.0;
     for I := 0 to NumCells - 1 do
-    begin
-      W := TrRes.ThicknessAngstrom[I];
-      SumThick := SumThick + W;
-      if W < MinThick then MinThick := W;
-      if W > MaxThick then MaxThick := W;
-    end;
+      SumThick := SumThick + TrRes.ThicknessAngstrom[I];
 
     if NumCells > 0 then
     begin
@@ -3547,7 +3945,8 @@ begin
     end;
 
     if MeanThick > 1.0e-12 then
-      ANonUnifPct := 100.0 * (MaxThick - MinThick) / (2.0 * MeanThick)
+      ANonUnifPct := ComputeSmoothNonUniformityPct(TrRes.ThicknessAngstrom,
+        TrRes.GridNx, TrRes.GridNy, SubWx, SubWy, IsRotateSub)
     else
       ANonUnifPct := 100.0;
   end;

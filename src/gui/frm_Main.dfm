@@ -1977,8 +1977,7 @@ object frmMain: TfrmMain
                 Width = 220
                 Height = 17
                 Caption = 'Use Time-Sliced Blade Trajectory'
-                Checked = True
-                State = cbChecked
+                State = cbUnchecked
                 TabOrder = 9
                 Transparent = True
               end
@@ -1999,7 +1998,8 @@ object frmMain: TfrmMain
                 Width = 240
                 Height = 17
                 Caption = 'Use DirectCompute GPU (Auto Fallback)'
-                State = cbUnchecked
+                Checked = True
+                State = cbChecked
                 TabOrder = 11
                 Transparent = True
               end
@@ -2020,7 +2020,7 @@ object frmMain: TfrmMain
                 TabOrder = 12
                 Items.Strings = (
                   '2D Light (80 hits)'
-                  '2D Strong (1000 hits)'
+                  '2D Strong (6000 hits)'
                   'On-Axis Symmetry'
                   'Both (Sym + Strong)'
                   'Off (Raw MC)')

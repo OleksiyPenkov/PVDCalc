@@ -29,6 +29,8 @@ type
     procedure TestCoReactiveSimplexInvariant;
     [Test]
     procedure TestCosputterSharedGasConsumption;
+    [Test]
+    procedure TestIndependentBergSCurveGasConservationAndCosputterBranch;
   end;
 
 implementation
@@ -388,6 +390,108 @@ begin
   Assert.AreEqual(PairStates[0].PartialPressureO2Pa, PairStates[1].PartialPressureO2Pa, 1e-12);
   Assert.AreEqual(PairStates[0].ThetaWallO, PairStates[1].ThetaWallO, 1e-12);
   Assert.IsTrue(PairStates[0].PartialPressureO2Pa < SingleStates[0].PartialPressureO2Pa);
+end;
+
+procedure TBergReactiveTests.TestIndependentBergSCurveGasConservationAndCosputterBranch;
+var
+  SiMat: TMaterialEntry;
+  Inp, InpDual: TBergInput;
+  St, StDual: TBergState;
+  CosInputs: TArray<TBergInput>;
+  CosMet, CosPois: TArray<TBergState>;
+  FlowTry: Integer;
+  FoundBistable: Boolean;
+  AtM2, AwM2, SM3s, GammaEff, Ji, FgO, NuO, ThetaTExp, ThetaWExp: Double;
+  QInO, QPumpO, QTargetO, QWallO, QSumO, VScale: Double;
+  QInDualO, QInDualN, QSumDualO, QSumDualN, DispRate, FgN, NuN: Double;
+begin
+  Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
+
+  Inp := Default(TBergInput);
+  Inp.Target := SiMat;
+  Inp.TargetAreaMm2 := 3000.0;
+  Inp.WallAreaMm2 := 400000.0;
+  Inp.PumpSpeedLps := 120.0;
+  Inp.IonCurrentA := 0.65;
+  Inp.GasTempK := 300.0;
+  Inp.FlowO2Sccm := 12.0;
+  Inp.YieldVoltageExp := 0.5;
+  Inp.AlphaTargetO2 := SiMat.Oxide.AlphaTarget;
+  Inp.AlphaWallO2 := SiMat.Oxide.AlphaWall;
+
+  St := SolveBergSteadyState(Inp, 0.5, 0.0);
+  Assert.IsTrue(St.ResidualNorm < 1.0e-6);
+
+  AtM2 := Inp.TargetAreaMm2 * 1.0e-6;
+  AwM2 := Inp.WallAreaMm2 * 1.0e-6;
+  SM3s := Inp.PumpSpeedLps * 1.0e-3;
+  GammaEff := (1.0 - St.ThetaTargetO) * SiMat.GammaSEE + St.ThetaTargetO * SiMat.Oxide.GammaSEE;
+  Assert.AreEqual(GammaEff, St.EffectiveGammaSEE, 1.0e-9);
+  Ji := Inp.IonCurrentA / (E_CHARGE_C * (1.0 + GammaEff) * AtM2);
+  VScale := Sqrt(Max(100.0, St.DischargeVoltageV) / 500.0);
+  Assert.AreEqual((1.0 - St.ThetaTargetO) * SiMat.MetallicYieldAt500eV * VScale, St.EffectiveMetalYield, 1.0e-6);
+  Assert.AreEqual(St.ThetaTargetO * SiMat.Oxide.SputterYieldAt500eV * VScale, St.EffectiveOxideYield, 1.0e-6);
+
+  FgO := St.PartialPressureO2Pa / Sqrt(2.0 * Pi * (31.998 * AMU_KG) * KB_SI * Inp.GasTempK);
+  NuO := 2.0 * SiMat.Oxide.MetalStoichX / SiMat.Oxide.ReactiveStoichY;
+  ThetaTExp := (NuO * Inp.AlphaTargetO2 * FgO) /
+    (NuO * Inp.AlphaTargetO2 * FgO + Ji * SiMat.Oxide.SputterYieldAt500eV * VScale);
+  Assert.AreEqual(ThetaTExp, St.ThetaTargetO, 1.0e-4);
+
+  ThetaWExp := (NuO * Inp.AlphaWallO2 * FgO * AwM2 + Ji * AtM2 * St.EffectiveOxideYield) /
+    (NuO * Inp.AlphaWallO2 * FgO * AwM2 + Ji * AtM2 * (St.EffectiveMetalYield + St.EffectiveOxideYield));
+  Assert.AreEqual(ThetaWExp, St.ThetaWallO, 1.0e-4);
+
+  QInO := Inp.FlowO2Sccm * MOLECULES_PER_S_PER_SCCM;
+  QPumpO := St.PartialPressureO2Pa * SM3s / (KB_SI * Inp.GasTempK);
+  QTargetO := Inp.AlphaTargetO2 * FgO * (1.0 - St.ThetaTargetO) * AtM2;
+  QWallO := Inp.AlphaWallO2 * FgO * (1.0 - St.ThetaWallO) * AwM2;
+  QSumO := QPumpO + QTargetO + QWallO;
+  Assert.AreEqual(1.0, QSumO / QInO, 1.0e-4);
+
+  InpDual := Inp;
+  InpDual.FlowO2Sccm := 8.0;
+  InpDual.FlowN2Sccm := 8.0;
+  InpDual.OxideOverNitrideDisplacementRate := 1.0;
+  InpDual.AlphaTargetN2 := SiMat.Nitride.AlphaTarget;
+  InpDual.AlphaWallN2 := SiMat.Nitride.AlphaWall;
+  StDual := SolveBergSteadyState(InpDual, 0.3, 0.3);
+  Assert.IsTrue(StDual.ResidualNorm < 1.0e-5);
+  FgO := StDual.PartialPressureO2Pa / Sqrt(2.0 * Pi * (31.998 * AMU_KG) * KB_SI * InpDual.GasTempK);
+  FgN := StDual.PartialPressureN2Pa / Sqrt(2.0 * Pi * (28.014 * AMU_KG) * KB_SI * InpDual.GasTempK);
+  NuN := 2.0 * SiMat.Nitride.MetalStoichX / SiMat.Nitride.ReactiveStoichY;
+  DispRate := InpDual.OxideOverNitrideDisplacementRate * NuO * InpDual.AlphaTargetO2 * FgO;
+  QInDualO := InpDual.FlowO2Sccm * MOLECULES_PER_S_PER_SCCM;
+  QInDualN := InpDual.FlowN2Sccm * MOLECULES_PER_S_PER_SCCM;
+  QSumDualO := (StDual.PartialPressureO2Pa * SM3s / (KB_SI * InpDual.GasTempK)) +
+    InpDual.AlphaTargetO2 * FgO * (1.0 - StDual.ThetaTargetO - StDual.ThetaTargetN) * AtM2 +
+    (DispRate * StDual.ThetaTargetN * AtM2 / NuO) +
+    InpDual.AlphaWallO2 * FgO * (1.0 - StDual.ThetaWallO - StDual.ThetaWallN) * AwM2;
+  QSumDualN := (StDual.PartialPressureN2Pa * SM3s / (KB_SI * InpDual.GasTempK)) +
+    InpDual.AlphaTargetN2 * FgN * (1.0 - StDual.ThetaTargetO - StDual.ThetaTargetN) * AtM2 -
+    (DispRate * StDual.ThetaTargetN * AtM2 / NuN) +
+    InpDual.AlphaWallN2 * FgN * (1.0 - StDual.ThetaWallO - StDual.ThetaWallN) * AwM2;
+  Assert.AreEqual(1.0, QSumDualO / QInDualO, 1.0e-3);
+  Assert.AreEqual(1.0, QSumDualN / QInDualN, 1.0e-3);
+
+  SetLength(CosInputs, 2);
+  CosInputs[0] := Inp;
+  CosInputs[0].WallAreaMm2 := 1.0e6;
+  FoundBistable := False;
+  for FlowTry := 4 to 24 do
+  begin
+    CosInputs[0].FlowO2Sccm := Double(FlowTry);
+    CosInputs[1] := CosInputs[0];
+    SolveBergCosputterSteadyState(CosInputs, CosMet, 0.0, 0.0);
+    SolveBergCosputterSteadyState(CosInputs, CosPois, 1.0, 0.0);
+    if (CosMet[0].ThetaTargetO < 0.25) and (CosPois[0].ThetaTargetO > 0.75) then
+    begin
+      FoundBistable := True;
+      Break;
+    end;
+  end;
+  Assert.IsTrue(FoundBistable,
+    'Cosputter solver must resolve distinct metallic and poisoned branches inside the hysteresis window');
 end;
 
 initialization

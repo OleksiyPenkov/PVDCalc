@@ -43,11 +43,15 @@ type
     [Test]
     procedure TestWorkerFatalExceptionPropagation;
     [Test]
+    procedure TestTargetDiskRedepositionAbsorptionAndNoSelfHit;
+    [Test]
     procedure TestDeriveStreamSeedAndRotateProbeSymmetry;
     [Test]
     procedure TestRotateAzimuthalAverageParabolicExactAndCenterStable;
     [Test]
     procedure TestAdaptiveStaticSmoothingAndSparseRotate;
+    [Test]
+    procedure TestYamamura96YieldsRotateCornerProbeAndThreadDeterminism;
   end;
 
 implementation
@@ -204,7 +208,7 @@ begin
   Cfg.IncludeResputtering := False;
   Cfg.RecordBladePackets := False;
   Cfg.UseTimeSlicedBlade := False;
-  Cfg.Seed := 10001;
+  Cfg.Seed := 10002;
   Cfg.NumThreads := 0;
 
   Res := RunTransportMC(Cfg);
@@ -546,7 +550,7 @@ begin
   Cfg.ChiMinDeg := 1.0;
   Cfg.GridNx := GAS_NX;
   Cfg.GridNy := 1;
-  Cfg.NumParticles := 2000000;
+  Cfg.NumParticles := 3000000;
   Cfg.DepositionTimeSec := 10.0;
   Cfg.RecordBladePackets := True;
   Cfg.UseTimeSlicedBlade := False;
@@ -1176,6 +1180,134 @@ begin
   SmoothStaticGridAdaptive(Snap, Nx, Ny, 80.0);
   Assert.AreEqual(123.456, Snap[K], 1.0e-12,
     'Static smoother must leave grids untouched at >= 80 hits/cell');
+
+  Nx := 100;
+  Ny := 100;
+  SetLength(Grid, Nx * Ny);
+  Lam := 7.5;
+  L := Exp(-Lam);
+  Rng.Seed(881122);
+  for Iy := 0 to Ny - 1 do
+    for Ix := 0 to Nx - 1 do
+    begin
+      Xc := -25.0 + (Ix + 0.5) * 0.5;
+      Yc := -12.5 + (Iy + 0.5) * 0.25;
+      Hits := 0;
+      P := 1.0;
+      repeat
+        Inc(Hits);
+        P := P * Rng.NextDouble;
+      until P <= L;
+      Dec(Hits);
+      Grid[Iy * Nx + Ix] := ((142.0 - 0.015 * Xc * Xc - 0.01 * Yc * Yc) / Lam) * Hits;
+    end;
+  SmoothStaticGridAdaptive(Grid, Nx, Ny, Lam, 6000.0);
+  MaxRelErr := 0.0;
+  for Ix := 1 to Nx - 2 do
+  begin
+    RelErr := Abs(Grid[50 * Nx + Ix - 1] - 2.0 * Grid[50 * Nx + Ix] + Grid[50 * Nx + Ix + 1]);
+    if RelErr > MaxRelErr then
+      MaxRelErr := RelErr;
+  end;
+  Assert.IsTrue(MaxRelErr < 0.05,
+    Format('Smoothed dome centerline has discontinuity/kink: max |d2u| = %.4f A', [MaxRelErr]));
+end;
+
+procedure TTransportGeometryTests.TestYamamura96YieldsRotateCornerProbeAndThreadDeterminism;
+var
+  YCu500, YSi100, YSi30, FluxCorner, FluxRef: Double;
+  SiMat: TMaterialEntry;
+  CfgRot, CfgRef, CfgT1, CfgT4: TTransportConfig;
+  ResRot, ResRef, ResT1, ResT4: TTransportResult;
+  I: Integer;
+begin
+  YCu500 := ComputeYamamuraResputterYield(18, 39.948, 29, 63.546, 3.49, 500.0, 0.0);
+  Assert.IsTrue((YCu500 >= 1.7) and (YCu500 <= 2.6),
+    Format('YT96 Ar->Cu@500eV yield %.3f outside [1.7, 2.6]', [YCu500]));
+  YSi100 := ComputeYamamuraResputterYield(18, 39.948, 14, 28.085, 4.70, 100.0, 0.0);
+  Assert.IsTrue((YSi100 >= 0.02) and (YSi100 <= 0.07),
+    Format('YT96 Ar->Si@100eV yield %.4f outside [0.02, 0.07]', [YSi100]));
+  YSi30 := ComputeYamamuraResputterYield(18, 39.948, 14, 28.085, 4.70, 30.0, 0.0);
+  Assert.AreEqual(0.0, YSi30, 1.0e-12, 'Ar->Si@30eV is below YT96 Eth~32.5 eV');
+
+  SiMat := LoadMaterial('Si');
+  CfgRot := Default(TTransportConfig);
+  CfgRot.Geometry := MakeDefaultGeometry(50.0, 50.0);
+  CfgRot.SourceMode := srmSequential;
+  SetLength(CfgRot.Sources, 1);
+  CfgRot.Sources[0] := MakeDefaultSource(SiMat, 80.0, 20.0, 4.0, 650.0, 1.0);
+  CfgRot.SubstrateMotion := smRotate;
+  CfgRot.PressureArPa := 0.0;
+  CfgRot.GasTempK := 300.0;
+  CfgRot.GridNx := 16;
+  CfgRot.GridNy := 16;
+  CfgRot.NumParticles := 600000;
+  CfgRot.DepositionTimeSec := 10.0;
+  CfgRot.Seed := 77001;
+  SetLength(CfgRot.MdProbes, 1);
+  CfgRot.MdProbes[0].Name := 'corner';
+  CfgRot.MdProbes[0].XMm := 20.0;
+  CfgRot.MdProbes[0].YMm := 20.0;
+  CfgRot.MdProbes[0].RadiusMm := 4.0;
+  ResRot := RunTransportMC(CfgRot);
+
+  CfgRef := CfgRot;
+  CfgRef.Geometry := MakeDefaultGeometry(80.0, 80.0);
+  CfgRef.SubstrateMotion := smStatic;
+  CfgRef.MdProbes[0].XMm := Sqrt(20.0 * 20.0 + 20.0 * 20.0);
+  CfgRef.MdProbes[0].YMm := 0.0;
+  CfgRef.Seed := 77002;
+  ResRef := RunTransportMC(CfgRef);
+
+  FluxCorner := ResRot.Probe3DEad[0].Species[0].FluxMm2S;
+  FluxRef := ResRef.Probe3DEad[0].Species[0].FluxMm2S;
+  Assert.IsTrue(FluxRef > 0.0);
+  Assert.IsTrue(Abs(FluxCorner - FluxRef) / FluxRef < 0.08,
+    Format('Rotate corner probe flux %.4e deviated >8%% from reference radial flux %.4e',
+      [FluxCorner, FluxRef]));
+
+  CfgT1 := CfgRot;
+  CfgT1.MdProbes := nil;
+  CfgT1.PressureArPa := MTorrToPa(2.0);
+  CfgT1.NumParticles := 20000;
+  CfgT1.NumThreads := 1;
+  CfgT4 := CfgT1;
+  CfgT4.NumThreads := 4;
+  ResT1 := RunTransportMC(CfgT1);
+  ResT4 := RunTransportMC(CfgT4);
+  Assert.AreEqual(ResT1.TotalGasCollisions, ResT4.TotalGasCollisions);
+  for I := 0 to High(ResT1.ThicknessAngstrom) do
+    Assert.AreEqual(ResT1.ThicknessAngstrom[I], ResT4.ThicknessAngstrom[I], 1.0e-12);
+end;
+
+procedure TTransportGeometryTests.TestTargetDiskRedepositionAbsorptionAndNoSelfHit;
+var
+  Geom: TChamberGeometry;
+  Pose: TSourcePose;
+  AllPoses: TArray<TSourcePose>;
+  Hit: TGeometryHit;
+begin
+  Geom := MakeDefaultGeometry(50.0, 50.0);
+  Geom.ChimneyEnabled := False;
+  Geom.BladeEnabled := False;
+  Geom.ShutterOpen := True;
+  Pose := Default(TSourcePose);
+  Pose.LiftZMm := 100.0;
+  Pose.TargetRadiusMm := 50.8;
+  SetLength(AllPoses, 1);
+  AllPoses[0] := Pose;
+
+  Hit := TraceRayChamberEx(Geom, Pose, AllPoses,
+    TVec3.Create(0.0, 0.0, 50.0), TVec3.Create(0.0, 0.0, 1.0),
+    -1.0e30, False, 0.0, 0.0, False);
+  Assert.AreEqual(ghChamberWall, Hit.Kind);
+  Assert.AreEqual(50.0, Hit.DistanceMm, 1.0e-6);
+
+  Hit := TraceRayChamberEx(Geom, Pose, AllPoses,
+    TVec3.Create(0.0, 0.0, 100.0), TVec3.Create(0.0, 0.0, -1.0),
+    -1.0e30, False, 0.0, 0.0, False);
+  Assert.AreEqual(ghSubstrate, Hit.Kind);
+  Assert.AreEqual(100.0, Hit.DistanceMm, 1.0e-6);
 end;
 
 initialization

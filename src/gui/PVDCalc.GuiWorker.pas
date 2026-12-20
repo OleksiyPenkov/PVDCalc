@@ -295,7 +295,8 @@ begin
       BergInputs[I] := MakeBergInputForSource(Proj, Proj.Sources[I], Mats[I]);
 
     if (Proj.SourceMode = srmCosputter) and (NumSources > 1) then
-      SolveBergCosputterSteadyState(BergInputs, BergStates)
+      SolveBergCosputterSteadyState(BergInputs, BergStates,
+        Proj.Reactive.InitThetaO, Proj.Reactive.InitThetaN)
     else
       for I := 0 to NumSources - 1 do
         BergStates[I] := SolveBergSteadyState(BergInputs[I],
@@ -304,15 +305,8 @@ begin
   else
   begin
     for I := 0 to NumSources - 1 do
-    begin
-      BergStates[I] := Default(TBergState);
-      if Mats[I].MetallicVoltageV > 0.0 then
-        BergStates[I].DischargeVoltageV := Mats[I].MetallicVoltageV
-      else
-        BergStates[I].DischargeVoltageV := 500.0;
-      BergStates[I].EffectiveGammaSEE := Mats[I].GammaSEE;
-      BergStates[I].EffectiveMetalYield := Mats[I].MetallicYieldAt500eV;
-    end;
+      BergStates[I] := BuildNonReactiveSourceState(Mats[I],
+        Proj.Sources[I].IonCurrentA, Proj.Sources[I].DischargePowerW, True);
   end;
 
   PressureArPa := MTorrToPa(Proj.Gas.PressureArMTorr);

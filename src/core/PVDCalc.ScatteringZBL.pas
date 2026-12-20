@@ -51,7 +51,7 @@ procedure CollideBinary3DWithGasVel(var ARng: TXoshiro256; const ALut: TScatteri
   var AVProjMmUs: TVec3; var AVGasMmUs: TVec3);
 
 function NegativeIonStripCrossSectionMm2(const ASpecies: string;
-  AEnergyEv: Double): Double;
+  AEnergyEv: Double; AGasMassAmu: Double = 0.0): Double;
 
 implementation
 
@@ -486,6 +486,11 @@ begin
   SetLength(Result.GridChi, ZBL_LUT_ENERGY_BINS * ZBL_LUT_B_BINS);
 
   Params.CoulombFactorEvA := Double(AProjZ) * Double(AGasZ) * COULOMB_EV_ANGSTROM;
+  if ((AGasZ = GAS_Z_O2) and (AGasMass > 24.0)) or
+     ((AGasZ = GAS_Z_N2) and (AGasMass > 20.0)) then
+    Params.CoulombFactorEvA := Params.CoulombFactorEvA * 2.0;
+  if (AProjZ = 7) and (AProjMass > 20.0) then
+    Params.CoulombFactorEvA := Params.CoulombFactorEvA * 2.0;
   Params.InvScreenLengthA := 1.0 / ComputeScreeningLengthAngstrom(AProjZ, AGasZ, APotential);
   Params.Potential := APotential;
   Nodes := InitGaussMehlerNodes;
@@ -626,10 +631,10 @@ begin
 end;
 
 function NegativeIonStripCrossSectionMm2(const ASpecies: string;
-  AEnergyEv: Double): Double;
+  AEnergyEv: Double; AGasMassAmu: Double = 0.0): Double;
 var
   SpeciesTrimmed: string;
-  ThresholdEv, SigmaMaxA2, EHalfEv, DeltaE, SigmaA2: Double;
+  ThresholdEv, SigmaMaxA2, EHalfEv, ProjMass, EcmEv, DeltaE, SigmaA2: Double;
 begin
   if AEnergyEv <= 0.0 then
     Exit(0.0);
@@ -640,17 +645,24 @@ begin
     ThresholdEv := 1.461;
     SigmaMaxA2 := 8.5;
     EHalfEv := 35.0;
+    ProjMass := 15.999;
   end
   else if SameText(SpeciesTrimmed, 'CN-') then
   begin
     ThresholdEv := 3.862;
     SigmaMaxA2 := 6.5;
     EHalfEv := 50.0;
+    ProjMass := 26.018;
   end
   else
     Exit(0.0);
 
-  DeltaE := AEnergyEv - ThresholdEv;
+  if AGasMassAmu > 0.0 then
+    EcmEv := AEnergyEv * (AGasMassAmu / (ProjMass + AGasMassAmu))
+  else
+    EcmEv := AEnergyEv;
+
+  DeltaE := EcmEv - ThresholdEv;
   if DeltaE <= 0.0 then
     Exit(0.0);
 

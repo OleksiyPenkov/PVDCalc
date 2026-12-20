@@ -596,7 +596,8 @@ begin
       BergInputs[I] := MakeBergInputForSource(AProj, AProj.Sources[I], AMats[I]);
 
     if (AProj.SourceMode = srmCosputter) and (NumSources > 1) then
-      SolveBergCosputterSteadyState(BergInputs, AOut.BergStates)
+      SolveBergCosputterSteadyState(BergInputs, AOut.BergStates,
+        AProj.Reactive.InitThetaO, AProj.Reactive.InitThetaN)
     else
       for I := 0 to NumSources - 1 do
         AOut.BergStates[I] := SolveBergSteadyState(BergInputs[I],

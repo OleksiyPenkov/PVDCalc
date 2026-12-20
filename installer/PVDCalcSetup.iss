@@ -47,6 +47,13 @@ Root: HKA; Subkey: "Software\Classes\PVDCalc.Project"; ValueType: string; ValueN
 Root: HKA; Subkey: "Software\Classes\PVDCalc.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\PVDCalc.exe,0"; Tasks: pvdxassoc
 Root: HKA; Subkey: "Software\Classes\PVDCalc.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\PVDCalc.exe"" ""%1"""; Tasks: pvdxassoc
 
+[InstallDelete]
+Type: files; Name: "{app}\data\default_ads_c310.pvdx"
+Type: files; Name: "{app}\data\demos\01_ads_c310_sio2_lvf.pvdx"
+Type: files; Name: "{app}\data\demos\06_ads_c310_real_6flange_carousel.pvdx"
+Type: files; Name: "{userdocs}\PVDCalc\Demos\01_ads_c310_sio2_lvf.pvdx"; Check: not IsAdminInstallMode
+Type: files; Name: "{userdocs}\PVDCalc\Demos\06_ads_c310_real_6flange_carousel.pvdx"; Check: not IsAdminInstallMode
+
 [Files]
 Source: "{#StageDir}\PVDCalc.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\PVDCalcCLI.exe"; DestDir: "{app}"; Flags: ignoreversion

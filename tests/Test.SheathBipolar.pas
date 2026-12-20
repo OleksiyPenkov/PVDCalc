@@ -37,6 +37,8 @@ type
     procedure TestV5PositiveBiasRegime3aVsRegime3b;
     [Test]
     procedure TestApplySheathToProbeEadNegativeIonShiftAndIonAppend;
+    [Test]
+    procedure TestContinuousAnodeBalanceInsulatingPulsedDcRfBesselAndPhaseNegIons;
   end;
 
 implementation
@@ -272,9 +274,9 @@ begin
   Assert.IsFalse(sfGlobalAnodeLock in Res.Flags);
   Assert.IsFalse(sfElectronSheathActive in Res.Flags);
 
-  LambdaDeM := Sqrt((EPS0_SI * Inp.ElectronTempEv) / (Res.LocalPlasmaDensityM3 * E_CHARGE_C));
+  LambdaDeM := Sqrt((EPS0_SI * Inp.ElectronTempEv) / (0.61 * Res.LocalPlasmaDensityM3 * E_CHARGE_C));
   ExactSclMm := 1.0e3 * (Sqrt(2.0) / 3.0) * LambdaDeM * Power((2.0 * 115.0) / Inp.ElectronTempEv, 0.75);
-  Assert.AreEqual(ExactSclMm, ComputeChildLangmuirThicknessMm(115.0, Res.LocalPlasmaDensityM3, Inp.ElectronTempEv), 1.0e-9);
+  Assert.AreEqual(ExactSclMm, ComputeChildLangmuirThicknessMm(115.0, 0.61 * Res.LocalPlasmaDensityM3, Inp.ElectronTempEv), 1.0e-9);
   RelErr := Abs(Res.SheathThicknessMm - ExactSclMm) / ExactSclMm;
   Assert.IsTrue(RelErr < 0.01,
     Format('Child-Langmuir thickness relative error %.4f%% exceeded 1.0%%', [RelErr * 100.0]));
@@ -465,10 +467,10 @@ begin
 
   Probe := MakeSyntheticProbe(0.0, 0.0, 0.0, 0.0, 0.0);
   ApplySheathToProbeEad(ResMixed, Probe);
-  IdxCx := FindProbeSpecies(Probe, 'SheathCX', skCxNeutral);
+  IdxCx := FindProbeSpecies(Probe, 'Ar', skCxNeutral);
   Assert.IsTrue(IdxCx >= 0);
   Assert.IsTrue(Probe.Species[IdxCx].MeanEnergyEv > 5.0,
-    Format('Mixed-regime SheathCX mean energy %.2f eV collapsed instead of using upper IED bin energy',
+    Format('Mixed-regime CX Ar neutral mean energy %.2f eV collapsed',
       [Probe.Species[IdxCx].MeanEnergyEv]));
 end;
 
@@ -661,16 +663,18 @@ begin
     'Appended sheath positive ions must arrive near normal incidence');
 
   IdxCx := -1;
+  SumCounts := 0.0;
   for IdxTi := 0 to High(ProbeNeg.Species) do
     if ProbeNeg.Species[IdxTi].Kind = skCxNeutral then
     begin
-      IdxCx := IdxTi;
-      Break;
+      if IdxCx < 0 then
+        IdxCx := IdxTi;
+      Assert.AreEqual(ShortInt(0), ProbeNeg.Species[IdxTi].ChargeSign);
+      Assert.IsTrue(ProbeNeg.Species[IdxTi].MeanEnergyEv > 0.0);
+      SumCounts := SumCounts + ProbeNeg.Species[IdxTi].FluxMm2S;
     end;
   Assert.IsTrue(IdxCx >= 0, 'ApplySheathToProbeEad must append fast CX neutral species');
-  Assert.AreEqual(ShortInt(0), ProbeNeg.Species[IdxCx].ChargeSign);
-  Assert.AreEqual(SheathNeg.CxNeutralFluxMm2S, ProbeNeg.Species[IdxCx].FluxMm2S, 1.0e8);
-  Assert.IsTrue(ProbeNeg.Species[IdxCx].MeanEnergyEv > 0.0);
+  Assert.AreEqual(SheathNeg.CxNeutralFluxMm2S, SumCounts, 1.0e8);
 
   SumCounts := 0.0;
   for K := 0 to High(ProbeNeg.Species[IdxOminus].Counts3D) do
@@ -723,6 +727,116 @@ begin
     'Regime 3a positive sheath must accelerate O- by +NegIonEnergyShiftEv');
   Assert.IsTrue(ProbePos.Species[IdxOminus].MeanPolarRad < InitHighTheta,
     'Normal acceleration of oblique O- must focus polar angle toward normal');
+end;
+
+procedure TSheathBipolarTests.TestContinuousAnodeBalanceInsulatingPulsedDcRfBesselAndPhaseNegIons;
+var
+  Inp, InpRf, InpIns40, InpIns1, InpPulse, InpMix: TSheathInput;
+  ResPrev, ResCurr, ResDef, ResRf, ResIns40, ResIns1, ResPulse, ResMix: TSheathResult;
+  VStep, PrevVp, MaxJump, ExpectedSurfV, TauI, ExpectedDeltaE: Double;
+  MPlusPeakFrac, ArPlusPeakFrac: Double;
+  Probe: TProbeEad3D;
+  I, IdxOminus: Integer;
+begin
+  Inp := MakeBaseInput;
+  Inp.BiasMode := bmDC;
+  Inp.HolderAreaMm2 := 100.0;
+  Inp.WallAreaMm2 := 100000.0;
+  Inp.PressureArPa := 0.0;
+  MaxJump := 0.0;
+  PrevVp := 0.0;
+  for I := 0 to 30 do
+  begin
+    VStep := 8.0 + 0.5 * I;
+    Inp.BiasV := VStep;
+    ResCurr := SolveBipolarSheath(Inp, 1.0e13, 91000 + UInt64(I));
+    if I > 0 then
+      MaxJump := Max(MaxJump, Abs(ResCurr.EffectiveVpV - PrevVp));
+    PrevVp := ResCurr.EffectiveVpV;
+    ResPrev := ResCurr;
+  end;
+  Assert.IsTrue(ResPrev.EffectiveVpV > 15.0);
+  Assert.IsTrue(MaxJump < 0.75,
+    Format('Vp discontinuity %.3f V per 0.5 V step across Vp0', [MaxJump]));
+
+  Inp.HolderAreaMm2 := 2500.0;
+  Inp.WallAreaMm2 := 400000.0;
+  Inp.BiasV := 50.0;
+  ResDef := SolveBipolarSheath(Inp, 1.0e13, 91050);
+  Assert.IsTrue(sfGlobalAnodeLock in ResDef.Flags);
+  Assert.IsTrue((ResDef.SheathDropV >= 0.05) and (ResDef.SheathDropV <= 1.0),
+    Format('Default project anode-locked SheathDropV=%.3f V outside [0.05, 1.0] V', [ResDef.SheathDropV]));
+
+  InpIns40 := MakeBaseInput;
+  InpIns40.IsInsulating := True;
+  InpIns40.SubThicknessMm := 0.5;
+  InpIns40.SubEpsilonR := 4.6;
+  InpIns40.BiasMode := bmPulsedDC;
+  InpIns40.BiasV := -100.0;
+  InpIns40.BiasOffV := 40.0;
+  InpIns40.BiasDuty := 0.5;
+  InpIns40.BiasFreqKHz := 40.0;
+  InpIns40.PressureArPa := 0.0;
+  ResIns40 := SolveBipolarSheath(InpIns40, 1.0e13, 91100);
+  Assert.IsFalse(sfElectronSheathActive in ResIns40.Flags,
+    'Insulating pulsed-DC must not enter a persistent +53 V electron sheath');
+
+  InpIns1 := InpIns40;
+  InpIns1.BiasFreqKHz := 1.0;
+  ResIns1 := SolveBipolarSheath(InpIns1, 1.0e13, 91101);
+  Assert.IsTrue(MeanIedEnergy(ResIns40) > MeanIedEnergy(ResIns1),
+    Format('40 kHz insulating pulsed-DC mean E (%.2f eV) must exceed 1 kHz (%.2f eV)',
+      [MeanIedEnergy(ResIns40), MeanIedEnergy(ResIns1)]));
+
+  InpRf := MakeBaseInput;
+  InpRf.IsInsulating := False;
+  InpRf.BiasMode := bmRF;
+  InpRf.BiasV := 100.0;
+  InpRf.BiasFreqKHz := 13560.0;
+  InpRf.PressureArPa := 0.0;
+  ResRf := SolveBipolarSheath(InpRf, 1.0e13, 91200);
+  ExpectedSurfV := ComputeFloatingPotentialV(InpRf.PlasmaVp0V, InpRf.ElectronTempEv, ResRf.EffectiveIonMassAmu) -
+    InpRf.ElectronTempEv * (40.0 - 0.5 * Ln(2.0 * Pi * 40.0));
+  Assert.AreEqual(ExpectedSurfV, ResRf.EffectiveSurfV, 0.5,
+    'Conductive RF self-bias must follow Te * ln(I0(Vrf/Te))');
+  TauI := 3.0 * (ResRf.SheathThicknessMm * 1.0e-3) /
+    Sqrt((2.0 * E_CHARGE_C * ResRf.SheathDropV) / (ResRf.EffectiveIonMassAmu * AMU_KG));
+  ExpectedDeltaE := (8.0 * 100.0) / (2.0 * Pi * 13560.0e3 * TauI);
+  Assert.AreEqual(ExpectedDeltaE, ResRf.RfBimodalWidthEv, ExpectedDeltaE * 0.02);
+
+  InpMix := MakeBaseInput;
+  InpMix.BiasMode := bmDC;
+  InpMix.BiasV := -120.0;
+  InpMix.PressureArPa := MTorrToPa(8.0);
+  InpMix.MetalIonFrac := 0.15;
+  ResMix := SolveBipolarSheath(InpMix, 1.0e13, 91300);
+  MPlusPeakFrac := 0.0;
+  ArPlusPeakFrac := 0.0;
+  for I := 0 to High(ResMix.IonIedBinsEv) do
+    if (ResMix.IonIedBinsEv[I] >= 133.0) and (ResMix.IonIedBinsEv[I] <= 137.0) then
+    begin
+      MPlusPeakFrac := MPlusPeakFrac + ResMix.SpeciesIedWeights[1][I];
+      ArPlusPeakFrac := ArPlusPeakFrac + ResMix.SpeciesIedWeights[0][I];
+    end;
+  Assert.IsTrue(MPlusPeakFrac > 0.99,
+    Format('M+ species IED must stay collisionless (>0.99), got %.4f', [MPlusPeakFrac]));
+  Assert.IsTrue(ArPlusPeakFrac < 0.85,
+    Format('Ar+ species IED at 8 mTorr must show CX attenuation (<0.85), got %.4f', [ArPlusPeakFrac]));
+
+  InpPulse := MakeBaseInput;
+  InpPulse.IsInsulating := False;
+  InpPulse.BiasMode := bmPulsedDC;
+  InpPulse.BiasV := -100.0;
+  InpPulse.BiasOffV := 5.0;
+  InpPulse.BiasDuty := 0.5;
+  InpPulse.PressureArPa := 0.0;
+  ResPulse := SolveBipolarSheath(InpPulse, 1.0e13, 91400);
+  Probe := MakeSyntheticProbe(1.0e12, 50.0, 0.0, 300.0, 0.0);
+  ApplySheathToProbeEad(ResPulse, Probe);
+  IdxOminus := FindProbeSpecies(Probe, 'O-', skNegativeIon);
+  Assert.IsTrue(IdxOminus >= 0);
+  Assert.AreEqual(0.5e12, Probe.Species[IdxOminus].FluxMm2S, 5.0e10,
+    'Phase-resolved pulsed-DC must transmit 50 eV O- during the +5 V off-phase');
 end;
 
 initialization

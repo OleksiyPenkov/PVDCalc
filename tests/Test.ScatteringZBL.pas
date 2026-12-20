@@ -25,6 +25,8 @@ type
     procedure TestV3WestwoodThermalizationScaling;
     [Test]
     procedure TestMultiGasMixtureAndStrippingThreshold;
+    [Test]
+    procedure TestDiatomicTwoCenterCrossSectionRutherfordAndCmStripping;
   end;
 
 implementation
@@ -386,6 +388,34 @@ begin
   Assert.AreEqual(0.0, NegativeIonStripCrossSectionMm2('Ar+', 300.0), 1e-30);
   Assert.AreEqual(0.0, NegativeIonStripCrossSectionMm2('N', 300.0), 1e-30);
   Assert.AreEqual(0.0, NegativeIonStripCrossSectionMm2('', 300.0), 1e-30);
+end;
+
+procedure TScatteringZBLTests.TestDiatomicTwoCenterCrossSectionRutherfordAndCmStripping;
+var
+  LutO, LutO2, LutHigh: TScatteringPairLUT;
+  SigmaO, SigmaO2, BMaxA, BTestA, ChiLut, ChiRuth, EcmHigh: Double;
+begin
+  LutO := BuildScatteringLUT(14, 28.085, 8, 15.999, pmZBL, 1.0);
+  LutO2 := BuildScatteringLUT(14, 28.085, 8, 31.998, pmZBL, 1.0);
+  SigmaO := ComputeMomentumTransferSigmaMm2(LutO, 10.0);
+  SigmaO2 := ComputeMomentumTransferSigmaMm2(LutO2, 10.0);
+  Assert.IsTrue(SigmaO2 > SigmaO * 1.15,
+    Format('Diatomic O2 sigma_m=%.3e must exceed atomic O sigma_m=%.3e', [SigmaO2, SigmaO]));
+
+  LutHigh := BuildScatteringLUT(14, 28.085, 18, 39.948, pmZBL, 0.5);
+  EcmHigh := 1000.0;
+  BMaxA := LutHigh.BMaxAtEnergyAngstrom(EcmHigh);
+  BTestA := 0.2 * BMaxA;
+  ChiLut := LutHigh.LookupChiRad(EcmHigh, BTestA / BMaxA);
+  ChiRuth := 2.0 * ArcTan((14.0 * 18.0 * 14.399645478) / (2.0 * EcmHigh * BTestA));
+  Assert.IsTrue((ChiLut > 0.0) and (ChiLut < ChiRuth),
+    Format('Screened ZBL deflection %.4f rad must stay positive and below unscreened Rutherford %.4f rad',
+      [ChiLut, ChiRuth]));
+
+  Assert.AreEqual(0.0, NegativeIonStripCrossSectionMm2('O-', 2.0, 39.948), 1.0e-30,
+    'O- at 2.0 eV lab on Ar has E_cm=1.43 eV < 1.46 eV detachment threshold');
+  Assert.IsTrue(NegativeIonStripCrossSectionMm2('O-', 3.0, 39.948) > 0.0,
+    'O- at 3.0 eV lab on Ar has E_cm=2.14 eV > 1.46 eV detachment threshold');
 end;
 
 initialization

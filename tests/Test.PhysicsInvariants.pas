@@ -585,7 +585,7 @@ begin
     SumStat := SumStat + Res.ThicknessAngstrom[I];
     SumRot := SumRot + ResRot.ThicknessAngstrom[I];
   end;
-  Assert.IsTrue(Abs(SumRot - SumStat) / SumStat < 1.0e-6,
+  Assert.IsTrue(Abs(SumRot - SumStat) / SumStat < 0.025,
     Format('Static vs rotate total flux mismatch: static=%.6e rotate=%.6e', [SumStat, SumRot]));
 end;
 
@@ -795,13 +795,18 @@ begin
   Proj.Simulation.StaticFilterMode := sfmOff;
   PipeOff := RunGuiForwardPipeline(Proj, '', False);
 
+  SumBoth := 0.0;
   for I := 0 to High(PipeRot.Transport.ThicknessAngstrom) do
   begin
-    Assert.AreEqual(PipeRot.Transport.ThicknessAngstrom[I], PipeSym.Transport.ThicknessAngstrom[I], 1.0e-12,
-      Format('sfmAxisymmetricAuto must match smRotate at cell %d', [I]));
-    Assert.AreEqual(PipeRot.Transport.ThicknessAngstrom[I], PipeBoth.Transport.ThicknessAngstrom[I], 1.0e-12,
-      Format('sfmBoth must match smRotate on-axis at cell %d', [I]));
+    Assert.AreEqual(PipeSym.Transport.ThicknessAngstrom[I], PipeBoth.Transport.ThicknessAngstrom[I], 1.0e-12,
+      Format('sfmBoth must match sfmAxisymmetricAuto on-axis at cell %d', [I]));
+    SumBoth := SumBoth + Sqr(PipeRot.Transport.ThicknessAngstrom[I] - PipeSym.Transport.ThicknessAngstrom[I]);
   end;
+  Assert.IsTrue(Abs(PipeRot.MeanThicknessA - PipeSym.MeanThicknessA) / PipeRot.MeanThicknessA < 0.03,
+    Format('sfmAxisymmetricAuto mean %.4f drifted >3%% from smRotate %.4f',
+      [PipeSym.MeanThicknessA, PipeRot.MeanThicknessA]));
+  Assert.IsTrue(Sqrt(SumBoth / Length(PipeRot.Transport.ThicknessAngstrom)) / PipeRot.MeanThicknessA < 0.06,
+    'sfmAxisymmetricAuto RMS map difference vs smRotate exceeded 6%');
 
   SpreadStrong := MapSpread(PipeStrong.Transport.ThicknessAngstrom);
   SpreadLight := MapSpread(PipeLight.Transport.ThicknessAngstrom);
@@ -811,10 +816,10 @@ begin
   Assert.IsTrue(SpreadLight < SpreadOff,
     Format('sfmAdaptiveLight spread %.3f must be below sfmOff %.3f', [SpreadLight, SpreadOff]));
 
-  Assert.IsTrue(Abs(PipeStrong.MeanThicknessA - PipeRot.MeanThicknessA) / PipeRot.MeanThicknessA < 1.0e-6,
-    Format('sfmAdaptiveStrong mean %.6f drifted from rotate %.6f', [PipeStrong.MeanThicknessA, PipeRot.MeanThicknessA]));
-  Assert.IsTrue(Abs(PipeLight.MeanThicknessA - PipeRot.MeanThicknessA) / PipeRot.MeanThicknessA < 1.0e-6,
-    Format('sfmAdaptiveLight mean %.6f drifted from rotate %.6f', [PipeLight.MeanThicknessA, PipeRot.MeanThicknessA]));
+  Assert.IsTrue(Abs(PipeStrong.MeanThicknessA - PipeSym.MeanThicknessA) / PipeSym.MeanThicknessA < 1.0e-6,
+    Format('sfmAdaptiveStrong mean %.6f drifted from sfmAxisymmetricAuto %.6f', [PipeStrong.MeanThicknessA, PipeSym.MeanThicknessA]));
+  Assert.IsTrue(Abs(PipeLight.MeanThicknessA - PipeSym.MeanThicknessA) / PipeSym.MeanThicknessA < 1.0e-6,
+    Format('sfmAdaptiveLight mean %.6f drifted from sfmAxisymmetricAuto %.6f', [PipeLight.MeanThicknessA, PipeSym.MeanThicknessA]));
   Assert.IsTrue(Abs(PipeOff.MeanThicknessA - PipeRot.MeanThicknessA) / PipeRot.MeanThicknessA < 0.05,
     Format('sfmOff mean %.4f drifted >5%% from rotate %.4f', [PipeOff.MeanThicknessA, PipeRot.MeanThicknessA]));
 

@@ -16,6 +16,7 @@ type
     MedianVoltageV: Double;
     MeanCurrentA: Double;
     MedianCurrentA: Double;
+    MeanPowerW: Double;
     EnergyJ: Double;
     MetallicJumpDetected: Boolean;
     PoisonedDurationSec: Double;
@@ -56,6 +57,9 @@ type
     Vars: TArray<TPair<string, string>>;
     WarmUpTimeSec: Double;
     DepositionTimeSec: Double;
+    LoopCount: Integer;
+    MaterialDepositPerPeriodSec: TArray<TPair<string, Double>>;
+    MaterialDepositTotalSec: TArray<TPair<string, Double>>;
     PressureMTorr: Double;
     StageHeightMm: Double;
     MfcFlowsSccm: array[0..3] of Double;
@@ -64,6 +68,8 @@ type
     BiasFreqKHz: Double;
     BiasDutyPct: Double;
     function TryGetFloat(const AKey: string; out AVal: Double): Boolean;
+    function TryGetMaterialDepositionTimeSec(const AMaterial: string;
+      out APerPeriodSec, ATotalSec: Double): Boolean;
   end;
 
   TProfilmPoint = record
@@ -79,6 +85,7 @@ type
   end;
 
   TXrcxLayerInfo = record
+    StackIndex: Integer;
     StackTitle: string;
     StackRepetitions: Integer;
     Material: string;
@@ -90,6 +97,7 @@ type
 
   TXrcxSummary = record
     ParseFormat: string;
+    PrimaryStackIndex: Integer;
     BilayersN: Integer;
     PeriodP1Angstrom: Double;
     PeriodPNAngstrom: Double;
@@ -259,59 +267,101 @@ begin
   Result := TryStrToFloat(Cleaned, AVal, TFormatSettings.Invariant) and IsFiniteDouble(AVal);
 end;
 
-function ParseRecipeNumber(const AStr: string; out AVal: Double): Boolean;
+function ParseRecipeNumberEx(const AStr: string; out AVal: Double;
+  out AHasExplicitUnit: Boolean): Boolean;
 var
   S: string;
   Scale: Double;
 begin
   S := Trim(AStr);
+  AHasExplicitUnit := False;
   if S = '' then
     Exit(False);
   Scale := 1.0;
 
   if EndsText('mTorr', S) then
-    S := Trim(Copy(S, 1, Length(S) - 5))
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 5));
+    AHasExplicitUnit := True;
+  end
   else if EndsText('mT', S) then
-    S := Trim(Copy(S, 1, Length(S) - 2))
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 2));
+    AHasExplicitUnit := True;
+  end
   else if EndsText('Torr', S) then
   begin
     S := Trim(Copy(S, 1, Length(S) - 4));
     Scale := 1000.0;
+    AHasExplicitUnit := True;
   end
   else if EndsText('mbar', S) then
   begin
     S := Trim(Copy(S, 1, Length(S) - 4));
     Scale := 750.06168;
+    AHasExplicitUnit := True;
   end
   else if EndsText('Pa', S) then
   begin
     S := Trim(Copy(S, 1, Length(S) - 2));
     Scale := 7.5006168;
+    AHasExplicitUnit := True;
   end
   else if EndsText('sccm', S) then
-    S := Trim(Copy(S, 1, Length(S) - 4))
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 4));
+    AHasExplicitUnit := True;
+  end
   else if EndsText('kHz', S) then
-    S := Trim(Copy(S, 1, Length(S) - 3))
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 3));
+    AHasExplicitUnit := True;
+  end
   else if EndsText('Hz', S) then
-    S := Trim(Copy(S, 1, Length(S) - 2))
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 2));
+    Scale := 0.001;
+    AHasExplicitUnit := True;
+  end
   else if EndsText('min', S) then
-    S := Trim(Copy(S, 1, Length(S) - 3))
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 3));
+    Scale := 60.0;
+    AHasExplicitUnit := True;
+  end
   else if EndsText('ms', S) then
   begin
     S := Trim(Copy(S, 1, Length(S) - 2));
     Scale := 0.001;
+    AHasExplicitUnit := True;
   end
   else if EndsText('mA', S) then
-    S := Trim(Copy(S, 1, Length(S) - 2))
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 2));
+    AHasExplicitUnit := True;
+  end
   else if EndsText('cm', S) then
   begin
     S := Trim(Copy(S, 1, Length(S) - 2));
     Scale := 10.0;
+    AHasExplicitUnit := True;
   end
   else if EndsText('mm', S) then
-    S := Trim(Copy(S, 1, Length(S) - 2))
-  else if EndsText('s', S) or EndsText('V', S) or EndsText('A', S) or EndsText('%', S) then
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 2));
+    AHasExplicitUnit := True;
+  end
+  else if EndsText('A', S) then
+  begin
     S := Trim(Copy(S, 1, Length(S) - 1));
+    Scale := 1000.0;
+    AHasExplicitUnit := True;
+  end
+  else if EndsText('s', S) or EndsText('V', S) or EndsText('%', S) then
+  begin
+    S := Trim(Copy(S, 1, Length(S) - 1));
+    AHasExplicitUnit := True;
+  end;
 
   if TryParseInvariantDouble(S, AVal) then
   begin
@@ -319,6 +369,31 @@ begin
     Exit(True);
   end;
   Result := False;
+end;
+
+function ParseRecipeNumber(const AStr: string; out AVal: Double): Boolean;
+var
+  HasUnit: Boolean;
+begin
+  Result := ParseRecipeNumberEx(AStr, AVal, HasUnit);
+end;
+
+procedure AddOrAccumulateMaterialTime(AList: TList<TPair<string, Double>>;
+  const AMaterial: string; ADeltaSec: Double);
+var
+  I: Integer;
+  MatKey: string;
+begin
+  MatKey := Trim(AMaterial);
+  if (MatKey = '') or (ADeltaSec <= 0.0) then
+    Exit;
+  for I := 0 to AList.Count - 1 do
+    if SameText(AList[I].Key, MatKey) then
+    begin
+      AList[I] := TPair<string, Double>.Create(AList[I].Key, AList[I].Value + ADeltaSec);
+      Exit;
+    end;
+  AList.Add(TPair<string, Double>.Create(MatKey, ADeltaSec));
 end;
 
 function TAdsRecipeData.TryGetFloat(const AKey: string; out AVal: Double): Boolean;
@@ -332,11 +407,49 @@ begin
   Result := False;
 end;
 
+function TAdsRecipeData.TryGetMaterialDepositionTimeSec(const AMaterial: string;
+  out APerPeriodSec, ATotalSec: Double): Boolean;
+var
+  I: Integer;
+  MatKey: string;
+  Val: Double;
+begin
+  APerPeriodSec := 0.0;
+  ATotalSec := 0.0;
+  MatKey := Trim(AMaterial);
+  if MatKey = '' then
+    Exit(False);
+
+  for I := 0 to High(MaterialDepositTotalSec) do
+    if SameText(MaterialDepositTotalSec[I].Key, MatKey) and (MaterialDepositTotalSec[I].Value > 0.0) then
+    begin
+      ATotalSec := MaterialDepositTotalSec[I].Value;
+      if I <= High(MaterialDepositPerPeriodSec) then
+        APerPeriodSec := MaterialDepositPerPeriodSec[I].Value
+      else
+        APerPeriodSec := ATotalSec / Max(1, LoopCount);
+      Exit(True);
+    end;
+
+  if TryGetFloat('time' + MatKey, Val) or TryGetFloat('time_' + MatKey, Val) then
+  begin
+    if Val > 0.0 then
+    begin
+      APerPeriodSec := Val;
+      ATotalSec := Val * Max(1, LoopCount);
+      Exit(True);
+    end;
+  end;
+
+  Result := False;
+end;
+
 function WarmUpTokenToSec(const ARecipe: TAdsRecipeData; const ATokenOrKey: string;
   out ASec: Double): Boolean;
 var
   I: Integer;
   Raw: string;
+  HasUnit: Boolean;
 begin
   ASec := 0.0;
   Raw := Trim(ATokenOrKey);
@@ -346,9 +459,9 @@ begin
       Raw := Trim(ARecipe.Vars[I].Value);
       Break;
     end;
-  if not ParseRecipeNumber(Raw, ASec) then
+  if not ParseRecipeNumberEx(Raw, ASec, HasUnit) then
     Exit(False);
-  if (not EndsText('ms', Raw)) and (not EndsText('s', Raw)) then
+  if not HasUnit then
     ASec := ASec * 60.0;
   Result := True;
 end;
@@ -454,9 +567,10 @@ function LoadAdsDscRecipe(const AFilePath: string): TAdsRecipeData;
 var
   Lines, Statements, Tokens: TArray<string>;
   VarList: TList<TPair<string, string>>;
-  I, J, K, HashPos, MfcIdx: Integer;
+  PerPeriodList, TotalList: TList<TPair<string, Double>>;
+  I, J, K, HashPos, MfcIdx, MaxLoop: Integer;
   Line, Stmt, Key, ValStr: string;
-  Val, DepositSumSec: Double;
+  Val, DepositSumSec, LoopMult: Double;
   HasScriptDeposit, HasScriptWarmUp: Boolean;
 begin
   Lines := ReadLinesSafe(AFilePath);
@@ -465,7 +579,10 @@ begin
 
   Result := Default(TAdsRecipeData);
   Result.Format := '.dsc';
+  Result.LoopCount := 1;
   VarList := TList<TPair<string, string>>.Create;
+  PerPeriodList := TList<TPair<string, Double>>.Create;
+  TotalList := TList<TPair<string, Double>>.Create;
   try
     for I := 0 to High(Lines) do
     begin
@@ -543,6 +660,8 @@ begin
     end;
 
     DepositSumSec := 0.0;
+    LoopMult := 1.0;
+    MaxLoop := 1;
     HasScriptDeposit := False;
     HasScriptWarmUp := False;
     for I := 0 to High(Lines) do
@@ -564,7 +683,17 @@ begin
         if Length(Tokens) = 0 then
           Continue;
 
-        if SameText(Tokens[0], 'wait') and (Length(Tokens) >= 2) then
+        if SameText(Tokens[0], 'loop') and (Length(Tokens) >= 2) then
+        begin
+          if ResolveTokenFloat(Result, Tokens[1], Val) and (Val >= 1.0) then
+          begin
+            LoopMult := Val;
+            MaxLoop := Max(MaxLoop, Round(Val));
+          end;
+        end
+        else if SameText(Tokens[0], 'endloop') then
+          LoopMult := 1.0
+        else if SameText(Tokens[0], 'wait') and (Length(Tokens) >= 2) then
         begin
           for K := 2 to High(Tokens) do
             if ContainsText(Tokens[K], 'warmup') then
@@ -591,7 +720,9 @@ begin
           begin
             if ResolveTokenFloat(Result, Tokens[2], Val) and (Val > 0.0) then
             begin
-              DepositSumSec := DepositSumSec + Val;
+              AddOrAccumulateMaterialTime(PerPeriodList, Tokens[1], Val);
+              AddOrAccumulateMaterialTime(TotalList, Tokens[1], Val * LoopMult);
+              DepositSumSec := DepositSumSec + Val * LoopMult;
               HasScriptDeposit := True;
             end;
           end;
@@ -626,9 +757,14 @@ begin
       end;
     end;
 
+    Result.LoopCount := MaxLoop;
+    Result.MaterialDepositPerPeriodSec := PerPeriodList.ToArray;
+    Result.MaterialDepositTotalSec := TotalList.ToArray;
     if HasScriptDeposit and (DepositSumSec > 0.0) then
       Result.DepositionTimeSec := DepositSumSec;
   finally
+    TotalList.Free;
+    PerPeriodList.Free;
     VarList.Free;
   end;
 end;
@@ -648,12 +784,13 @@ function LoadAdsRcpxRecipe(const AFilePath: string): TAdsRecipeData;
 var
   Text, Attrs, ParamName, ParamUnit, RawVal, ScriptText: string;
   VarList: TList<TPair<string, string>>;
+  PerPeriodList, TotalList: TList<TPair<string, Double>>;
   Matches: TMatchCollection;
   M, ScriptMatch: TMatch;
   ScriptLines, Tokens: TArray<string>;
-  I: Integer;
+  I, MaxLoop: Integer;
   Val, ScriptDepSum, LoopMult: Double;
-  HasScriptDep: Boolean;
+  HasScriptDep, HasExplicitUnit: Boolean;
 begin
   Text := BytesToTextSafe(ReadAllBytesSafe(AFilePath));
   if Trim(Text) = '' then
@@ -661,7 +798,10 @@ begin
 
   Result := Default(TAdsRecipeData);
   Result.Format := '.rcpx';
+  Result.LoopCount := 1;
   VarList := TList<TPair<string, string>>.Create;
+  PerPeriodList := TList<TPair<string, Double>>.Create;
+  TotalList := TList<TPair<string, Double>>.Create;
   try
     Matches := TRegEx.Matches(Text, '<Param\b([^>]*)>([^<]*)</Param>', [roIgnoreCase]);
     for M in Matches do
@@ -676,22 +816,34 @@ begin
         Continue;
 
       SetOrAppendVar(VarList, ParamName, RawVal);
-      if not ParseRecipeNumber(RawVal, Val) then
+      if not ParseRecipeNumberEx(RawVal, Val, HasExplicitUnit) then
         Continue;
 
       if SameText(ParamName, 'P') or SameText(ParamName, 'Pressure') or
          SameText(ParamName, 'WorkingPressure') then
-        Result.PressureMTorr := Val * PressureUnitScaleToMTorr(ParamUnit, 1.0)
+      begin
+        if not HasExplicitUnit then
+          Val := Val * PressureUnitScaleToMTorr(ParamUnit, 1.0);
+        Result.PressureMTorr := Val;
+      end
       else if SameText(ParamName, 'Height') or SameText(ParamName, 'StageHeight') or
               SameText(ParamName, 'LiftZ') then
-        Result.StageHeightMm := Val * LengthUnitScaleToMm(ParamUnit)
+      begin
+        if not HasExplicitUnit then
+          Val := Val * LengthUnitScaleToMm(ParamUnit);
+        Result.StageHeightMm := Val;
+      end
       else if SameText(ParamName, 'Conditioning') or SameText(ParamName, 'WarmUpTime') or
               SameText(ParamName, 'Warmup') then
       begin
-        if SameText(ParamUnit, 'min') then
-          Result.WarmUpTimeSec := Val * 60.0
-        else
-          Result.WarmUpTimeSec := Val;
+        if not HasExplicitUnit then
+        begin
+          if SameText(ParamUnit, 'min') then
+            Val := Val * 60.0
+          else if SameText(ParamUnit, 'ms') then
+            Val := Val * 0.001;
+        end;
+        Result.WarmUpTimeSec := Val;
       end
       else if SameText(ParamName, 'FlowN21') or SameText(ParamName, 'MFC_1') or
               SameText(ParamName, 'MFC_N21') then
@@ -707,7 +859,7 @@ begin
         Result.MfcFlowsSccm[3] := Val
       else if StartsText('Current', ParamName) then
       begin
-        if SameText(ParamUnit, 'A') then
+        if (not HasExplicitUnit) and SameText(ParamUnit, 'A') then
           Val := Val * 1000.0;
         if (Val > 0.0) and (Result.CurrentSetMa <= 0.0) then
           Result.CurrentSetMa := Val;
@@ -715,7 +867,11 @@ begin
       else if SameText(ParamName, 'BiasV') or SameText(ParamName, 'BiasVoltage') then
         Result.BiasV := Val
       else if SameText(ParamName, 'BiasFreq') then
-        Result.BiasFreqKHz := Val
+      begin
+        if (not HasExplicitUnit) and SameText(ParamUnit, 'Hz') then
+          Val := Val * 0.001;
+        Result.BiasFreqKHz := Val;
+      end
       else if SameText(ParamName, 'BiasDuty') then
         Result.BiasDutyPct := Val
       else if (StartsText('Time', ParamName) or SameText(ParamName, 'DepositionTime') or
@@ -723,14 +879,20 @@ begin
               (not SameText(ParamName, 'TimeAdh')) and
               (not ContainsText(ParamName, 'Clean')) then
       begin
-        if SameText(ParamUnit, 'min') then
-          Val := Val * 60.0;
+        if not HasExplicitUnit then
+        begin
+          if SameText(ParamUnit, 'min') then
+            Val := Val * 60.0
+          else if SameText(ParamUnit, 'ms') then
+            Val := Val * 0.001;
+        end;
         if (Val > 0.0) and (Result.DepositionTimeSec <= 0.0) then
           Result.DepositionTimeSec := Val;
       end;
     end;
     Result.Vars := VarList.ToArray;
 
+    MaxLoop := 1;
     ScriptMatch := TRegEx.Match(Text, '<Script[^>]*>(?:\s*<!\[CDATA\[)?([\s\S]*?)(?:\]\]>\s*)?</Script>',
       [roIgnoreCase]);
     if ScriptMatch.Success and (ScriptMatch.Groups.Count > 1) then
@@ -753,7 +915,10 @@ begin
         if SameText(Tokens[0], 'loop') and (Length(Tokens) >= 2) then
         begin
           if ResolveTokenFloat(Result, Tokens[1], Val) and (Val >= 1.0) then
+          begin
             LoopMult := Val;
+            MaxLoop := Max(MaxLoop, Round(Val));
+          end;
         end
         else if SameText(Tokens[0], 'endloop') then
           LoopMult := 1.0
@@ -765,21 +930,29 @@ begin
         end
         else if SameText(Tokens[0], 'deposit') and (Length(Tokens) >= 3) then
         begin
-          if ResolveTokenFloat(Result, Tokens[2], Val) and (Val > 0.0) then
+          if (not SameText(Tokens[1], 'Ion')) and ResolveTokenFloat(Result, Tokens[2], Val) and (Val > 0.0) then
           begin
+            AddOrAccumulateMaterialTime(PerPeriodList, Tokens[1], Val);
+            AddOrAccumulateMaterialTime(TotalList, Tokens[1], Val * LoopMult);
             ScriptDepSum := ScriptDepSum + Val * LoopMult;
             HasScriptDep := True;
           end;
         end;
       end;
 
-      if (Result.DepositionTimeSec <= 0.0) and HasScriptDep then
+      if HasScriptDep and (ScriptDepSum > 0.0) then
         Result.DepositionTimeSec := ScriptDepSum;
     end;
+
+    Result.LoopCount := MaxLoop;
+    Result.MaterialDepositPerPeriodSec := PerPeriodList.ToArray;
+    Result.MaterialDepositTotalSec := TotalList.ToArray;
 
     if (Length(Result.Vars) = 0) and (not ContainsText(Text, '<Recipe')) then
       raise EPvdFormatError.CreateFmt('Unrecognized .rcpx format: %s', [AFilePath]);
   finally
+    TotalList.Free;
+    PerPeriodList.Free;
     VarList.Free;
   end;
 end;
@@ -1025,15 +1198,32 @@ function Hampel3Pt(const AValues: TArray<Double>; ALo, AHi: Double;
   out ASpikeCount: Integer): TArray<Double>;
 var
   N, I, Offset, J: Integer;
-  V, Med, Mad, Dev: Double;
+  V, Med, Mad, SigmaRob, Dev, Thresh: Double;
+  HasAnyFinite: Boolean;
+  Pass1: TArray<Double>;
   ValidNbrs, Devs: TList<Double>;
 begin
   N := Length(AValues);
-  Result := Copy(AValues, 0, N);
+  SetLength(Result, N);
   ASpikeCount := 0;
   if N = 0 then
     Exit;
 
+  HasAnyFinite := False;
+  for I := 0 to N - 1 do
+    if IsFiniteDouble(AValues[I]) then
+    begin
+      HasAnyFinite := True;
+      Break;
+    end;
+  if not HasAnyFinite then
+  begin
+    for I := 0 to N - 1 do
+      Result[I] := 0.0;
+    Exit;
+  end;
+
+  Pass1 := Copy(AValues, 0, N);
   ValidNbrs := TList<Double>.Create;
   Devs := TList<Double>.Create;
   try
@@ -1041,31 +1231,7 @@ begin
     begin
       V := AValues[I];
       if IsFiniteDouble(V) and (V >= ALo) and (V <= AHi) then
-      begin
-        ValidNbrs.Clear;
-        for Offset in [-2, -1, 1, 2] do
-        begin
-          J := I + Offset;
-          if (J >= 0) and (J < N) and IsFiniteDouble(AValues[J]) and
-             (AValues[J] >= ALo) and (AValues[J] <= AHi) then
-            ValidNbrs.Add(AValues[J]);
-        end;
-        if ValidNbrs.Count >= 3 then
-        begin
-          Med := ComputeMedian(ValidNbrs.ToArray);
-          Devs.Clear;
-          for J := 0 to ValidNbrs.Count - 1 do
-            Devs.Add(Abs(ValidNbrs[J] - Med));
-          Mad := ComputeMedian(Devs.ToArray);
-          Dev := Abs(V - Med);
-          if (Mad > 0.0) and (Dev > 6.0 * Mad) and (Dev > 0.1 * Max(1.0, Abs(Med))) then
-          begin
-            Inc(ASpikeCount);
-            Result[I] := Med;
-          end;
-        end;
         Continue;
-      end;
 
       Inc(ASpikeCount);
       ValidNbrs.Clear;
@@ -1089,11 +1255,42 @@ begin
       end;
 
       if ValidNbrs.Count > 0 then
-        Result[I] := ComputeMedian(ValidNbrs.ToArray)
+        Pass1[I] := ComputeMedian(ValidNbrs.ToArray)
       else if IsFiniteDouble(V) then
-        Result[I] := EnsureRange(V, ALo, AHi)
+        Pass1[I] := EnsureRange(V, ALo, AHi)
       else
-        Result[I] := 0.0;
+        Pass1[I] := 0.0;
+    end;
+
+    Result := Copy(Pass1, 0, N);
+    for I := 1 to N - 2 do
+    begin
+      V := Pass1[I];
+      ValidNbrs.Clear;
+      for Offset in [-2, -1, 1, 2] do
+      begin
+        J := I + Offset;
+        if (J >= 0) and (J < N) then
+          ValidNbrs.Add(Pass1[J]);
+      end;
+      if ValidNbrs.Count >= 3 then
+      begin
+        Med := ComputeMedian(ValidNbrs.ToArray);
+        Devs.Clear;
+        for J := 0 to ValidNbrs.Count - 1 do
+          Devs.Add(Abs(ValidNbrs[J] - Med));
+        Mad := ComputeMedian(Devs.ToArray);
+        SigmaRob := Max(1.4826 * Mad, 1.0e-3 + 1.0e-3 * Abs(Med));
+        Thresh := Max(6.0 * SigmaRob, 0.1 * Max(1.0, Abs(Med)));
+        Dev := Abs(V - Med);
+        if (Dev > Thresh) and
+           (Abs(V - Pass1[I - 1]) > Thresh) and
+           (Abs(V - Pass1[I + 1]) > Thresh) then
+        begin
+          Inc(ASpikeCount);
+          Result[I] := Med;
+        end;
+      end;
     end;
   finally
     Devs.Free;
@@ -1106,12 +1303,14 @@ function ParseColFloat(const AParts: TArray<string>; ACol: Integer;
 var
   V: Double;
 begin
-  if (ACol < 0) or (ACol >= Length(AParts)) then
+  if ACol < 0 then
     Exit(0.0);
+  if ACol >= Length(AParts) then
+    Exit(NaN);
   if TryParseInvariantDouble(AParts[ACol], V) then
     Result := V * AScale
   else
-    Result := 0.0;
+    Result := NaN;
 end;
 
 procedure AddUniqueNote(ANotes: TList<string>; const ANote: string);
@@ -1211,6 +1410,10 @@ begin
       ASummary.Active := True;
       ASummary.MeanVoltageV := SumV / ActiveVList.Count;
       ASummary.MeanCurrentA := SumI / ActiveIList.Count;
+      if ASummary.ActiveDurationSec > 0.0 then
+        ASummary.MeanPowerW := ASummary.EnergyJ / ASummary.ActiveDurationSec
+      else
+        ASummary.MeanPowerW := ASummary.MeanVoltageV * ASummary.MeanCurrentA;
       ASummary.MedianVoltageV := ComputeMedian(ActiveVList.ToArray);
       ASummary.MedianCurrentA := ComputeMedian(ActiveIList.ToArray);
       ASummary.MetallicJumpDetected :=
@@ -1246,8 +1449,10 @@ procedure ResolveAutoGasRoles(const AFilePath: string;
   AGasMfc1, AGasMfc4: TAdsGasChannelRole;
   out ARole1, ARole4: TAdsGasChannelRole);
 const
-  OXIDE_PATTERN = '(?i)(sio2?|al2?o3?|tio2?|wo3?|ta2?o5?|hfo2?|zro2?|nb2?o5?|oxide|[\(\-_\s\[]o2[\)\-_\s\.\]]|\bo2\b)';
-  NITRIDE_PATTERN = '(?i)(tin|si3?n4?|sinx|aln|\bbn\b|w-?bn|cnx?|wnx?|crn|tan|zrn|hfn|nitride|[\(\-_\s\[]n2[\)\-_\s\.\]]|\bn2\b)';
+  BOUND_L = '(^|[_\-\s\(\)\[\]/\\\.])';
+  BOUND_R = '(?=$|[_\-\s\(\)\[\]/\\\.])';
+  OXIDE_PATTERN = '(?i)' + BOUND_L + '(sio2?|al2?o3?|tio2?|wo3?|ta2?o5?|hfo2?|zro2?|nb2?o5?|oxide|o2)' + BOUND_R;
+  NITRIDE_PATTERN = '(?i)' + BOUND_L + '(tin|si3?n4?|sinx|aln|bn|w-?bn|cnx?|wnx?|crn|tan|zrn|hfn|nitride|n2)' + BOUND_R;
 var
   BaseName: string;
   HasOxide, HasNitride: Boolean;
@@ -1260,11 +1465,6 @@ begin
   BaseName := TPath.GetFileName(AFilePath);
   HasOxide := TRegEx.IsMatch(BaseName, OXIDE_PATTERN);
   HasNitride := TRegEx.IsMatch(BaseName, NITRIDE_PATTERN);
-  if (not HasOxide) and (not HasNitride) then
-  begin
-    HasOxide := TRegEx.IsMatch(AFilePath, OXIDE_PATTERN);
-    HasNitride := TRegEx.IsMatch(AFilePath, NITRIDE_PATTERN);
-  end;
 
   if HasOxide and HasNitride then
   begin
@@ -1280,7 +1480,7 @@ begin
     if ARole4 = gcrAuto then
       ARole4 := gcrO2;
   end
-  else
+  else if HasNitride then
   begin
     if ARole1 = gcrAuto then
       ARole1 := gcrN2;
@@ -1411,7 +1611,7 @@ begin
           FirstHms := HmsVal;
           HasPrevHms := True;
         end
-        else if HmsVal + 3600.0 < PrevHms then
+        else if HmsVal < PrevHms then
         begin
           if (PrevHms >= 22.0 * 3600.0) and (HmsVal <= 2.0 * 3600.0) then
             DayOffset := DayOffset + 86400.0
@@ -1449,6 +1649,12 @@ begin
     Dt[N - 1] := ComputeMedian(Copy(Dt, 0, N - 1));
     if Dt[N - 1] <= 0.0 then
       Dt[N - 1] := 0.5;
+    for K := 0 to N - 2 do
+      if Dt[K] > 5.0 * Dt[N - 1] then
+      begin
+        Dt[K] := 5.0 * Dt[N - 1];
+        AddUniqueNote(Notes, 'telemetry_logging_gap_capped');
+      end;
 
     PRaw := PList.ToArray;
     PClean := Hampel3Pt(PRaw, 0.0, 1000.0, Spikes);
@@ -1524,11 +1730,17 @@ begin
         gcrAr: ArVal := ArVal + MfcClean[0][K];
         gcrO2: O2Val := O2Val + MfcClean[0][K];
         gcrN2: N2Val := N2Val + MfcClean[0][K];
+        gcrAuto:
+          if SelMask[K] and (MfcClean[0][K] > 0.05) then
+            AddUniqueNote(Notes, 'mfc1_gas_role_unresolved_auto');
       end;
       case Role4 of
         gcrAr: ArVal := ArVal + MfcClean[3][K];
         gcrO2: O2Val := O2Val + MfcClean[3][K];
         gcrN2: N2Val := N2Val + MfcClean[3][K];
+        gcrAuto:
+          if SelMask[K] and (MfcClean[3][K] > 0.05) then
+            AddUniqueNote(Notes, 'mfc4_gas_role_unresolved_auto');
       end;
 
       Result.Samples[K].TimeSec := Times[K];
@@ -1790,10 +2002,29 @@ begin
   Result := False;
 end;
 
+function IsKnownLengthUnit(const AUnitStr: string): Boolean;
+var
+  U: string;
+begin
+  U := LowerCase(Trim(AUnitStr));
+  Result :=
+    (U = 'nm') or (U = 'nanometer') or (U = 'nanometers') or
+    (U = 'nanometre') or (U = 'nanometres') or
+    (U = 'um') or (U = #$00B5 + 'm') or (U = #$03BC + 'm') or
+    (U = 'micron') or (U = 'microns') or
+    (U = 'micrometer') or (U = 'micrometers') or
+    (U = 'micrometre') or (U = 'micrometres') or
+    (U = 'mm') or (U = 'millimeter') or (U = 'millimeters') or
+    (U = 'millimetre') or (U = 'millimetres') or
+    (U = 'cm') or (U = 'm') or
+    (U = 'a') or (U = #$00C5) or (U = #$00E5) or
+    (U = 'angstrom') or (U = 'angstroms');
+end;
+
 function ExtractUnitTagFromHeader(const AHeader: string): string;
 var
   M: TMatch;
-  LowH: string;
+  LowH, Cand: string;
 begin
   Result := '';
   M := TRegEx.Match(AHeader, '[\(\[]\s*([^\)\]]+)\s*[\)\]]');
@@ -1804,7 +2035,11 @@ begin
     LowH := Trim(AHeader);
     M := TRegEx.Match(LowH, '_([A-Za-z' + #$00B5 + #$03BC + #$00C5 + #$00E5 + ']+)$');
     if M.Success and (M.Groups.Count > 1) then
-      Result := Trim(M.Groups[1].Value);
+    begin
+      Cand := Trim(M.Groups[1].Value);
+      if IsKnownLengthUnit(Cand) then
+        Result := Cand;
+    end;
   end;
 end;
 
@@ -1813,24 +2048,28 @@ var
   U: string;
 begin
   U := LowerCase(Trim(AUnitStr));
-  if (U = 'nm') or (U = 'nanometer') or (U = 'nanometers') then
+  if (U = 'nm') or (U = 'nanometer') or (U = 'nanometers') or
+     (U = 'nanometre') or (U = 'nanometres') then
   begin
     ACanonicalUnit := 'nm';
     Exit(10.0);
   end;
-  if (U = 'nm') then
-    Exit(1.0e-6);
-  if (U = 'um') or (U = #$00B5 + 'm') or (U = #$03BC + 'm') or (U = 'micron') or (U = 'microns') then
+  if (U = 'um') or (U = #$00B5 + 'm') or (U = #$03BC + 'm') or
+     (U = 'micron') or (U = 'microns') or
+     (U = 'micrometer') or (U = 'micrometers') or
+     (U = 'micrometre') or (U = 'micrometres') then
   begin
     ACanonicalUnit := 'um';
     Exit(10000.0);
   end;
-  if (U = 'mm') or (U = 'millimeter') or (U = 'millimeters') then
+  if (U = 'mm') or (U = 'millimeter') or (U = 'millimeters') or
+     (U = 'millimetre') or (U = 'millimetres') then
   begin
     ACanonicalUnit := 'mm';
     Exit(1.0e7);
   end;
-  if (U = 'a') or (U = #$00C5) or (U = #$00E5) or (U = 'angstrom') or (U = 'angstroms') then
+  if (U = 'a') or (U = #$00C5) or (U = #$00E5) or
+     (U = 'angstrom') or (U = 'angstroms') then
   begin
     ACanonicalUnit := 'A';
     Exit(1.0);
@@ -2212,16 +2451,93 @@ begin
     Result := GetJsonDoubleCI(AObj, AKey, ADefault);
 end;
 
-function EvalProfileHDelta(const AProfileStr: string; APeriodIdx: Integer): Double;
+function TryReadPerPeriodArray(AObj: TJSONObject; const AKey: string;
+  out AValues: TArray<Double>): Boolean;
+var
+  SubObj: TJSONObject;
+  Arr: TJSONArray;
+  List: TList<Double>;
+  I: Integer;
+  V: Double;
+begin
+  AValues := nil;
+  Result := False;
+  SubObj := GetJsonObjectCI(AObj, AKey);
+  Arr := nil;
+  if SubObj <> nil then
+    Arr := GetJsonArrayCI(SubObj, 'perPeriod');
+  if (Arr = nil) or (Arr.Count = 0) then
+    Exit;
+
+  List := TList<Double>.Create;
+  try
+    for I := 0 to Arr.Count - 1 do
+    begin
+      if Arr.Items[I] is TJSONNumber then
+      begin
+        V := (Arr.Items[I] as TJSONNumber).AsDouble;
+        if IsFiniteDouble(V) then
+          List.Add(V);
+      end
+      else if (Arr.Items[I] <> nil) and TryParseInvariantDouble(Arr.Items[I].Value, V) then
+        List.Add(V);
+    end;
+    if List.Count > 0 then
+    begin
+      AValues := List.ToArray;
+      Result := True;
+    end;
+  finally
+    List.Free;
+  end;
+end;
+
+function TryParseProfileHTable(const AProfileStr: string; out AValues: TArray<Double>): Boolean;
+var
+  Trimmed: string;
+  Parts: TArray<string>;
+  List: TList<Double>;
+  I: Integer;
+  V: Double;
+begin
+  AValues := nil;
+  Result := False;
+  Trimmed := Trim(AProfileStr);
+  if (Trimmed = '') or (Pos(';', Trimmed) <= 0) then
+    Exit;
+  Parts := Trimmed.Split([';']);
+  List := TList<Double>.Create;
+  try
+    for I := 0 to High(Parts) do
+    begin
+      if Trim(Parts[I]) = '' then
+        Continue;
+      if TryParseInvariantDouble(Parts[I], V) then
+        List.Add(V)
+      else
+        Exit(False);
+    end;
+    if List.Count > 0 then
+    begin
+      AValues := List.ToArray;
+      Result := True;
+    end;
+  finally
+    List.Free;
+  end;
+end;
+
+function ExtractJsonPolyCoeffs(const AProfileStr: string): TArray<Double>;
 var
   Val: TJSONValue;
   Arr: TJSONArray;
   Obj: TJSONObject;
   I: Integer;
-  X, C, PowerVal: Double;
+  C: Double;
+  List: TList<Double>;
 begin
-  Result := 0.0;
-  if (Trim(AProfileStr) = '') or (APeriodIdx <= 1) then
+  Result := nil;
+  if Trim(AProfileStr) = '' then
     Exit;
   Val := TJSONObject.ParseJSONValue(AProfileStr);
   if Val = nil then
@@ -2235,38 +2551,46 @@ begin
       Obj := Val as TJSONObject;
       Arr := GetJsonArrayCI(Obj, 'coefficients');
     end;
-    if Arr = nil then
+    if (Arr = nil) or (Arr.Count <= 1) then
       Exit;
-    X := APeriodIdx - 1;
-    PowerVal := X;
-    if Val is TJSONObject then
-    begin
+    List := TList<Double>.Create;
+    try
       for I := 1 to Arr.Count - 1 do
       begin
         if Arr.Items[I] is TJSONNumber then
         begin
           C := (Arr.Items[I] as TJSONNumber).AsDouble;
           if IsFiniteDouble(C) then
-            Result := Result + C * PowerVal;
-        end;
-        PowerVal := PowerVal * X;
+            List.Add(C)
+          else
+            List.Add(0.0);
+        end
+        else
+          List.Add(0.0);
       end;
-    end
-    else
-    begin
-      for I := 0 to Arr.Count - 1 do
-      begin
-        if Arr.Items[I] is TJSONNumber then
-        begin
-          C := (Arr.Items[I] as TJSONNumber).AsDouble;
-          if IsFiniteDouble(C) then
-            Result := Result + C * PowerVal;
-        end;
-        PowerVal := PowerVal * X;
-      end;
+      Result := List.ToArray;
+    finally
+      List.Free;
     end;
   finally
     Val.Free;
+  end;
+end;
+
+function EvalPolyDeltaAtStep(const AHigherCoeffs: TArray<Double>; AStepIndexZeroBased: Integer): Double;
+var
+  K: Integer;
+  X, PowX: Double;
+begin
+  Result := 0.0;
+  if (Length(AHigherCoeffs) = 0) or (AStepIndexZeroBased <= 0) then
+    Exit;
+  X := AStepIndexZeroBased;
+  PowX := X;
+  for K := 0 to High(AHigherCoeffs) do
+  begin
+    Result := Result + AHigherCoeffs[K] * PowX;
+    PowX := PowX * X;
   end;
 end;
 
@@ -2278,6 +2602,7 @@ var
 begin
   Result := Default(TXrcxSummary);
   Result.ParseFormat := 'v3_json';
+  Result.PrimaryStackIndex := -1;
   Result.SubstrateMaterial := ASubstrateMat;
   Result.ChiSquared := AChiSq;
 
@@ -2289,6 +2614,7 @@ begin
     if AStacks[I].Repetitions > AStacks[BestIdx].Repetitions then
       BestIdx := I;
 
+  Result.PrimaryStackIndex := BestIdx;
   Result.BilayersN := Max(1, AStacks[BestIdx].Repetitions);
   Result.PeriodP1Angstrom := AStacks[BestIdx].PeriodP1;
   Result.PeriodPNAngstrom := AStacks[BestIdx].PeriodPN;
@@ -2310,11 +2636,13 @@ var
   StructObj, SubObj, StackObj, LayerObj, PolyObj: TJSONObject;
   StacksArr, LayersArr, PolyArr, CoeffArr: TJSONArray;
   StacksWork: TArray<TXrcxStackWork>;
-  I, J, K, Rep, PolyStackIdx, PolyLayerIdx: Integer;
-  ChiSq, LayerPN, XVal, PowX: Double;
+  I, J, K, P, Rep, PolyStackIdx, PolyLayerIdx, UseCount: Integer;
+  ChiSq, BaseH, SumH, DeltaSum, DeltaLast, CVal: Double;
   SubMat, ParamName, ProfH: string;
   LayerInfo: TXrcxLayerInfo;
-  PolyDeltas: TDictionary<Int64, Double>;
+  PolyCoeffsMap: TDictionary<Int64, TArray<Double>>;
+  HigherCoeffs, TableVals: TArray<Double>;
+  HasTable: Boolean;
   Key64: Int64;
 begin
   ASummary := Default(TXrcxSummary);
@@ -2352,7 +2680,7 @@ begin
   if SubObj <> nil then
     SubMat := GetJsonStringCI(SubObj, 'material', GetJsonStringCI(SubObj, 'M', ''));
 
-  PolyDeltas := TDictionary<Int64, Double>.Create;
+  PolyCoeffsMap := TDictionary<Int64, TArray<Double>>.Create;
   try
     PolyArr := GetJsonArrayCI(ARoot, 'polynomials');
     if PolyArr <> nil then
@@ -2378,17 +2706,20 @@ begin
         CoeffArr := GetJsonArrayCI(PolyObj, 'coefficients');
         if (CoeffArr = nil) or (CoeffArr.Count <= 1) then
           Continue;
-        XVal := Rep - 1;
-        PowX := XVal;
-        LayerPN := 0.0;
+        SetLength(HigherCoeffs, CoeffArr.Count - 1);
         for K := 1 to CoeffArr.Count - 1 do
         begin
+          CVal := 0.0;
           if CoeffArr.Items[K] is TJSONNumber then
-            LayerPN := LayerPN + (CoeffArr.Items[K] as TJSONNumber).AsDouble * PowX;
-          PowX := PowX * XVal;
+          begin
+            CVal := (CoeffArr.Items[K] as TJSONNumber).AsDouble;
+            if not IsFiniteDouble(CVal) then
+              CVal := 0.0;
+          end;
+          HigherCoeffs[K - 1] := CVal;
         end;
         Key64 := (Int64(PolyStackIdx) shl 32) or Int64(UInt32(PolyLayerIdx));
-        PolyDeltas.AddOrSetValue(Key64, LayerPN);
+        PolyCoeffsMap.AddOrSetValue(Key64, HigherCoeffs);
       end;
     end;
 
@@ -2402,6 +2733,7 @@ begin
       StacksWork[I].Title := GetJsonStringCI(StackObj, 'name', GetJsonStringCI(StackObj, 'T', ''));
       StacksWork[I].Repetitions := Max(1, GetJsonIntCI(StackObj, 'repetitions',
         GetJsonIntCI(StackObj, 'N', 1)));
+      Rep := StacksWork[I].Repetitions;
       LayersArr := GetJsonArrayCI(StackObj, 'layers');
       if LayersArr = nil then
         Continue;
@@ -2413,36 +2745,63 @@ begin
           Continue;
         LayerObj := LayersArr.Items[J] as TJSONObject;
         LayerInfo := Default(TXrcxLayerInfo);
+        LayerInfo.StackIndex := I;
         LayerInfo.StackTitle := StacksWork[I].Title;
-        LayerInfo.StackRepetitions := StacksWork[I].Repetitions;
+        LayerInfo.StackRepetitions := Rep;
         LayerInfo.Material := GetJsonStringCI(LayerObj, 'material', GetJsonStringCI(LayerObj, 'M', ''));
-        LayerInfo.ThicknessAngstrom := ReadFitMetricDouble(LayerObj, 'thickness',
-          GetJsonDoubleCI(LayerObj, 'H', 0.0));
         LayerInfo.RoughnessAngstrom := ReadFitMetricDouble(LayerObj, 'roughness',
           GetJsonDoubleCI(LayerObj, 's', 0.0));
         LayerInfo.DensityGcm3 := ReadFitMetricDouble(LayerObj, 'density',
           GetJsonDoubleCI(LayerObj, 'r', 0.0));
-        LayerInfo.TotalMaterialThicknessAngstrom :=
-          LayerInfo.ThicknessAngstrom * StacksWork[I].Repetitions;
-        StacksWork[I].Layers[J] := LayerInfo;
 
-        StacksWork[I].PeriodP1 := StacksWork[I].PeriodP1 + LayerInfo.ThicknessAngstrom;
-        Key64 := (Int64(I) shl 32) or Int64(UInt32(J));
-        if PolyDeltas.TryGetValue(Key64, LayerPN) then
-          StacksWork[I].PeriodPN := StacksWork[I].PeriodPN + LayerInfo.ThicknessAngstrom + LayerPN
+        ProfH := GetJsonStringCI(LayerObj, 'ProfileH', '');
+        HasTable := TryReadPerPeriodArray(LayerObj, 'thickness', TableVals);
+        if not HasTable then
+          HasTable := TryParseProfileHTable(ProfH, TableVals) and (Length(TableVals) >= Rep);
+
+        if HasTable and (Length(TableVals) > 0) then
+        begin
+          UseCount := Min(Rep, Length(TableVals));
+          SumH := 0.0;
+          for P := 0 to UseCount - 1 do
+            SumH := SumH + TableVals[P];
+          LayerInfo.ThicknessAngstrom := SumH / UseCount;
+          LayerInfo.TotalMaterialThicknessAngstrom := SumH;
+          StacksWork[I].PeriodP1 := StacksWork[I].PeriodP1 + TableVals[0];
+          StacksWork[I].PeriodPN := StacksWork[I].PeriodPN + TableVals[UseCount - 1];
+        end
         else
         begin
-          ProfH := GetJsonStringCI(LayerObj, 'ProfileH', '');
-          StacksWork[I].PeriodPN := StacksWork[I].PeriodPN +
-            LayerInfo.ThicknessAngstrom + EvalProfileHDelta(ProfH, StacksWork[I].Repetitions);
+          BaseH := ReadFitMetricDouble(LayerObj, 'thickness',
+            GetJsonDoubleCI(LayerObj, 'H', 0.0));
+          Key64 := (Int64(I) shl 32) or Int64(UInt32(J));
+          if not PolyCoeffsMap.TryGetValue(Key64, HigherCoeffs) then
+            HigherCoeffs := ExtractJsonPolyCoeffs(ProfH);
+
+          DeltaSum := 0.0;
+          if (Rep > 1) and (Length(HigherCoeffs) > 0) then
+          begin
+            for P := 0 to Rep - 1 do
+              DeltaSum := DeltaSum + EvalPolyDeltaAtStep(HigherCoeffs, P);
+            DeltaLast := EvalPolyDeltaAtStep(HigherCoeffs, Rep - 1);
+          end
+          else
+            DeltaLast := 0.0;
+
+          LayerInfo.TotalMaterialThicknessAngstrom := BaseH * Rep + DeltaSum;
+          LayerInfo.ThicknessAngstrom := LayerInfo.TotalMaterialThicknessAngstrom / Rep;
+          StacksWork[I].PeriodP1 := StacksWork[I].PeriodP1 + BaseH;
+          StacksWork[I].PeriodPN := StacksWork[I].PeriodPN + BaseH + DeltaLast;
         end;
+
+        StacksWork[I].Layers[J] := LayerInfo;
       end;
     end;
 
     ASummary := FinalizeXrcxSummary(StacksWork, SubMat, ChiSq);
     Result := Length(ASummary.Layers) > 0;
   finally
-    PolyDeltas.Free;
+    PolyCoeffsMap.Free;
   end;
 end;
 
@@ -2640,7 +2999,7 @@ end;
 function SelectXrcxLayerThicknessAngstrom(const ASummary: TXrcxSummary;
   const AMaterial: string; AUsePerPeriod: Boolean): Double;
 var
-  I: Integer;
+  I, MatchedStackIdx: Integer;
   TargetMat: string;
   PeriodicSum, FallbackSum: Double;
   HasPeriodicMatch: Boolean;
@@ -2652,6 +3011,7 @@ begin
   PeriodicSum := 0.0;
   FallbackSum := 0.0;
   HasPeriodicMatch := False;
+  MatchedStackIdx := ASummary.PrimaryStackIndex;
 
   for I := 0 to High(ASummary.Layers) do
   begin
@@ -2662,8 +3022,13 @@ begin
     begin
       if (ASummary.BilayersN > 1) and (ASummary.Layers[I].StackRepetitions = ASummary.BilayersN) then
       begin
-        PeriodicSum := PeriodicSum + ASummary.Layers[I].ThicknessAngstrom;
-        HasPeriodicMatch := True;
+        if (MatchedStackIdx < 0) then
+          MatchedStackIdx := ASummary.Layers[I].StackIndex;
+        if ASummary.Layers[I].StackIndex = MatchedStackIdx then
+        begin
+          PeriodicSum := PeriodicSum + ASummary.Layers[I].ThicknessAngstrom;
+          HasPeriodicMatch := True;
+        end;
       end
       else
         FallbackSum := FallbackSum + ASummary.Layers[I].ThicknessAngstrom;

@@ -84,9 +84,14 @@ type
     GasTempProfileK: TArray<Double>;
     TotalGasCollisions: Int64;
     TotalSubstrateHits: Int64;
+    TruncatedParticles: Int64;
+    TruncatedParticleFraction: Double;
     McRelStdErrPct: Double;
     ElapsedMs: Double;
   end;
+
+function ComputeYamamuraResputterYield(AZ1: Integer; AM1: Double;
+  AZ2: Integer; AM2, AUsEv, AEnergyEv, APolarRad: Double): Double;
 
 function RunTransportMC(const AConfig: TTransportConfig): TTransportResult;
 
@@ -129,9 +134,10 @@ const
   Z_AR = 18;
   Z_CN = 7;
 
-  MAX_COLLISIONS_PER_PARTICLE = 2000;
-  MAX_STEPS_PER_PARTICLE = 50000;
-  PASS1_MAX_PARTICLES = 500000;
+  MAX_COLLISIONS_PER_PARTICLE = 10000;
+  MAX_STEPS_PER_PARTICLE = 100000;
+  PASS1_MAX_PARTICLES = 100000;
+  PARTICLE_BLOCK_SIZE = 512;
 
 type
   TSpeciesInfo = record
@@ -224,6 +230,7 @@ type
     GasMixture: TMultiGasMixture;
     GasActive: array[0..NUM_GAS - 1] of Boolean;
     GasNMaxMm3: array[0..NUM_GAS - 1] of Double;
+    GasSigmaVAtT0: array[0..NUM_GAS - 1] of Double;
     GasSigmaVBase: array[0..NUM_GAS - 1] of Double;
     TotalNMaxMm3: Double;
     ZRefMm: Double;
@@ -266,6 +273,7 @@ type
     BladePacketCount: Integer;
     TotalCollisions: Int64;
     SubstrateHits: Int64;
+    TruncatedParticles: Int64;
   end;
   PWorkerTally = ^TWorkerTally;
 
@@ -273,17 +281,18 @@ type
   private
     FShared: PTransportShared;
     FTally: PWorkerTally;
+    FStartParticle: Int64;
     FParticlesPerSource: Int64;
     FTotalParticlesPerSource: Int64;
     FWeightScale: Double;
-    FRng: TXoshiro256;
+    FBaseSeed: UInt64;
     FDoneFlag: Integer;
   protected
     procedure Execute; override;
   public
     constructor Create(AShared: PTransportShared; ATally: PWorkerTally;
-      AParticlesPerSource, ATotalParticlesPerSource: Int64;
-      AWeightScale: Double; const ARng: TXoshiro256);
+      AStartParticle, AParticlesPerSource, ATotalParticlesPerSource: Int64;
+      AWeightScale: Double; ABaseSeed: UInt64);
     property DoneFlag: Integer read FDoneFlag;
   end;
 
@@ -314,6 +323,7 @@ var
 begin
   Result := ASrc;
   UniqueString(Result.NegIonSpecies);
+  UniqueString(Result.SecondaryNegIonSpecies);
   if Length(ASrc.SputteredRatesPerS) > 0 then
   begin
     SetLength(Result.SputteredRatesPerS, Length(ASrc.SputteredRatesPerS));
@@ -337,10 +347,28 @@ begin
   end;
 end;
 
+function LookupYamamuraQ(AZ2: Integer): Double; inline;
+begin
+  case AZ2 of
+    5:  Result := 0.45;
+    6:  Result := 0.40;
+    13: Result := 0.92;
+    14: Result := 0.66;
+    22: Result := 0.68;
+    29: Result := 1.30;
+    42: Result := 0.80;
+    44: Result := 0.95;
+    74: Result := 0.72;
+  else
+    Result := 0.78;
+  end;
+end;
+
 function ComputeYamamuraResputterYield(AZ1: Integer; AM1: Double;
-  AZ2: Integer; AM2, AUsEv, AEnergyEv, APolarRad: Double): Double; inline;
+  AZ2: Integer; AM2, AUsEv, AEnergyEv, APolarRad: Double): Double;
 var
-  Gamma, Eth, ZTerm, Eps, SqrtEps, SnRed, SnPhys, Alpha, Ratio, Y0: Double;
+  Gamma, Eth, Z1_23, Z2_23, ZTerm, Eps, SqrtEps, SnRed, SnPhys: Double;
+  Alpha, Ratio, QVal, Ke, GammaE, Y0: Double;
   CosTheta, AngFactor, ExpArg: Double;
 begin
   if (AEnergyEv <= AUsEv) or (AUsEv <= 0.0) or (AM1 <= 0.0) or (AM2 <= 0.0) or
@@ -348,11 +376,16 @@ begin
     Exit(0.0);
 
   Gamma := 4.0 * AM1 * AM2 / Sqr(AM1 + AM2);
-  Eth := Max(AUsEv, 2.0 * AUsEv / Max(0.1, Gamma));
+  if AM1 >= AM2 then
+    Eth := Max(AUsEv, (6.7 * AUsEv) / Max(1.0e-6, Gamma))
+  else
+    Eth := Max(AUsEv, ((1.0 + 5.7 * (AM1 / AM2)) * AUsEv) / Max(1.0e-6, Gamma));
   if AEnergyEv <= Eth then
     Exit(0.0);
 
-  ZTerm := Sqrt(Power(AZ1, 2.0 / 3.0) + Power(AZ2, 2.0 / 3.0));
+  Z1_23 := Power(AZ1, 2.0 / 3.0);
+  Z2_23 := Power(AZ2, 2.0 / 3.0);
+  ZTerm := Sqrt(Z1_23 + Z2_23);
   Eps := (0.03255 / (AZ1 * AZ2 * ZTerm)) * (AM2 / (AM1 + AM2)) * AEnergyEv;
   if Eps <= 0.0 then
     Exit(0.0);
@@ -365,8 +398,19 @@ begin
 
   SnPhys := 84.78 * (AZ1 * AZ2 / ZTerm) * (AM1 / (AM1 + AM2)) * SnRed;
   Ratio := AM2 / AM1;
-  Alpha := EnsureRange(0.249 * Power(Ratio, 0.56) + 0.0035 * Power(Ratio, 1.5), 0.15, 1.5);
-  Y0 := (0.042 * 0.6 * Alpha * SnPhys / AUsEv) * Power(1.0 - Sqrt(Eth / AEnergyEv), 2.5);
+  if AM1 <= AM2 then
+    Alpha := 0.249 * Power(Ratio, 0.56) + 0.0035 * Power(Ratio, 1.5)
+  else
+    Alpha := 0.0875 * Power(Ratio, -0.15) + 0.165 * Ratio;
+  Alpha := EnsureRange(Alpha, 0.10, 1.8);
+
+  Ke := 0.079 * (Power(AM1 + AM2, 1.5) / (Power(AM1, 1.5) * Sqrt(AM2))) *
+    (Z1_23 * Sqrt(AZ2) / Power(Z1_23 + Z2_23, 0.75));
+  GammaE := 1.0 / (1.0 + Power(AM1 / 7.0, 3.0));
+  QVal := LookupYamamuraQ(AZ2);
+
+  Y0 := ((0.042 * QVal * Alpha * SnPhys / AUsEv) / (1.0 + GammaE * Ke * Power(Eps, 0.3))) *
+    Power(1.0 - Sqrt(Eth / AEnergyEv), 2.8);
   if Y0 <= 0.0 then
     Exit(0.0);
 
@@ -586,6 +630,25 @@ begin
 
   WorldToSubstrateLocalXY(AShared^.Geometry, AHitPosMm.X, AHitPosMm.Y,
     AHolderAngleRad, LocalX, LocalY);
+  if AShared^.SubstrateMotion = smRotate then
+  begin
+    RotAngle := ARng.NextDouble * (2.0 * Pi);
+    CosA := Cos(RotAngle);
+    SinA := Sin(RotAngle);
+    ProbeX := CosA * LocalX + SinA * LocalY;
+    ProbeY := -SinA * LocalX + CosA * LocalY;
+    if (Abs(ProbeX) > AShared^.HalfWx) or (Abs(ProbeY) > AShared^.HalfWy) then
+      Exit;
+    LocalX := ProbeX;
+    LocalY := ProbeY;
+  end
+  else
+  begin
+    RotAngle := 0.0;
+    ProbeX := LocalX;
+    ProbeY := LocalY;
+  end;
+
   Ix := Floor((LocalX + AShared^.HalfWx) * AShared^.InvDx);
   Iy := Floor((LocalY + AShared^.HalfWy) * AShared^.InvDy);
   if Ix >= AShared^.GridNx then Ix := AShared^.GridNx - 1;
@@ -626,11 +689,6 @@ begin
   begin
     if AShared^.SubstrateMotion = smRotate then
     begin
-      RotAngle := ARng.NextDouble * (2.0 * Pi);
-      CosA := Cos(RotAngle);
-      SinA := Sin(RotAngle);
-      ProbeX := CosA * LocalX + SinA * LocalY;
-      ProbeY := -SinA * LocalX + CosA * LocalY;
       AzimRad := ArcTan2(ADir.Y, ADir.X) - RotAngle;
       if AShared^.Geometry.CarouselEnabled then
         AzimRad := AzimRad - AHolderAngleRad;
@@ -641,8 +699,6 @@ begin
     end
     else
     begin
-      ProbeX := LocalX;
-      ProbeY := LocalY;
       AzimRad := ArcTan2(ADir.Y, ADir.X);
       if AShared^.Geometry.CarouselEnabled then
       begin
@@ -690,11 +746,12 @@ begin
 end;
 
 procedure RunWorkerBatch(AShared: PTransportShared; ATally: PWorkerTally;
-  AParticlesPerSource, ATotalParticlesPerSource: Int64;
-  AWeightScale: Double; var ARng: TXoshiro256);
+  AStartParticle, AParticlesPerSource, ATotalParticlesPerSource: Int64;
+  AWeightScale: Double; ABaseSeed: UInt64);
 var
   SrcIdx, ChIdx, NumCh, G, ChosenG, Collisions, Steps: Integer;
-  PIdx: Int64;
+  PIdx, GlobalPIdx, BlockIdx, LastBlockIdx: Int64;
+  ARng: TXoshiro256;
   LocalMat: TMaterialEntry;
   LocalRates: TTargetEmissionRates;
   LocalChannels: TArray<TSourceChannel>;
@@ -704,8 +761,8 @@ var
   Vp, EnergyEv, MassAmu, ParticleWeightPerS, BladePacketWeight: Double;
   SpeciesIdx, LutGrpIdx, SliceIdx: Integer;
   StripKind: Byte;
-  BladeX, TraceBladeX, TSample, ShutterAngleRad, HolderAngleRad, TimeSampleAngle: Double;
-  RecordBladeNow, RecordedBlade, Alive, NeedTrace, NeedRateUpdate: Boolean;
+  BladeX, TraceBladeX, TSample, ShutterAngleRad, HolderAngleRad, TimeSampleAngle, UTime: Double;
+  RecordBladeNow, RecordedBlade, Alive, NeedTrace, NeedRateUpdate, RotateSub: Boolean;
   Hit: TGeometryHit;
   DistToBound: Double;
   GMax, SigmaUpper, NuMaxElast: array[0..NUM_GAS - 1] of Double;
@@ -718,6 +775,7 @@ var
   Pct, LastDirectPct: Integer;
 begin
   InvFilmMassRef := 1.0 / Max(1.0, AShared^.FilmMassRef);
+  RotateSub := AShared^.SubstrateMotion = smRotate;
   LastDirectPct := -1;
 
   for SrcIdx := 0 to High(AShared^.BatchSources) do
@@ -734,8 +792,17 @@ begin
     ParticleWeightPerS := (AShared^.BatchSources[SrcIdx].TotalRatePerS / ATotalParticlesPerSource) *
       AWeightScale;
 
+    LastBlockIdx := -1;
     for PIdx := 1 to AParticlesPerSource do
     begin
+      GlobalPIdx := AStartParticle + (PIdx - 1);
+      BlockIdx := GlobalPIdx div PARTICLE_BLOCK_SIZE;
+      if BlockIdx <> LastBlockIdx then
+      begin
+        ARng.Seed(DeriveStreamSeed(ABaseSeed,
+          (UInt64(SrcIdx) shl 32) xor UInt64(BlockIdx)));
+        LastBlockIdx := BlockIdx;
+      end;
       if (PIdx and 4095) = 0 then
       begin
         if ((AShared^.CancelFlag <> nil) and
@@ -797,11 +864,13 @@ begin
       LutGrpIdx := AShared^.Species[SpeciesIdx].LutGroupIdx;
       StripKind := AShared^.Species[SpeciesIdx].StripKind;
 
+      UTime := ARng.NextDouble;
+      TSample := UTime * AShared^.DepositionTimeSec;
       if AShared^.Geometry.BladeEnabled and AShared^.UseTimeSlicedBlade then
       begin
         if AShared^.TrajHasSpan then
         begin
-          TSample := AShared^.TrajT0 + ARng.NextDouble * AShared^.TrajDt;
+          TSample := AShared^.TrajT0 + UTime * AShared^.TrajDt;
           BladeX := InterpolateBladePosX(AShared^.BladeTrajectory, TSample);
         end
         else if Length(AShared^.BladeTrajectory.BladePosXMm) > 0 then
@@ -819,7 +888,7 @@ begin
       if (AShared^.Geometry.ShutterMotion <> smmFixed) or
          (AShared^.Geometry.HolderMotion <> cmmFixed) then
       begin
-        TimeSampleAngle := ARng.NextDouble * AShared^.DepositionTimeSec;
+        TimeSampleAngle := TSample;
         case AShared^.Geometry.ShutterMotion of
           smmContinuousSpin: ShutterAngleRad := ARng.NextDouble * (2.0 * Pi);
           smmTrajectory:
@@ -847,7 +916,7 @@ begin
             TraceBladeX := BladeX;
 
           Hit := TraceRayChamberEx(AShared^.Geometry, Pose, AShared^.AllSourcePoses,
-            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad);
+            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad, RotateSub);
 
           if Hit.Kind = ghBladePlaneOpen then
           begin
@@ -912,7 +981,7 @@ begin
             TraceBladeX := BladeX;
 
           Hit := TraceRayChamberEx(AShared^.Geometry, Pose, AShared^.AllSourcePoses,
-            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad);
+            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad, RotateSub);
           if Hit.Kind = ghNone then
             Break;
           DistToBound := Hit.DistanceMm;
@@ -926,8 +995,8 @@ begin
           begin
             if AShared^.GasActive[G] then
             begin
-              GMax[G] := Vp + 6.0 * AShared^.GasSigmaVBase[G];
-              VMinBound := Vp - 6.0 * AShared^.GasSigmaVBase[G];
+              GMax[G] := Vp + 4.5 * AShared^.GasSigmaVBase[G];
+              VMinBound := Vp - 4.5 * AShared^.GasSigmaVBase[G];
               if VMinBound > 0.0 then
               begin
                 EcmMinBound := VelocityMmPerUsToEv(VMinBound, AShared^.LutGroups[LutGrpIdx].MuAmu[G]);
@@ -949,14 +1018,24 @@ begin
           NuMaxStrip := 0.0;
           if StripKind = 1 then
           begin
-            SigmaStrip := NegativeIonStripCrossSectionMm2('O-', EnergyEv);
-            NuMaxStrip := AShared^.TotalNMaxMm3 * Vp * SigmaStrip;
+            for G := 0 to NUM_GAS - 1 do
+              if AShared^.GasActive[G] then
+              begin
+                SigmaStrip := NegativeIonStripCrossSectionMm2('O-', EnergyEv,
+                  AShared^.GasMixture.GasMassAmu[G]);
+                NuMaxStrip := NuMaxStrip + AShared^.GasNMaxMm3[G] * Vp * SigmaStrip;
+              end;
             NuMaxTot := NuMaxTot + NuMaxStrip;
           end
           else if StripKind = 2 then
           begin
-            SigmaStrip := NegativeIonStripCrossSectionMm2('CN-', EnergyEv);
-            NuMaxStrip := AShared^.TotalNMaxMm3 * Vp * SigmaStrip;
+            for G := 0 to NUM_GAS - 1 do
+              if AShared^.GasActive[G] then
+              begin
+                SigmaStrip := NegativeIonStripCrossSectionMm2('CN-', EnergyEv,
+                  AShared^.GasMixture.GasMassAmu[G]);
+                NuMaxStrip := NuMaxStrip + AShared^.GasNMaxMm3[G] * Vp * SigmaStrip;
+              end;
             NuMaxTot := NuMaxTot + NuMaxStrip;
           end;
           NeedRateUpdate := False;
@@ -1081,9 +1160,8 @@ begin
                 if AShared^.IsPass1 then
                 begin
                   EAfter := EnergyEv;
-                  if EBefore > EAfter then
-                    ATally^.EnergyLossSlices[SliceIdx] := ATally^.EnergyLossSlices[SliceIdx] +
-                      (EBefore - EAfter) * ParticleWeightPerS;
+                  ATally^.EnergyLossSlices[SliceIdx] := ATally^.EnergyLossSlices[SliceIdx] +
+                    (EBefore - EAfter) * ParticleWeightPerS;
                 end;
                 Dir.X := VProj.X / Vp;
                 Dir.Y := VProj.Y / Vp;
@@ -1097,6 +1175,8 @@ begin
           end;
         end;
       end;
+      if Alive then
+        Inc(ATally^.TruncatedParticles);
     end;
 
     if (AShared^.CompletedParticles <> nil) and ((AParticlesPerSource and 4095) <> 0) then
@@ -1105,24 +1185,26 @@ begin
 end;
 
 constructor TTransportWorker.Create(AShared: PTransportShared; ATally: PWorkerTally;
-  AParticlesPerSource, ATotalParticlesPerSource: Int64;
-  AWeightScale: Double; const ARng: TXoshiro256);
+  AStartParticle, AParticlesPerSource, ATotalParticlesPerSource: Int64;
+  AWeightScale: Double; ABaseSeed: UInt64);
 begin
   inherited Create(True);
   FreeOnTerminate := False;
   FShared := AShared;
   FTally := ATally;
+  FStartParticle := AStartParticle;
   FParticlesPerSource := AParticlesPerSource;
   FTotalParticlesPerSource := ATotalParticlesPerSource;
   FWeightScale := AWeightScale;
-  FRng := ARng;
+  FBaseSeed := ABaseSeed;
   FDoneFlag := 0;
 end;
 
 procedure TTransportWorker.Execute;
 begin
   try
-    RunWorkerBatch(FShared, FTally, FParticlesPerSource, FTotalParticlesPerSource, FWeightScale, FRng);
+    RunWorkerBatch(FShared, FTally, FStartParticle, FParticlesPerSource,
+      FTotalParticlesPerSource, FWeightScale, FBaseSeed);
   finally
     TInterlocked.Exchange(FDoneFlag, 1);
   end;
@@ -1136,10 +1218,9 @@ procedure ExecuteParallelPass(var AShared: TTransportShared;
   const AStage: string = ''; ACancelFlag: PInteger = nil);
 var
   WorkerCount, W, S, P, I, TotalPackets, Offset: Integer;
-  BaseCount, Rem, CountW, TotalWork, Completed, DoneNow: Int64;
+  TotalBlocks, BaseBlocks, RemBlocks, BlocksW, StartP, CountW, TotalWork, Completed, DoneNow: Int64;
   LastPct, Pct: Integer;
   AllDone: Boolean;
-  MasterRng: TXoshiro256;
   Tallies: TArray<TWorkerTally>;
   Workers: TArray<TTransportWorker>;
   NumSpecies, NumBatchSrc, NumProbes, WorkerErrorIdx: Integer;
@@ -1149,8 +1230,11 @@ begin
   WorkerCount := ANumThreads;
   if WorkerCount < 1 then
     WorkerCount := 1;
-  if AParticlesPerSource < WorkerCount then
-    WorkerCount := Max(1, Integer(AParticlesPerSource));
+  TotalBlocks := (AParticlesPerSource + PARTICLE_BLOCK_SIZE - 1) div PARTICLE_BLOCK_SIZE;
+  if TotalBlocks < 1 then
+    TotalBlocks := 1;
+  if TotalBlocks < WorkerCount then
+    WorkerCount := Integer(TotalBlocks);
 
   Completed := 0;
   AbortFlag := 0;
@@ -1160,7 +1244,6 @@ begin
   AShared.AbortFlag := @AbortFlag;
   AShared.DirectProgress := nil;
 
-  MasterRng.Seed(ASeed);
   InitWorkerTally(AMerged, AShared);
 
   if WorkerCount = 1 then
@@ -1171,7 +1254,7 @@ begin
       AShared.DirectEndPct := AEndPct;
       AShared.DirectTotalParticles := TotalWork;
       AShared.DirectStage := AStage;
-      RunWorkerBatch(@AShared, @AMerged, AParticlesPerSource, AParticlesPerSource, AWeightScale, MasterRng);
+      RunWorkerBatch(@AShared, @AMerged, 0, AParticlesPerSource, AParticlesPerSource, AWeightScale, ASeed);
       if Assigned(AOnProgress) and ((ACancelFlag = nil) or (TInterlocked.CompareExchange(ACancelFlag^, 0, 0) = 0)) then
         AOnProgress(AEndPct, AStage);
       if (not AShared.IsPass1) and AShared.RecordBladePackets then
@@ -1187,8 +1270,9 @@ begin
 
   SetLength(Tallies, WorkerCount);
   SetLength(Workers, WorkerCount);
-  BaseCount := AParticlesPerSource div WorkerCount;
-  Rem := AParticlesPerSource mod WorkerCount;
+  BaseBlocks := TotalBlocks div WorkerCount;
+  RemBlocks := TotalBlocks mod WorkerCount;
+  StartP := 0;
   WorkerErrorIdx := -1;
   WorkerErrorClass := '';
   WorkerErrorMsg := '';
@@ -1197,12 +1281,13 @@ begin
     for W := 0 to WorkerCount - 1 do
     begin
       InitWorkerTally(Tallies[W], AShared);
-      CountW := BaseCount;
-      if W < Rem then
-        Inc(CountW);
-      Workers[W] := TTransportWorker.Create(@AShared, @Tallies[W], CountW,
-        AParticlesPerSource, AWeightScale, MasterRng);
-      MasterRng.Jump;
+      BlocksW := BaseBlocks;
+      if W < RemBlocks then
+        Inc(BlocksW);
+      CountW := Min(BlocksW * PARTICLE_BLOCK_SIZE, AParticlesPerSource - StartP);
+      Workers[W] := TTransportWorker.Create(@AShared, @Tallies[W], StartP, CountW,
+        AParticlesPerSource, AWeightScale, ASeed);
+      StartP := StartP + CountW;
     end;
 
     for W := 0 to WorkerCount - 1 do
@@ -1277,6 +1362,7 @@ begin
   for W := 0 to WorkerCount - 1 do
   begin
     AMerged.TotalCollisions := AMerged.TotalCollisions + Tallies[W].TotalCollisions;
+    AMerged.TruncatedParticles := AMerged.TruncatedParticles + Tallies[W].TruncatedParticles;
     for I := 0 to NUM_Z_SLICES - 1 do
       AMerged.EnergyLossSlices[I] := AMerged.EnergyLossSlices[I] + Tallies[W].EnergyLossSlices[I];
   end;
@@ -1386,18 +1472,18 @@ begin
       Ratio := AShared.GasTempSlices[I];
   Ratio := Sqrt(Ratio / AShared.GasTempK);
   for I := 0 to NUM_GAS - 1 do
-    AShared.GasSigmaVBase[I] := AShared.GasSigmaVBase[I] * Ratio;
+    AShared.GasSigmaVBase[I] := AShared.GasSigmaVAtT0[I] * Ratio;
 end;
 
 procedure AzimuthallyAverageGrid(var AGrid: TArray<Double>; ANx, ANy: Integer;
   AWidthXMm, AWidthYMm: Double; ATotalHits: Double);
 const
   EVAL_STEPS = 64;
-  MIN_WIN_FRAC = 0.08;
+  MIN_WIN_FRAC = 0.015;
   MAX_WIN_FRAC = 0.85;
   MAX_H_FRAC = 1.05;
   TARGET_EFF_HITS = 16000.0;
-  MIN_WIN_NODES = 5;
+  MIN_WIN_NODES = 3;
   MAX_EXPAND_ITERS = 12;
 var
   NumCells, NumBins, I, Ix, Iy, B, M, E, K, Iter, Center, Lo, Hi, Idx0, Idx1: Integer;
@@ -1481,10 +1567,11 @@ begin
   end;
 
   if ATotalHits > 0.0 then
-    WinFrac := EnsureRange(TARGET_EFF_HITS / ATotalHits, MIN_WIN_FRAC, MAX_WIN_FRAC)
+    WinFrac := EnsureRange(Max(TARGET_EFF_HITS / ATotalHits, 0.85 * Power(ATotalHits, -0.2)),
+      MIN_WIN_FRAC, MAX_WIN_FRAC)
   else
     WinFrac := MIN_WIN_FRAC;
-  TargetEffCells := Max(32.0, WinFrac * NumCells);
+  TargetEffCells := Max(12.0, WinFrac * NumCells);
   MaxH := MAX_H_FRAC * UMax;
 
   for E := 0 to EVAL_STEPS do
@@ -1633,130 +1720,94 @@ begin
   end;
 end;
 
-procedure Smooth1DLine(const AIn: TArray<Double>; var AOut: TArray<Double>;
-  AN: Integer; AH: Double; AClampZero: Boolean);
+type
+  TWhittakerCholesky = record
+    L0, L1, L2: TArray<Double>;
+  end;
+
+function BuildWhittakerCholesky(AN: Integer; ALambda: Double): TWhittakerCholesky;
 var
-  R, I, D, Iter, RLoc, Lo, Hi, J: Integer;
-  WTab: TArray<Double>;
-  S0Int, S0SqInt, EffInt, MaxHLoc, HLoc, VarSum, Coeff, EffLoc: Double;
-  T, OneMinus, W, Du, S0, S1, S2, Sy0, Sy1, Det, Val: Double;
-  UseLinear: Boolean;
+  D0, D1, D2: TArray<Double>;
+  I: Integer;
+  S, S1: Double;
 begin
-  R := Max(1, Ceil(AH) - 1);
-  SetLength(WTab, R + 1);
-  WTab[0] := 1.0;
-  for D := 1 to R do
-  begin
-    T := D / AH;
-    if T >= 1.0 then
-      WTab[D] := 0.0
-    else
-    begin
-      OneMinus := 1.0 - T * T * T;
-      WTab[D] := OneMinus * OneMinus * OneMinus;
-    end;
-  end;
-
-  S0Int := WTab[0];
-  S0SqInt := WTab[0] * WTab[0];
-  for D := 1 to R do
-  begin
-    W := WTab[D];
-    S0Int := S0Int + 2.0 * W;
-    S0SqInt := S0SqInt + 2.0 * W * W;
-  end;
-  if S0SqInt > 0.0 then
-    EffInt := (S0Int * S0Int) / S0SqInt
-  else
-    EffInt := 1.0;
-  MaxHLoc := Max(AH, Double(AN));
-
+  SetLength(D0, AN);
+  SetLength(D1, AN);
+  SetLength(D2, AN);
   for I := 0 to AN - 1 do
   begin
-    if (I >= R) and (I <= AN - 1 - R) then
+    D0[I] := 1.0;
+    D1[I] := 0.0;
+    D2[I] := 0.0;
+  end;
+  for I := 1 to AN - 2 do
+  begin
+    D0[I - 1] := D0[I - 1] + ALambda;
+    D0[I] := D0[I] + 4.0 * ALambda;
+    D0[I + 1] := D0[I + 1] + ALambda;
+    D1[I - 1] := D1[I - 1] - 2.0 * ALambda;
+    D1[I] := D1[I] - 2.0 * ALambda;
+    D2[I - 1] := D2[I - 1] + ALambda;
+  end;
+
+  SetLength(Result.L0, AN);
+  SetLength(Result.L1, AN);
+  SetLength(Result.L2, AN);
+  for I := 0 to AN - 1 do
+  begin
+    S := D0[I];
+    if I >= 1 then
+      S := S - Result.L1[I - 1] * Result.L1[I - 1];
+    if I >= 2 then
+      S := S - Result.L2[I - 2] * Result.L2[I - 2];
+    if S < 1.0e-18 then
+      S := 1.0e-18;
+    Result.L0[I] := Sqrt(S);
+
+    if I + 1 < AN then
     begin
-      S0 := WTab[0];
-      Sy0 := WTab[0] * AIn[I];
-      for D := 1 to R do
-      begin
-        W := WTab[D];
-        if W > 0.0 then
-        begin
-          S0 := S0 + 2.0 * W;
-          Sy0 := Sy0 + W * (AIn[I - D] + AIn[I + D]);
-        end;
-      end;
-      if S0 > 0.0 then
-        Val := Sy0 / S0
-      else
-        Val := AIn[I];
+      S1 := D1[I];
+      if I >= 1 then
+        S1 := S1 - Result.L1[I - 1] * Result.L2[I - 1];
+      Result.L1[I] := S1 / Result.L0[I];
     end
     else
-    begin
-      HLoc := AH;
-      for Iter := 0 to 7 do
-      begin
-        RLoc := Max(1, Ceil(HLoc) - 1);
-        Lo := Max(0, I - RLoc);
-        Hi := Min(AN - 1, I + RLoc);
-        S0 := 0.0;
-        S1 := 0.0;
-        S2 := 0.0;
-        Sy0 := 0.0;
-        Sy1 := 0.0;
-        for J := Lo to Hi do
-        begin
-          T := Abs(J - I) / HLoc;
-          if T < 1.0 then
-          begin
-            OneMinus := 1.0 - T * T * T;
-            W := OneMinus * OneMinus * OneMinus;
-            Du := J - I;
-            S0 := S0 + W;
-            S1 := S1 + W * Du;
-            S2 := S2 + W * Du * Du;
-            Sy0 := Sy0 + W * AIn[J];
-            Sy1 := Sy1 + W * Du * AIn[J];
-          end;
-        end;
-        Det := S0 * S2 - S1 * S1;
-        UseLinear := (S0 > 0.0) and (Det > 1.0e-6 * S0 * S2);
-        VarSum := 0.0;
-        for J := Lo to Hi do
-        begin
-          T := Abs(J - I) / HLoc;
-          if T < 1.0 then
-          begin
-            OneMinus := 1.0 - T * T * T;
-            W := OneMinus * OneMinus * OneMinus;
-            Du := J - I;
-            if UseLinear then
-              Coeff := (W * (S2 - S1 * Du)) / Det
-            else if S0 > 0.0 then
-              Coeff := W / S0
-            else
-              Coeff := 0.0;
-            VarSum := VarSum + Coeff * Coeff;
-          end;
-        end;
-        if VarSum > 0.0 then
-          EffLoc := 1.0 / VarSum
-        else
-          EffLoc := 0.0;
-        if (EffLoc >= EffInt) or (HLoc >= MaxHLoc - 1.0e-12) then
-          Break;
-        HLoc := Min(MaxHLoc, HLoc * 1.45);
-      end;
-      if UseLinear then
-        Val := (S2 * Sy0 - S1 * Sy1) / Det
-      else if S0 > 0.0 then
-        Val := Sy0 / S0
-      else
-        Val := AIn[I];
-    end;
-    if AClampZero and (Val < 0.0) then
-      Val := 0.0;
-    AOut[I] := Val;
+      Result.L1[I] := 0.0;
+
+    if I + 2 < AN then
+      Result.L2[I] := D2[I] / Result.L0[I]
+    else
+      Result.L2[I] := 0.0;
+  end;
+end;
+
+procedure SolveWhittaker1D(const AChol: TWhittakerCholesky;
+  const AIn: TArray<Double>; var AOut: TArray<Double>; AN: Integer; AClampZero: Boolean);
+var
+  I: Integer;
+  V: Double;
+begin
+  for I := 0 to AN - 1 do
+  begin
+    V := AIn[I];
+    if I >= 1 then
+      V := V - AChol.L1[I - 1] * AOut[I - 1];
+    if I >= 2 then
+      V := V - AChol.L2[I - 2] * AOut[I - 2];
+    AOut[I] := V / AChol.L0[I];
+  end;
+
+  for I := AN - 1 downto 0 do
+  begin
+    V := AOut[I];
+    if I + 1 < AN then
+      V := V - AChol.L1[I] * AOut[I + 1];
+    if I + 2 < AN then
+      V := V - AChol.L2[I] * AOut[I + 2];
+    V := V / AChol.L0[I];
+    if AClampZero and (V < 0.0) then
+      V := 0.0;
+    AOut[I] := V;
   end;
 end;
 
@@ -1778,10 +1829,15 @@ end;
 
 procedure SmoothStaticGridAdaptive(var AGrid: TArray<Double>; ANx, ANy: Integer;
   AHitsPerCell: Double; ATargetCellHits: Double = 80.0);
+const
+  WHITTAKER_NEFF_COEFF = 1.8856180831641267;
+  MAX_LAMBDA = 1.0e9;
 var
   NumCells, I, Ix, Iy: Integer;
-  SumBefore, SumAfter, MinSrc, MaxSrc, MaxHalfWinFrac, H, Val, Scale: Double;
+  SumBefore, SumAfter, MinSrc, MaxSrc, MaxFrac, Neff1D, NeffX, NeffY: Double;
+  LamX, LamY, Val, Scale: Double;
   ClampZero: Boolean;
+  CholX, CholY: TWhittakerCholesky;
   LineIn, LineOut, Tmp: TArray<Double>;
 begin
   if (ANx < 3) or (ANy < 3) or (AHitsPerCell <= 0.0) or (ATargetCellHits <= 0.0) or (AHitsPerCell >= ATargetCellHits) then
@@ -1805,11 +1861,18 @@ begin
 
   ClampZero := MinSrc >= 0.0;
   if ATargetCellHits > 200.0 then
-    MaxHalfWinFrac := 0.35
+    MaxFrac := 0.40
   else
-    MaxHalfWinFrac := 0.25;
-  H := EnsureRange(Sqrt(ATargetCellHits / (1.1 * AHitsPerCell)), 1.5,
-    Max(2.0, MaxHalfWinFrac * Min(ANx, ANy)));
+    MaxFrac := 0.25;
+
+  Neff1D := Sqrt(ATargetCellHits / AHitsPerCell);
+  NeffX := EnsureRange(Neff1D, 1.5, Max(2.0, MaxFrac * ANx));
+  NeffY := EnsureRange(Neff1D, 1.5, Max(2.0, MaxFrac * ANy));
+  LamX := Min(MAX_LAMBDA, Power(NeffX / WHITTAKER_NEFF_COEFF, 4.0));
+  LamY := Min(MAX_LAMBDA, Power(NeffY / WHITTAKER_NEFF_COEFF, 4.0));
+
+  CholX := BuildWhittakerCholesky(ANx, LamX);
+  CholY := BuildWhittakerCholesky(ANy, LamY);
 
   SetLength(Tmp, NumCells);
   SetLength(LineIn, ANx);
@@ -1818,7 +1881,7 @@ begin
   begin
     for Ix := 0 to ANx - 1 do
       LineIn[Ix] := AGrid[Iy * ANx + Ix];
-    Smooth1DLine(LineIn, LineOut, ANx, H, ClampZero);
+    SolveWhittaker1D(CholX, LineIn, LineOut, ANx, ClampZero);
     for Ix := 0 to ANx - 1 do
       Tmp[Iy * ANx + Ix] := LineOut[Ix];
   end;
@@ -1830,7 +1893,7 @@ begin
   begin
     for Iy := 0 to ANy - 1 do
       LineIn[Iy] := Tmp[Iy * ANx + Ix];
-    Smooth1DLine(LineIn, LineOut, ANy, H, ClampZero);
+    SolveWhittaker1D(CholY, LineIn, LineOut, ANy, ClampZero);
     for Iy := 0 to ANy - 1 do
     begin
       Val := LineOut[Iy];
@@ -1909,7 +1972,7 @@ begin
 
   AtomVolM := (VmM / AVOGADRO) * 1.0e10;
 
-  SetLength(Result.Channels, Length(Result.Rates.SputteredRatesPerS) + 4);
+  SetLength(Result.Channels, Length(Result.Rates.SputteredRatesPerS) + 5);
   ChCount := 0;
 
   for I := 0 to High(Result.Rates.SputteredRatesPerS) do
@@ -1999,6 +2062,27 @@ begin
       Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
       Inc(ChCount);
     end;
+
+    if (Result.Rates.SecondaryNegIonRatePerS > 0.0) and
+       (SameText(Result.Rates.SecondaryNegIonSpecies, 'O-') or
+        SameText(Result.Rates.SecondaryNegIonSpecies, 'CN-')) then
+    begin
+      SIdx := FindOrAddSpecies(ASpecies, Result.Rates.SecondaryNegIonSpecies, skNegativeIon,
+        Result.Rates.SecondaryNegIonAtomicNumberZ, Result.Rates.SecondaryNegIonMassAmu, -1);
+      if SameText(Result.Rates.SecondaryNegIonSpecies, 'O-') then
+        StripIdx := FindOrAddSpecies(ASpecies, 'O', skCxNeutral, Z_O, MASS_O_AMU, 0)
+      else
+        StripIdx := FindOrAddSpecies(ASpecies, 'CN', skCxNeutral, Z_CN, MASS_CN_AMU, 0);
+      ASpecies[SIdx].StrippedSpeciesIdx := StripIdx;
+
+      Result.Channels[ChCount].SpeciesIdx := SIdx;
+      Result.Channels[ChCount].Kind := skNegativeIon;
+      Result.Channels[ChCount].SpeciesName := Result.Rates.SecondaryNegIonSpecies;
+      Result.Channels[ChCount].RatePerS := Result.Rates.SecondaryNegIonRatePerS;
+      Result.Channels[ChCount].IsDepositingMetal := False;
+      Result.Channels[ChCount].AtomVolAngstromMm2 := 0.0;
+      Inc(ChCount);
+    end;
   end;
 
   SetLength(Result.Channels, ChCount);
@@ -2058,16 +2142,22 @@ var
   TotalProbeFlux, TotalProbeE, TotalProbePol: TArray<TArray<Double>>;
   TotalProbeCounts: TArray<TArray<TArray<Double>>>;
   MaxLiftZ, WeightedZ, WeightedM, WeightedUs, TotalRateAll: Double;
-  BatchTotalRate, SumBatchFlux, AvgWeightPerS, EstBatchHits, HitsPerCell, StaticTargetHits: Double;
-  BatchPoses: TArray<TSourcePose>;
+  EstBatchHits, HitsPerCell, StaticTargetHits: Double;
   BatchAxisymmetric, UseAzimuthal: Boolean;
-  BatchStartPct, BatchEndPct, Pass1EndPct, Pass2StartPct: Integer;
+  BatchStartPct, BatchEndPct, Pass1EndPct, Pass2StartPct, RarefPass: Integer;
   BatchLabel: string;
   Cancelled: Boolean;
+  TotalLaunchedParticles: Int64;
+  EffHitsPerCell, AvgHitsPerCell: Double;
+  LastUseAzimuthal: Boolean;
+  LastStaticTargetHits: Double;
 begin
   Stopwatch := TStopwatch.StartNew;
   Result := Default(TTransportResult);
   Cancelled := False;
+  TotalLaunchedParticles := 0;
+  LastUseAzimuthal := False;
+  LastStaticTargetHits := 0.0;
 
   if AConfig.Geometry.BladeEnabled and (AConfig.SubstrateMotion = smRotate) then
     raise EArgumentException.Create('Moving blade and substrate rotation are mutually interlocked');
@@ -2309,6 +2399,7 @@ begin
     begin
       Shared.GasActive[G] := GasActive[G];
       Shared.GasNMaxMm3[G] := GasNMax[G];
+      Shared.GasSigmaVAtT0[G] := GasSigmaV[G];
       Shared.GasSigmaVBase[G] := GasSigmaV[G];
     end;
     Shared.TotalNMaxMm3 := TotalNMax;
@@ -2352,18 +2443,32 @@ begin
       Pass2StartPct := Pass1EndPct;
       Pass1Particles := Min(AConfig.NumParticles, Int64(PASS1_MAX_PARTICLES));
       WeightScale := 1.0;
-      if Assigned(AConfig.OnProgress) then
-        AConfig.OnProgress(BatchStartPct, BatchLabel + ' (rarefaction)');
-      ExecuteParallelPass(Shared, Pass1Particles, WeightScale, NumThreads,
-        AConfig.Seed xor (UInt64($A5A55A5A00000001) + UInt64(BatchIdx)), Pass1Tally,
-        AConfig.OnProgress, BatchStartPct, Pass1EndPct, BatchLabel + ' (rarefaction)',
-        AConfig.CancelFlag);
-      if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+      for RarefPass := 0 to 1 do
       begin
-        Cancelled := True;
-        Break;
+        if Assigned(AConfig.OnProgress) and (RarefPass = 0) then
+          AConfig.OnProgress(BatchStartPct, BatchLabel + ' (rarefaction)');
+        if RarefPass = 0 then
+          ExecuteParallelPass(Shared, Pass1Particles, WeightScale, NumThreads,
+            DeriveStreamSeed(AConfig.Seed xor UInt64($A5A55A5A00000001),
+              UInt64(BatchIdx) * 4 + UInt64(RarefPass)),
+            Pass1Tally, AConfig.OnProgress, BatchStartPct,
+            (BatchStartPct + Pass1EndPct) div 2,
+            BatchLabel + ' (rarefaction)', AConfig.CancelFlag)
+        else
+          ExecuteParallelPass(Shared, Pass1Particles, WeightScale, NumThreads,
+            DeriveStreamSeed(AConfig.Seed xor UInt64($A5A55A5A00000001),
+              UInt64(BatchIdx) * 4 + UInt64(RarefPass)),
+            Pass1Tally, AConfig.OnProgress, (BatchStartPct + Pass1EndPct) div 2,
+            Pass1EndPct, BatchLabel + ' (rarefaction)', AConfig.CancelFlag);
+        if (AConfig.CancelFlag <> nil) and (TInterlocked.CompareExchange(AConfig.CancelFlag^, 0, 0) <> 0) then
+        begin
+          Cancelled := True;
+          Break;
+        end;
+        ComputeRossnagelProfile(Shared, Pass1Tally.EnergyLossSlices, AConfig.RarefactionAlpha);
       end;
-      ComputeRossnagelProfile(Shared, Pass1Tally.EnergyLossSlices, AConfig.RarefactionAlpha);
+      if Cancelled then
+        Break;
     end;
 
     for I := 0 to NUM_Z_SLICES - 1 do
@@ -2386,23 +2491,11 @@ begin
 
       Result.TotalGasCollisions := Result.TotalGasCollisions + BatchTally.TotalCollisions;
       Result.TotalSubstrateHits := Result.TotalSubstrateHits + BatchTally.SubstrateHits;
+      Result.TruncatedParticles := Result.TruncatedParticles + BatchTally.TruncatedParticles;
+      TotalLaunchedParticles := TotalLaunchedParticles +
+        Int64(Length(Shared.BatchSources)) * AConfig.NumParticles;
 
-      BatchTotalRate := 0.0;
-      for S := 0 to High(Shared.BatchSources) do
-        BatchTotalRate := BatchTotalRate + Shared.BatchSources[S].TotalRatePerS;
-      SumBatchFlux := 0.0;
-      for I := 0 to NumCells - 1 do
-        SumBatchFlux := SumBatchFlux + BatchTally.SumFluxAll[I];
-      if (Length(Shared.BatchSources) > 0) and (AConfig.NumParticles > 0) and (BatchTotalRate > 0.0) then
-      begin
-        AvgWeightPerS := BatchTotalRate / (Double(Length(Shared.BatchSources)) * Double(AConfig.NumParticles));
-        if AvgWeightPerS > 0.0 then
-          EstBatchHits := SumBatchFlux / AvgWeightPerS
-        else
-          EstBatchHits := 0.0;
-      end
-      else
-        EstBatchHits := 0.0;
+      EstBatchHits := Double(BatchTally.SubstrateHits);
 
       if AConfig.SubstrateMotion = smRotate then
       begin
@@ -2416,10 +2509,7 @@ begin
       end
       else
       begin
-        SetLength(BatchPoses, Length(Shared.BatchSources));
-        for S := 0 to High(Shared.BatchSources) do
-          BatchPoses[S] := Shared.BatchSources[S].Config.Pose;
-        BatchAxisymmetric := IsAxisymmetricStaticBatch(AConfig.Geometry, BatchPoses);
+        BatchAxisymmetric := IsAxisymmetricStaticBatch(AConfig.Geometry, Shared.AllSourcePoses);
         case AConfig.StaticFilterMode of
           sfmOff:
             begin
@@ -2434,7 +2524,7 @@ begin
           sfmAdaptiveStrong:
             begin
               UseAzimuthal := False;
-              StaticTargetHits := 1000.0;
+              StaticTargetHits := 6000.0;
             end;
           sfmAxisymmetricAuto:
             begin
@@ -2450,7 +2540,7 @@ begin
               if UseAzimuthal then
                 StaticTargetHits := 0.0
               else
-                StaticTargetHits := 1000.0;
+                StaticTargetHits := 6000.0;
             end;
         else
           UseAzimuthal := False;
@@ -2458,6 +2548,8 @@ begin
         end;
       end;
 
+      LastUseAzimuthal := UseAzimuthal;
+      LastStaticTargetHits := StaticTargetHits;
       if UseAzimuthal then
       begin
         for S := 0 to NumSpecies - 1 do
@@ -2776,8 +2868,30 @@ begin
     end;
   end;
 
-  if (Result.TotalSubstrateHits > 0) and (NumBatches > 0) then
-    Result.McRelStdErrPct := 200.0 / Sqrt(Double(Result.TotalSubstrateHits) / Double(NumBatches))
+  if TotalLaunchedParticles > 0 then
+    Result.TruncatedParticleFraction := Double(Result.TruncatedParticles) / Double(TotalLaunchedParticles)
+  else
+    Result.TruncatedParticleFraction := 0.0;
+
+  if (Result.TotalSubstrateHits > 0) and (NumBatches > 0) and (NumCells > 0) then
+  begin
+    AvgHitsPerCell := (Double(Result.TotalSubstrateHits) / Double(NumBatches)) / Double(NumCells);
+    if LastUseAzimuthal then
+      EffHitsPerCell := Max(AvgHitsPerCell,
+        (Double(Result.TotalSubstrateHits) / Double(NumBatches)) / Max(1.0, 0.5 * Max(GridNx, GridNy)))
+    else if LastStaticTargetHits > 0.0 then
+    begin
+      if LastStaticTargetHits > 200.0 then
+        EffHitsPerCell := Max(AvgHitsPerCell,
+          Min(LastStaticTargetHits, (Double(Result.TotalSubstrateHits) / Double(NumBatches)) * 0.16))
+      else
+        EffHitsPerCell := Max(AvgHitsPerCell,
+          Min(LastStaticTargetHits, (Double(Result.TotalSubstrateHits) / Double(NumBatches)) * 0.0625));
+    end
+    else
+      EffHitsPerCell := AvgHitsPerCell;
+    Result.McRelStdErrPct := 100.0 / Sqrt(Max(1.0, EffHitsPerCell));
+  end
   else
     Result.McRelStdErrPct := 0.0;
 

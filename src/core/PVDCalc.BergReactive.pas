@@ -56,7 +56,8 @@ function IntegrateBergTransient(const AInput: TBergInput;
   const AInitial: TBergState; ADurationSec, ADtSec: Double): TArray<TBergState>;
 
 procedure SolveBergCosputterSteadyState(const AInputs: TArray<TBergInput>;
-  out AStates: TArray<TBergState>);
+  out AStates: TArray<TBergState>;
+  AInitThetaO: Double = 0.0; AInitThetaN: Double = 0.0);
 
 implementation
 
@@ -190,32 +191,63 @@ begin
   Result.YieldVoltageExp := AInput.YieldVoltageExp;
 end;
 
-function ComputeMetallicYield(const AP: TBergParams;
+function ComputeEffectiveGammaSEE(const AP: TBergParams;
+  AThetaO, AThetaN: Double): Double; inline;
+var
+  ThetaM: Double;
+begin
+  ProjectToSimplex(AThetaO, AThetaN);
+  ThetaM := Max(0.0, 1.0 - AThetaO - AThetaN);
+  Result := Max(0.0,
+    ThetaM * AP.Target.GammaSEE +
+    AThetaO * AP.Target.Oxide.GammaSEE +
+    AThetaN * AP.Target.Nitride.GammaSEE);
+end;
+
+function ComputeEffectiveIonFluxM2s(const AP: TBergParams;
+  AThetaO, AThetaN: Double): Double; inline;
+begin
+  Result := AP.IonFluxM2s / (1.0 + ComputeEffectiveGammaSEE(AP, AThetaO, AThetaN));
+end;
+
+function ComputeVoltageYieldScale(const AP: TBergParams;
   AThetaO, AThetaN: Double): Double; inline;
 var
   ThetaM, Vd: Double;
 begin
   if Abs(AP.YieldVoltageExp) <= 1.0e-12 then
-    Exit(AP.Target.MetallicYieldAt500eV);
+    Exit(1.0);
   ProjectToSimplex(AThetaO, AThetaN);
   ThetaM := Max(0.0, 1.0 - AThetaO - AThetaN);
   Vd := ThetaM * AP.Target.MetallicVoltageV +
         AThetaO * AP.Target.Oxide.DischargeVoltageV +
         AThetaN * AP.Target.Nitride.DischargeVoltageV;
-  Result := AP.Target.MetallicYieldAt500eV * Power(Max(50.0, Vd) / 500.0, AP.YieldVoltageExp);
+  Result := Power(Max(50.0, Vd) / 500.0, AP.YieldVoltageExp);
 end;
 
-procedure SolveTargetCoverage(const AP: TBergParams; FO2, FN2: Double;
-  out AThetaO, AThetaN: Double);
-var
-  AO, AN, Disp, SO, SN, Denom: Double;
+function ComputeMetallicYield(const AP: TBergParams;
+  AThetaO, AThetaN: Double): Double; inline;
 begin
-  AO := AP.NuO * AP.AlphaTargetO2 * FO2;
-  AN := AP.NuN * AP.AlphaTargetN2 * FN2;
-  Disp := AP.DispRate * AP.AlphaTargetO2 * FO2;
-  SO := AP.IonFluxM2s * Max(0.0, AP.Target.Oxide.SputterYieldAt500eV);
-  SN := AP.IonFluxM2s * Max(0.0, AP.Target.Nitride.SputterYieldAt500eV);
+  Result := Max(0.0, AP.Target.MetallicYieldAt500eV) * ComputeVoltageYieldScale(AP, AThetaO, AThetaN);
+end;
 
+function ComputeOxideYield(const AP: TBergParams;
+  AThetaO, AThetaN: Double): Double; inline;
+begin
+  Result := Max(0.0, AP.Target.Oxide.SputterYieldAt500eV) * ComputeVoltageYieldScale(AP, AThetaO, AThetaN);
+end;
+
+function ComputeNitrideYield(const AP: TBergParams;
+  AThetaO, AThetaN: Double): Double; inline;
+begin
+  Result := Max(0.0, AP.Target.Nitride.SputterYieldAt500eV) * ComputeVoltageYieldScale(AP, AThetaO, AThetaN);
+end;
+
+procedure SolveTargetCoverageAtRates(AO, AN, Disp, SO, SN: Double;
+  out AThetaO, AThetaN: Double); inline;
+var
+  Denom: Double;
+begin
   if (AO <= 0.0) and (Disp <= 0.0) then
   begin
     AThetaO := 0.0;
@@ -259,8 +291,42 @@ begin
       end;
     end;
   end;
-
   ProjectToSimplex(AThetaO, AThetaN);
+end;
+
+procedure SolveTargetCoverage(const AP: TBergParams; FO2, FN2: Double;
+  out AThetaO, AThetaN: Double);
+var
+  AO, AN, Disp, IonFlux, SO, SN: Double;
+  NextO, NextN, Diff, PrevDiff, Relax: Double;
+  Iter: Integer;
+begin
+  AO := AP.NuO * AP.AlphaTargetO2 * FO2;
+  AN := AP.NuN * AP.AlphaTargetN2 * FN2;
+  Disp := AP.DispRate * AP.AlphaTargetO2 * FO2;
+
+  AThetaO := 0.0;
+  AThetaN := 0.0;
+  PrevDiff := 1.0e30;
+  Relax := 1.0;
+
+  for Iter := 0 to 49 do
+  begin
+    IonFlux := ComputeEffectiveIonFluxM2s(AP, AThetaO, AThetaN);
+    SO := IonFlux * ComputeOxideYield(AP, AThetaO, AThetaN);
+    SN := IonFlux * ComputeNitrideYield(AP, AThetaO, AThetaN);
+    SolveTargetCoverageAtRates(AO, AN, Disp, SO, SN, NextO, NextN);
+
+    Diff := Abs(NextO - AThetaO) + Abs(NextN - AThetaN);
+    if Diff > PrevDiff * 0.9 then
+      Relax := Max(0.25, Relax * 0.5);
+    AThetaO := AThetaO + Relax * (NextO - AThetaO);
+    AThetaN := AThetaN + Relax * (NextN - AThetaN);
+    ProjectToSimplex(AThetaO, AThetaN);
+    if Diff <= 1.0e-14 then
+      Break;
+    PrevDiff := Diff;
+  end;
 end;
 
 procedure SolveWallCoverage(BO, BN, Fmw, FcOw, FcNw: Double;
@@ -308,22 +374,23 @@ begin
   AO := AP.NuO * AP.AlphaTargetO2 * FO2;
   AN := AP.NuN * AP.AlphaTargetN2 * FN2;
   Disp := AP.DispRate * AP.AlphaTargetO2 * FO2;
-  SO := AP.IonFluxM2s * Max(0.0, AP.Target.Oxide.SputterYieldAt500eV);
-  SN := AP.IonFluxM2s * Max(0.0, AP.Target.Nitride.SputterYieldAt500eV);
+  Scale := ComputeEffectiveIonFluxM2s(AP, ThetaTargetO, ThetaTargetN);
+  SO := Scale * ComputeOxideYield(AP, ThetaTargetO, ThetaTargetN);
+  SN := Scale * ComputeNitrideYield(AP, ThetaTargetO, ThetaTargetN);
+
+  AreaRatio := AP.TargetAreaM2 / AP.WallAreaM2;
+  Fmw := Scale * ComputeMetallicYield(AP, ThetaTargetO, ThetaTargetN) * ThetaTargetM * AreaRatio;
+  FcOw := SO * ThetaTargetO * AreaRatio;
+  FcNw := SN * ThetaTargetN * AreaRatio;
+  Ftotw := Fmw + FcOw + FcNw;
+  BO := AP.NuO * AP.AlphaWallO2 * FO2;
+  BN := AP.NuN * AP.AlphaWallN2 * FN2;
 
   Scale := Max(AO * ThetaTargetM + Disp * ThetaTargetN + SO * ThetaTargetO, 1.0);
   RTargO := Abs(AO * ThetaTargetM + Disp * ThetaTargetN - SO * ThetaTargetO) / Scale;
 
   Scale := Max(AN * ThetaTargetM + Disp * ThetaTargetN + SN * ThetaTargetN, 1.0);
   RTargN := Abs(AN * ThetaTargetM - Disp * ThetaTargetN - SN * ThetaTargetN) / Scale;
-
-  AreaRatio := AP.TargetAreaM2 / AP.WallAreaM2;
-  Fmw := AP.IonFluxM2s * Max(0.0, ComputeMetallicYield(AP, ThetaTargetO, ThetaTargetN)) * ThetaTargetM * AreaRatio;
-  FcOw := SO * ThetaTargetO * AreaRatio;
-  FcNw := SN * ThetaTargetN * AreaRatio;
-  Ftotw := Fmw + FcOw + FcNw;
-  BO := AP.NuO * AP.AlphaWallO2 * FO2;
-  BN := AP.NuN * AP.AlphaWallN2 * FN2;
 
   Scale := Max(BO * ThetaWallM + FcOw + Ftotw * ThetaWallO, 1.0);
   RWallO := Abs(BO * ThetaWallM + FcOw - Ftotw * ThetaWallO) / Scale;
@@ -333,11 +400,15 @@ begin
 
   QPumpO := AP.PumpSpeedM3s * Max(0.0, PO2) / (KB_SI * AP.GasTempK);
   QTargetO := AP.AlphaTargetO2 * FO2 * ThetaTargetM * AP.TargetAreaM2;
+  if (AP.NuO > 0.0) and (Disp > 0.0) then
+    QTargetO := QTargetO + (Disp * ThetaTargetN * AP.TargetAreaM2) / AP.NuO;
   QWallO := AP.AlphaWallO2 * FO2 * ThetaWallM * AP.WallAreaM2;
   AQCalcO2 := QPumpO + QTargetO + QWallO;
 
   QPumpN := AP.PumpSpeedM3s * Max(0.0, PN2) / (KB_SI * AP.GasTempK);
   QTargetN := AP.AlphaTargetN2 * FN2 * ThetaTargetM * AP.TargetAreaM2;
+  if (AP.NuN > 0.0) and (Disp > 0.0) then
+    QTargetN := QTargetN - (Disp * ThetaTargetN * AP.TargetAreaM2) / AP.NuN;
   QWallN := AP.AlphaWallN2 * FN2 * ThetaWallM * AP.WallAreaM2;
   AQCalcN2 := QPumpN + QTargetN + QWallN;
 
@@ -363,9 +434,10 @@ begin
   SolveTargetCoverage(AP, FO2, FN2, Result.ThetaTargetO, Result.ThetaTargetN);
   ThetaTargetM := Max(0.0, 1.0 - Result.ThetaTargetO - Result.ThetaTargetN);
   AreaRatio := AP.TargetAreaM2 / AP.WallAreaM2;
-  Fmw := AP.IonFluxM2s * Max(0.0, ComputeMetallicYield(AP, Result.ThetaTargetO, Result.ThetaTargetN)) * ThetaTargetM * AreaRatio;
-  FcOw := AP.IonFluxM2s * Max(0.0, AP.Target.Oxide.SputterYieldAt500eV) * Result.ThetaTargetO * AreaRatio;
-  FcNw := AP.IonFluxM2s * Max(0.0, AP.Target.Nitride.SputterYieldAt500eV) * Result.ThetaTargetN * AreaRatio;
+  Fmw := ComputeEffectiveIonFluxM2s(AP, Result.ThetaTargetO, Result.ThetaTargetN);
+  FcOw := Fmw * ComputeOxideYield(AP, Result.ThetaTargetO, Result.ThetaTargetN) * Result.ThetaTargetO * AreaRatio;
+  FcNw := Fmw * ComputeNitrideYield(AP, Result.ThetaTargetO, Result.ThetaTargetN) * Result.ThetaTargetN * AreaRatio;
+  Fmw := Fmw * ComputeMetallicYield(AP, Result.ThetaTargetO, Result.ThetaTargetN) * ThetaTargetM * AreaRatio;
   BO := AP.NuO * AP.AlphaWallO2 * FO2;
   BN := AP.NuN * AP.AlphaWallN2 * FN2;
 
@@ -400,8 +472,8 @@ begin
     ThetaTargetO * AP.Target.Oxide.GammaSEE +
     ThetaTargetN * AP.Target.Nitride.GammaSEE;
   Result.EffectiveMetalYield := ThetaMetal * ComputeMetallicYield(AP, ThetaTargetO, ThetaTargetN);
-  Result.EffectiveOxideYield := ThetaTargetO * AP.Target.Oxide.SputterYieldAt500eV;
-  Result.EffectiveNitrideYield := ThetaTargetN * AP.Target.Nitride.SputterYieldAt500eV;
+  Result.EffectiveOxideYield := ThetaTargetO * ComputeOxideYield(AP, ThetaTargetO, ThetaTargetN);
+  Result.EffectiveNitrideYield := ThetaTargetN * ComputeNitrideYield(AP, ThetaTargetO, ThetaTargetN);
   Result.ResidualNorm := AResidual;
 end;
 
@@ -542,6 +614,37 @@ begin
           SetLength(Roots, Length(Roots) * 2);
         Roots[RootCount] := PRoot;
         Inc(RootCount);
+      end;
+    end
+    else if (I > 0) and (Abs(FPrev) < 0.15 * TargetFlow) and (Abs(FCurr) < 0.15 * TargetFlow) then
+    begin
+      PRoot := Sqrt(PPrev * PCurr);
+      if AIsN2 then
+        EvPlus := EvaluateAtPressures(AP, 0.0, PRoot)
+      else
+        EvPlus := EvaluateAtPressures(AP, PRoot, 0.0);
+      if AIsN2 then
+        Slope := EvPlus.QCalcN2 - TargetFlow
+      else
+        Slope := EvPlus.QCalcO2 - TargetFlow;
+      if ((FPrev < 0.0) and (Slope >= 0.0)) or ((FPrev > 0.0) and (Slope <= 0.0)) then
+      begin
+        BestP := RefineRoot1D(AP, AIsN2, PPrev, PRoot, TargetFlow);
+        if (RootCount = 0) or (Abs(BestP - Roots[RootCount - 1]) > 1.0e-9 * Max(BestP, 1.0e-12)) then
+        begin
+          if RootCount >= Length(Roots) then
+            SetLength(Roots, Length(Roots) * 2);
+          Roots[RootCount] := BestP;
+          Inc(RootCount);
+        end;
+        BestP := RefineRoot1D(AP, AIsN2, PRoot, PCurr, TargetFlow);
+        if (RootCount = 0) or (Abs(BestP - Roots[RootCount - 1]) > 1.0e-9 * Max(BestP, 1.0e-12)) then
+        begin
+          if RootCount >= Length(Roots) then
+            SetLength(Roots, Length(Roots) * 2);
+          Roots[RootCount] := BestP;
+          Inc(RootCount);
+        end;
       end;
     end;
 
@@ -711,15 +814,37 @@ begin
   Result := (Sqrt(R1 * R1 + R2 * R2) < 1.0e-6) and (Ev.ResidualNorm < 1.0e-6);
 end;
 
+function IsDualGasStable(const AP: TBergParams; PO2, PN2: Double): Boolean;
+var
+  U, V, Eps, J11, J12, J21, J22: Double;
+  EvP, EvM: TBergEval;
+begin
+  U := Ln(Max(PO2, 1.0e-12));
+  V := Ln(Max(PN2, 1.0e-12));
+  Eps := 1.0e-5;
+  EvP := EvaluateAtPressures(AP, Exp(U + Eps), Exp(V));
+  EvM := EvaluateAtPressures(AP, Exp(U - Eps), Exp(V));
+  J11 := (EvP.QCalcO2 - EvM.QCalcO2) / (2.0 * Eps);
+  J21 := (EvP.QCalcN2 - EvM.QCalcN2) / (2.0 * Eps);
+
+  EvP := EvaluateAtPressures(AP, Exp(U), Exp(V + Eps));
+  EvM := EvaluateAtPressures(AP, Exp(U), Exp(V - Eps));
+  J12 := (EvP.QCalcO2 - EvM.QCalcO2) / (2.0 * Eps);
+  J22 := (EvP.QCalcN2 - EvM.QCalcN2) / (2.0 * Eps);
+
+  Result := (J11 + J22 > 0.0) and (J11 * J22 - J12 * J21 > 0.0);
+end;
+
 function SolveDualGas(const AP: TBergParams;
-  AInitThetaO, AInitThetaN: Double): TBergState;
+  AInitThetaO, AInitThetaN: Double;
+  AWarmPO2: Double = 0.0; AWarmPN2: Double = 0.0): TBergState;
 var
   PMaxO, PMaxN: Double;
-  StartsO, StartsN: array[0..3] of Double;
-  I: Integer;
+  StartsO, StartsN: array[0..4] of Double;
+  StartCount, I: Integer;
   CandPO, CandPN, BestPO, BestPN, Dist, BestDist: Double;
   CandEv, BestEv: TBergEval;
-  HaveConverged: Boolean;
+  HaveConverged, HaveStable, IsStab: Boolean;
 begin
   if AP.PumpSpeedM3s > 0.0 then
   begin
@@ -732,37 +857,65 @@ begin
     PMaxN := 1.0;
   end;
 
+  StartCount := 0;
+  if (AWarmPO2 > 0.0) and (AWarmPN2 > 0.0) then
+  begin
+    StartsO[StartCount] := AWarmPO2;
+    StartsN[StartCount] := AWarmPN2;
+    Inc(StartCount);
+  end;
+
   if AInitThetaO + AInitThetaN >= 0.5 then
   begin
-    StartsO[0] := 0.9 * PMaxO;
-    StartsN[0] := 0.9 * PMaxN;
-    StartsO[1] := 0.1 * PMaxO;
-    StartsN[1] := 0.1 * PMaxN;
+    StartsO[StartCount] := 0.9 * PMaxO;
+    StartsN[StartCount] := 0.9 * PMaxN;
+    Inc(StartCount);
+    StartsO[StartCount] := 0.1 * PMaxO;
+    StartsN[StartCount] := 0.1 * PMaxN;
+    Inc(StartCount);
   end
   else
   begin
-    StartsO[0] := 0.05 * PMaxO;
-    StartsN[0] := 0.05 * PMaxN;
-    StartsO[1] := 0.9 * PMaxO;
-    StartsN[1] := 0.9 * PMaxN;
+    StartsO[StartCount] := 0.05 * PMaxO;
+    StartsN[StartCount] := 0.05 * PMaxN;
+    Inc(StartCount);
+    StartsO[StartCount] := 0.9 * PMaxO;
+    StartsN[StartCount] := 0.9 * PMaxN;
+    Inc(StartCount);
   end;
-  StartsO[2] := 0.9 * PMaxO;
-  StartsN[2] := 0.05 * PMaxN;
-  StartsO[3] := 0.05 * PMaxO;
-  StartsN[3] := 0.9 * PMaxN;
+  StartsO[StartCount] := 0.9 * PMaxO;
+  StartsN[StartCount] := 0.05 * PMaxN;
+  Inc(StartCount);
+  StartsO[StartCount] := 0.05 * PMaxO;
+  StartsN[StartCount] := 0.9 * PMaxN;
+  Inc(StartCount);
 
   BestPO := StartsO[0];
   BestPN := StartsN[0];
   BestEv := EvaluateAtPressures(AP, BestPO, BestPN);
   BestDist := 1.0e30;
   HaveConverged := False;
+  HaveStable := False;
 
-  for I := 0 to High(StartsO) do
+  for I := 0 to StartCount - 1 do
   begin
     if RunNewton2D(AP, StartsO[I], StartsN[I], CandPO, CandPN, CandEv) then
     begin
+      IsStab := IsDualGasStable(AP, CandPO, CandPN);
       Dist := Hypot(CandEv.ThetaTargetO - AInitThetaO, CandEv.ThetaTargetN - AInitThetaN);
-      if (not HaveConverged) or (Dist < BestDist) then
+      if IsStab then
+      begin
+        if (not HaveStable) or (Dist < BestDist) then
+        begin
+          HaveConverged := True;
+          HaveStable := True;
+          BestDist := Dist;
+          BestPO := CandPO;
+          BestPN := CandPN;
+          BestEv := CandEv;
+        end;
+      end
+      else if (not HaveStable) and ((not HaveConverged) or (Dist < BestDist)) then
       begin
         HaveConverged := True;
         BestDist := Dist;
@@ -785,8 +938,8 @@ begin
     BestPO, BestPN, BestEv.ResidualNorm);
 end;
 
-function SolveBergSteadyState(const AInput: TBergInput;
-  const AInitThetaO, AInitThetaN: Double): TBergState;
+function SolveBergSteadyStateWithWarm(const AInput: TBergInput;
+  const AInitThetaO, AInitThetaN, AWarmPO2, AWarmPN2: Double): TBergState;
 var
   P: TBergParams;
   InitO, InitN: Double;
@@ -810,7 +963,13 @@ begin
   if (P.FlowN2MolS > 0.0) and (P.FlowO2MolS <= 0.0) then
     Exit(SolveSingleGas(P, True, InitN));
 
-  Result := SolveDualGas(P, InitO, InitN);
+  Result := SolveDualGas(P, InitO, InitN, AWarmPO2, AWarmPN2);
+end;
+
+function SolveBergSteadyState(const AInput: TBergInput;
+  const AInitThetaO, AInitThetaN: Double): TBergState;
+begin
+  Result := SolveBergSteadyStateWithWarm(AInput, AInitThetaO, AInitThetaN, 0.0, 0.0);
 end;
 
 procedure RunBergHysteresisSweep(const AInput: TBergInput;
@@ -820,7 +979,7 @@ procedure RunBergHysteresisSweep(const AInput: TBergInput;
 var
   Steps, I, UpCount, DownCount: Integer;
   Work: TBergInput;
-  Flow, InitO, InitN: Double;
+  Flow, InitO, InitN, WarmPO, WarmPN: Double;
   St: TBergState;
   Cancelled: Boolean;
 begin
@@ -837,6 +996,8 @@ begin
   Work := AInput;
   InitO := 0.0;
   InitN := 0.0;
+  WarmPO := 0.0;
+  WarmPN := 0.0;
   for I := 0 to Steps do
   begin
     if (ATerminated <> nil) and (TInterlocked.CompareExchange(ATerminated^, 0, 0) <> 0) then
@@ -850,11 +1011,13 @@ begin
     else
       Work.FlowO2Sccm := Flow;
 
-    St := SolveBergSteadyState(Work, InitO, InitN);
+    St := SolveBergSteadyStateWithWarm(Work, InitO, InitN, WarmPO, WarmPN);
     AUpSweep[I].FlowSccm := Flow;
     AUpSweep[I].State := St;
     InitO := St.ThetaTargetO;
     InitN := St.ThetaTargetN;
+    WarmPO := St.PartialPressureO2Pa;
+    WarmPN := St.PartialPressureN2Pa;
     Inc(UpCount);
   end;
 
@@ -872,6 +1035,8 @@ begin
       InitO := 1.0;
       InitN := 0.0;
     end;
+    WarmPO := 0.0;
+    WarmPN := 0.0;
 
     for I := 0 to Steps do
     begin
@@ -883,11 +1048,13 @@ begin
       else
         Work.FlowO2Sccm := Flow;
 
-      St := SolveBergSteadyState(Work, InitO, InitN);
+      St := SolveBergSteadyStateWithWarm(Work, InitO, InitN, WarmPO, WarmPN);
       ADownSweep[I].FlowSccm := Flow;
       ADownSweep[I].State := St;
       InitO := St.ThetaTargetO;
       InitN := St.ThetaTargetN;
+      WarmPO := St.PartialPressureO2Pa;
+      WarmPN := St.PartialPressureN2Pa;
       Inc(DownCount);
     end;
   end;
@@ -926,14 +1093,15 @@ begin
   AO := AP.NuO * AP.AlphaTargetO2 * FO2;
   AN := AP.NuN * AP.AlphaTargetN2 * FN2;
   Disp := AP.DispRate * AP.AlphaTargetO2 * FO2;
-  SO := AP.IonFluxM2s * Max(0.0, AP.Target.Oxide.SputterYieldAt500eV);
-  SN := AP.IonFluxM2s * Max(0.0, AP.Target.Nitride.SputterYieldAt500eV);
+  PrefactorP := ComputeEffectiveIonFluxM2s(AP, ThTO, ThTN);
+  SO := PrefactorP * ComputeOxideYield(AP, ThTO, ThTN);
+  SN := PrefactorP * ComputeNitrideYield(AP, ThTO, ThTN);
 
   Result[0] := (AO * ThTM + Disp * ThTN - SO * ThTO) / SURFACE_SITE_DENSITY_M2;
   Result[1] := (AN * ThTM - Disp * ThTN - SN * ThTN) / SURFACE_SITE_DENSITY_M2;
 
   AreaRatio := AP.TargetAreaM2 / AP.WallAreaM2;
-  Fmw := AP.IonFluxM2s * Max(0.0, ComputeMetallicYield(AP, ThTO, ThTN)) * ThTM * AreaRatio;
+  Fmw := PrefactorP * ComputeMetallicYield(AP, ThTO, ThTN) * ThTM * AreaRatio;
   FcOw := SO * ThTO * AreaRatio;
   FcNw := SN * ThTN * AreaRatio;
   Ftotw := Fmw + FcOw + FcNw;
@@ -945,10 +1113,14 @@ begin
 
   QPumpO := AP.PumpSpeedM3s * PO2 / (KB_SI * AP.GasTempK);
   QTargetO := AP.AlphaTargetO2 * FO2 * ThTM * AP.TargetAreaM2;
+  if (AP.NuO > 0.0) and (Disp > 0.0) then
+    QTargetO := QTargetO + (Disp * ThTN * AP.TargetAreaM2) / AP.NuO;
   QWallO := AP.AlphaWallO2 * FO2 * ThWM * AP.WallAreaM2;
 
   QPumpN := AP.PumpSpeedM3s * PN2 / (KB_SI * AP.GasTempK);
   QTargetN := AP.AlphaTargetN2 * FN2 * ThTM * AP.TargetAreaM2;
+  if (AP.NuN > 0.0) and (Disp > 0.0) then
+    QTargetN := QTargetN - (Disp * ThTN * AP.TargetAreaM2) / AP.NuN;
   QWallN := AP.AlphaWallN2 * FN2 * ThWM * AP.WallAreaM2;
 
   PrefactorP := (KB_SI * AP.GasTempK) / AP.ChamberVolM3;
@@ -975,14 +1147,12 @@ begin
 
   FO2 := AP.FluxFactorO2 * PEstO;
   FN2 := AP.FluxFactorN2 * PEstN;
-  SO := AP.IonFluxM2s * Max(0.0, AP.Target.Oxide.SputterYieldAt500eV);
-  SN := AP.IonFluxM2s * Max(0.0, AP.Target.Nitride.SputterYieldAt500eV);
-  if Abs(AP.YieldVoltageExp) <= 1.0e-12 then
-    Sm := AP.IonFluxM2s * Max(0.0, AP.Target.MetallicYieldAt500eV)
-  else
-    Sm := AP.IonFluxM2s * Max(0.0,
-      Max(ComputeMetallicYield(AP, 0.0, 0.0),
-          Max(ComputeMetallicYield(AP, 1.0, 0.0), ComputeMetallicYield(AP, 0.0, 1.0))));
+  SO := AP.IonFluxM2s * Max(ComputeOxideYield(AP, 0.0, 0.0),
+    Max(ComputeOxideYield(AP, 1.0, 0.0), ComputeOxideYield(AP, 0.0, 1.0)));
+  SN := AP.IonFluxM2s * Max(ComputeNitrideYield(AP, 0.0, 0.0),
+    Max(ComputeNitrideYield(AP, 1.0, 0.0), ComputeNitrideYield(AP, 0.0, 1.0)));
+  Sm := AP.IonFluxM2s * Max(ComputeMetallicYield(AP, 0.0, 0.0),
+    Max(ComputeMetallicYield(AP, 1.0, 0.0), ComputeMetallicYield(AP, 0.0, 1.0)));
 
   LamTarget := ((AP.NuO + AP.DispRate) * AP.AlphaTargetO2 * FO2 +
                 AP.NuN * AP.AlphaTargetN2 * FN2 + Max(SO, SN)) / SURFACE_SITE_DENSITY_M2;
@@ -1101,9 +1271,9 @@ function EvaluateCosputter(const AParams: TArray<TBergParams>;
 var
   N, K: Integer;
   P0: TBergParams;
-  FO2, FN2, ThetaM, AreaRatio: Double;
+  FO2, FN2, ThetaM, AreaRatio, IonFlux, Disp: Double;
   SumQTargetO, SumQTargetN, SumFmw, SumFcOw, SumFcNw, Ftotw: Double;
-  Weight, SumWeight, AvgNuO, AvgNuN, AvgAlphaWO, AvgAlphaWN: Double;
+  Weight, SumWeight, AvgNuAlphaWO, AvgNuAlphaWN, AvgAlphaWO, AvgAlphaWN: Double;
   BO, BN, ThetaWallM, QPumpO, QPumpN, QWallO, QWallN: Double;
   RFlowO, RFlowN, RWallO, RWallN, Scale: Double;
 begin
@@ -1124,8 +1294,8 @@ begin
   SumFcOw := 0.0;
   SumFcNw := 0.0;
   SumWeight := 0.0;
-  AvgNuO := 0.0;
-  AvgNuN := 0.0;
+  AvgNuAlphaWO := 0.0;
+  AvgNuAlphaWN := 0.0;
   AvgAlphaWO := 0.0;
   AvgAlphaWN := 0.0;
 
@@ -1133,35 +1303,40 @@ begin
   begin
     SolveTargetCoverage(AParams[K], FO2, FN2, Result.ThetaTargetO[K], Result.ThetaTargetN[K]);
     ThetaM := Max(0.0, 1.0 - Result.ThetaTargetO[K] - Result.ThetaTargetN[K]);
+    Disp := AParams[K].DispRate * AParams[K].AlphaTargetO2 * FO2;
     SumQTargetO := SumQTargetO + AParams[K].AlphaTargetO2 * FO2 * ThetaM * AParams[K].TargetAreaM2;
+    if (AParams[K].NuO > 0.0) and (Disp > 0.0) then
+      SumQTargetO := SumQTargetO + (Disp * Result.ThetaTargetN[K] * AParams[K].TargetAreaM2) / AParams[K].NuO;
     SumQTargetN := SumQTargetN + AParams[K].AlphaTargetN2 * FN2 * ThetaM * AParams[K].TargetAreaM2;
+    if (AParams[K].NuN > 0.0) and (Disp > 0.0) then
+      SumQTargetN := SumQTargetN - (Disp * Result.ThetaTargetN[K] * AParams[K].TargetAreaM2) / AParams[K].NuN;
 
     AreaRatio := AParams[K].TargetAreaM2 / P0.WallAreaM2;
-    Weight := AParams[K].IonFluxM2s * Max(0.0,
-      ComputeMetallicYield(AParams[K], Result.ThetaTargetO[K], Result.ThetaTargetN[K])) * ThetaM * AreaRatio;
+    IonFlux := ComputeEffectiveIonFluxM2s(AParams[K], Result.ThetaTargetO[K], Result.ThetaTargetN[K]);
+    Weight := IonFlux * ComputeMetallicYield(AParams[K], Result.ThetaTargetO[K], Result.ThetaTargetN[K]) * ThetaM * AreaRatio;
     SumFmw := SumFmw + Weight;
-    SumFcOw := SumFcOw + AParams[K].IonFluxM2s * Max(0.0, AParams[K].Target.Oxide.SputterYieldAt500eV) * Result.ThetaTargetO[K] * AreaRatio;
-    SumFcNw := SumFcNw + AParams[K].IonFluxM2s * Max(0.0, AParams[K].Target.Nitride.SputterYieldAt500eV) * Result.ThetaTargetN[K] * AreaRatio;
+    SumFcOw := SumFcOw + IonFlux * ComputeOxideYield(AParams[K], Result.ThetaTargetO[K], Result.ThetaTargetN[K]) * Result.ThetaTargetO[K] * AreaRatio;
+    SumFcNw := SumFcNw + IonFlux * ComputeNitrideYield(AParams[K], Result.ThetaTargetO[K], Result.ThetaTargetN[K]) * Result.ThetaTargetN[K] * AreaRatio;
 
     if Weight <= 0.0 then
       Weight := 1.0e-30;
     SumWeight := SumWeight + Weight;
-    AvgNuO := AvgNuO + Weight * AParams[K].NuO;
-    AvgNuN := AvgNuN + Weight * AParams[K].NuN;
+    AvgNuAlphaWO := AvgNuAlphaWO + Weight * AParams[K].NuO * AParams[K].AlphaWallO2;
+    AvgNuAlphaWN := AvgNuAlphaWN + Weight * AParams[K].NuN * AParams[K].AlphaWallN2;
     AvgAlphaWO := AvgAlphaWO + Weight * AParams[K].AlphaWallO2;
     AvgAlphaWN := AvgAlphaWN + Weight * AParams[K].AlphaWallN2;
   end;
 
   if SumWeight > 0.0 then
   begin
-    AvgNuO := AvgNuO / SumWeight;
-    AvgNuN := AvgNuN / SumWeight;
+    AvgNuAlphaWO := AvgNuAlphaWO / SumWeight;
+    AvgNuAlphaWN := AvgNuAlphaWN / SumWeight;
     AvgAlphaWO := AvgAlphaWO / SumWeight;
     AvgAlphaWN := AvgAlphaWN / SumWeight;
   end;
 
-  BO := AvgNuO * AvgAlphaWO * FO2;
-  BN := AvgNuN * AvgAlphaWN * FN2;
+  BO := AvgNuAlphaWO * FO2;
+  BN := AvgNuAlphaWN * FN2;
   SolveWallCoverage(BO, BN, SumFmw, SumFcOw, SumFcNw, Result.ThetaWallO, Result.ThetaWallN);
 
   ThetaWallM := Max(0.0, 1.0 - Result.ThetaWallO - Result.ThetaWallN);
@@ -1185,15 +1360,61 @@ begin
   Result.ResidualNorm := Sqrt(RWallO * RWallO + RWallN * RWallN + RFlowO * RFlowO + RFlowN * RFlowN);
 end;
 
+function RefineCosputterRoot1D(const AParams: TArray<TBergParams>; AIsN2: Boolean;
+  ALo, AHi, ATargetFlow: Double): Double;
+var
+  Lo, Hi, Mid, FLo, FMid: Double;
+  Ev: TCosputterEval;
+  Iter: Integer;
+begin
+  Lo := ALo;
+  Hi := AHi;
+  if AIsN2 then
+    Ev := EvaluateCosputter(AParams, 0.0, Lo)
+  else
+    Ev := EvaluateCosputter(AParams, Lo, 0.0);
+  if AIsN2 then
+    FLo := Ev.QCalcN2 - ATargetFlow
+  else
+    FLo := Ev.QCalcO2 - ATargetFlow;
+
+  for Iter := 0 to 89 do
+  begin
+    Mid := 0.5 * (Lo + Hi);
+    if AIsN2 then
+      Ev := EvaluateCosputter(AParams, 0.0, Mid)
+    else
+      Ev := EvaluateCosputter(AParams, Mid, 0.0);
+    if AIsN2 then
+      FMid := Ev.QCalcN2 - ATargetFlow
+    else
+      FMid := Ev.QCalcO2 - ATargetFlow;
+    if (Abs(FMid) <= 1.0e-14 * Max(ATargetFlow, 1.0)) or
+       (Abs(Hi - Lo) <= 1.0e-14 * Max(Mid, 1.0e-18)) then
+      Exit(Mid);
+    if (FLo <= 0.0) = (FMid <= 0.0) then
+    begin
+      Lo := Mid;
+      FLo := FMid;
+    end
+    else
+      Hi := Mid;
+  end;
+  Result := 0.5 * (Lo + Hi);
+end;
+
 function SolveCosputterSingleGas(const AParams: TArray<TBergParams>;
-  AIsN2: Boolean): Double;
+  AIsN2: Boolean; AInitTheta: Double): Double;
 const
-  GRID_COUNT = 600;
+  GRID_COUNT = 800;
 var
   P0: TBergParams;
-  TargetFlow, PMin, PMax, LogMin, LogMax, PPrev, PCurr, FPrev, FCurr, Lo, Hi, Mid, FLo, FMid: Double;
-  Ev: TCosputterEval;
-  I, Iter: Integer;
+  TargetFlow, PMin, PMax, LogMin, LogMax, PPrev, PCurr, FPrev, FCurr: Double;
+  Ev, EvPlus, EvMinus: TCosputterEval;
+  Roots: TArray<Double>;
+  RootCount, I, K: Integer;
+  PRoot, BestP, BestDist, Dist, MeanTheta, Slope, Dp: Double;
+  HasStable, IsStable: Boolean;
 begin
   P0 := AParams[0];
   if AIsN2 then
@@ -1221,6 +1442,8 @@ begin
     PMax := PMax * 4.0;
   end;
 
+  SetLength(Roots, 8);
+  RootCount := 0;
   PMin := Min(1.0e-8, PMax * 1.0e-7);
   LogMin := Ln(PMin);
   LogMax := Ln(PMax);
@@ -1239,62 +1462,210 @@ begin
     else
       FCurr := Ev.QCalcO2 - TargetFlow;
 
-    if (FPrev < 0.0) and (FCurr >= 0.0) then
+    if (FPrev = 0.0) or ((FPrev < 0.0) and (FCurr >= 0.0)) or ((FPrev > 0.0) and (FCurr <= 0.0)) then
     begin
-      Lo := PPrev;
-      Hi := PCurr;
-      FLo := FPrev;
-      for Iter := 0 to 89 do
+      PRoot := RefineCosputterRoot1D(AParams, AIsN2, PPrev, PCurr, TargetFlow);
+      if (RootCount = 0) or (Abs(PRoot - Roots[RootCount - 1]) > 1.0e-9 * Max(PRoot, 1.0e-12)) then
       begin
-        Mid := 0.5 * (Lo + Hi);
-        if AIsN2 then
-          Ev := EvaluateCosputter(AParams, 0.0, Mid)
-        else
-          Ev := EvaluateCosputter(AParams, Mid, 0.0);
-        if AIsN2 then
-          FMid := Ev.QCalcN2 - TargetFlow
-        else
-          FMid := Ev.QCalcO2 - TargetFlow;
-        if (Abs(FMid) <= 1.0e-14 * Max(TargetFlow, 1.0)) or
-           (Abs(Hi - Lo) <= 1.0e-14 * Max(Mid, 1.0e-18)) then
-          Exit(Mid);
-        if (FLo <= 0.0) = (FMid <= 0.0) then
-        begin
-          Lo := Mid;
-          FLo := FMid;
-        end
-        else
-          Hi := Mid;
+        if RootCount >= Length(Roots) then
+          SetLength(Roots, Length(Roots) * 2);
+        Roots[RootCount] := PRoot;
+        Inc(RootCount);
       end;
-      Exit(0.5 * (Lo + Hi));
     end;
 
     PPrev := PCurr;
     FPrev := FCurr;
   end;
 
-  Result := PMax;
+  if RootCount = 0 then
+    Exit(PMax);
+  if RootCount = 1 then
+    Exit(Roots[0]);
+
+  BestP := Roots[0];
+  BestDist := 1.0e30;
+  HasStable := False;
+  for I := 0 to RootCount - 1 do
+  begin
+    PRoot := Roots[I];
+    Dp := Max(PRoot * 1.0e-5, 1.0e-12);
+    if AIsN2 then
+    begin
+      Ev := EvaluateCosputter(AParams, 0.0, PRoot);
+      EvPlus := EvaluateCosputter(AParams, 0.0, PRoot + Dp);
+      EvMinus := EvaluateCosputter(AParams, 0.0, Max(0.0, PRoot - Dp));
+      Slope := EvPlus.QCalcN2 - EvMinus.QCalcN2;
+      MeanTheta := 0.0;
+      for K := 0 to High(Ev.ThetaTargetN) do
+        MeanTheta := MeanTheta + Ev.ThetaTargetN[K];
+      MeanTheta := MeanTheta / Length(Ev.ThetaTargetN);
+    end
+    else
+    begin
+      Ev := EvaluateCosputter(AParams, PRoot, 0.0);
+      EvPlus := EvaluateCosputter(AParams, PRoot + Dp, 0.0);
+      EvMinus := EvaluateCosputter(AParams, Max(0.0, PRoot - Dp), 0.0);
+      Slope := EvPlus.QCalcO2 - EvMinus.QCalcO2;
+      MeanTheta := 0.0;
+      for K := 0 to High(Ev.ThetaTargetO) do
+        MeanTheta := MeanTheta + Ev.ThetaTargetO[K];
+      MeanTheta := MeanTheta / Length(Ev.ThetaTargetO);
+    end;
+
+    IsStable := Slope > 0.0;
+    Dist := Abs(MeanTheta - AInitTheta);
+    if IsStable then
+    begin
+      if (not HasStable) or (Dist < BestDist) then
+      begin
+        HasStable := True;
+        BestDist := Dist;
+        BestP := PRoot;
+      end;
+    end
+    else if (not HasStable) and (Dist < BestDist) then
+    begin
+      BestDist := Dist;
+      BestP := PRoot;
+    end;
+  end;
+
+  Result := BestP;
+end;
+
+function RunCosputterNewton2D(const AParams: TArray<TBergParams>;
+  PStartO2, PStartN2: Double;
+  out AOutPO2, AOutPN2: Double; out AOutEval: TCosputterEval): Boolean;
+var
+  P0: TBergParams;
+  U, V, R1, R2, CandR1, CandR2, Merit, NewMerit, Lambda, Eps: Double;
+  J11, J12, J21, J22, A11, A12, A22, B1, B2, Det, StepU, StepV, Alpha, CandU, CandV: Double;
+  Ev, EvP, EvM: TCosputterEval;
+  Iter, Bt: Integer;
+  Accepted: Boolean;
+begin
+  P0 := AParams[0];
+  U := Ln(Max(PStartO2, 1.0e-12));
+  V := Ln(Max(PStartN2, 1.0e-12));
+  Lambda := 1.0e-6;
+  Ev := EvaluateCosputter(AParams, Exp(U), Exp(V));
+  R1 := (Ev.QCalcO2 - P0.FlowO2MolS) / P0.FlowO2MolS;
+  R2 := (Ev.QCalcN2 - P0.FlowN2MolS) / P0.FlowN2MolS;
+  Merit := 0.5 * (R1 * R1 + R2 * R2);
+
+  for Iter := 0 to 79 do
+  begin
+    if (Sqrt(R1 * R1 + R2 * R2) < 1.0e-12) or (Ev.ResidualNorm < 1.0e-11) then
+      Break;
+    Eps := 1.0e-6;
+    EvP := EvaluateCosputter(AParams, Exp(U + Eps), Exp(V));
+    EvM := EvaluateCosputter(AParams, Exp(U - Eps), Exp(V));
+    J11 := ((EvP.QCalcO2 - EvM.QCalcO2) / (2.0 * Eps)) / P0.FlowO2MolS;
+    J21 := ((EvP.QCalcN2 - EvM.QCalcN2) / (2.0 * Eps)) / P0.FlowN2MolS;
+
+    EvP := EvaluateCosputter(AParams, Exp(U), Exp(V + Eps));
+    EvM := EvaluateCosputter(AParams, Exp(U), Exp(V - Eps));
+    J12 := ((EvP.QCalcO2 - EvM.QCalcO2) / (2.0 * Eps)) / P0.FlowO2MolS;
+    J22 := ((EvP.QCalcN2 - EvM.QCalcN2) / (2.0 * Eps)) / P0.FlowN2MolS;
+
+    Accepted := False;
+    for Bt := 0 to 12 do
+    begin
+      A11 := J11 * J11 + J21 * J21 + Lambda;
+      A12 := J11 * J12 + J21 * J22;
+      A22 := J12 * J12 + J22 * J22 + Lambda;
+      B1 := -(J11 * R1 + J21 * R2);
+      B2 := -(J12 * R1 + J22 * R2);
+      Det := A11 * A22 - A12 * A12;
+      if Abs(Det) < 1.0e-30 then
+      begin
+        Lambda := Lambda * 10.0;
+        Continue;
+      end;
+      StepU := (A22 * B1 - A12 * B2) / Det;
+      StepV := (-A12 * B1 + A11 * B2) / Det;
+      Alpha := 1.0;
+      if Max(Abs(StepU), Abs(StepV)) > 2.0 then
+        Alpha := 2.0 / Max(Abs(StepU), Abs(StepV));
+      CandU := EnsureRange(U + Alpha * StepU, -35.0, 20.0);
+      CandV := EnsureRange(V + Alpha * StepV, -35.0, 20.0);
+      EvP := EvaluateCosputter(AParams, Exp(CandU), Exp(CandV));
+      CandR1 := (EvP.QCalcO2 - P0.FlowO2MolS) / P0.FlowO2MolS;
+      CandR2 := (EvP.QCalcN2 - P0.FlowN2MolS) / P0.FlowN2MolS;
+      NewMerit := 0.5 * (CandR1 * CandR1 + CandR2 * CandR2);
+      if NewMerit < Merit then
+      begin
+        U := CandU;
+        V := CandV;
+        Ev := EvP;
+        R1 := CandR1;
+        R2 := CandR2;
+        Merit := NewMerit;
+        Lambda := Max(Lambda * 0.3, 1.0e-12);
+        Accepted := True;
+        Break;
+      end
+      else
+        Lambda := Min(Lambda * 5.0, 1.0e8);
+    end;
+    if not Accepted then
+      Break;
+  end;
+
+  AOutPO2 := Exp(U);
+  AOutPN2 := Exp(V);
+  AOutEval := Ev;
+  Result := (Sqrt(R1 * R1 + R2 * R2) < 1.0e-6) and (Ev.ResidualNorm < 1.0e-6);
+end;
+
+function IsCosputterDualGasStable(const AParams: TArray<TBergParams>;
+  PO2, PN2: Double): Boolean;
+var
+  U, V, Eps, J11, J12, J21, J22: Double;
+  EvP, EvM: TCosputterEval;
+begin
+  U := Ln(Max(PO2, 1.0e-12));
+  V := Ln(Max(PN2, 1.0e-12));
+  Eps := 1.0e-5;
+  EvP := EvaluateCosputter(AParams, Exp(U + Eps), Exp(V));
+  EvM := EvaluateCosputter(AParams, Exp(U - Eps), Exp(V));
+  J11 := (EvP.QCalcO2 - EvM.QCalcO2) / (2.0 * Eps);
+  J21 := (EvP.QCalcN2 - EvM.QCalcN2) / (2.0 * Eps);
+
+  EvP := EvaluateCosputter(AParams, Exp(U), Exp(V + Eps));
+  EvM := EvaluateCosputter(AParams, Exp(U), Exp(V - Eps));
+  J12 := (EvP.QCalcO2 - EvM.QCalcO2) / (2.0 * Eps);
+  J22 := (EvP.QCalcN2 - EvM.QCalcN2) / (2.0 * Eps);
+
+  Result := (J11 + J22 > 0.0) and (J11 * J22 - J12 * J21 > 0.0);
 end;
 
 procedure SolveBergCosputterSteadyState(const AInputs: TArray<TBergInput>;
-  out AStates: TArray<TBergState>);
+  out AStates: TArray<TBergState>;
+  AInitThetaO: Double = 0.0; AInitThetaN: Double = 0.0);
 var
-  N, K, Iter, Bt: Integer;
+  N, K, I: Integer;
   Params: TArray<TBergParams>;
   P0: TBergParams;
-  PO2, PN2, U, V, R1, R2, CandR1, CandR2, Merit, NewMerit, Lambda, Eps: Double;
-  J11, J12, J21, J22, A11, A12, A22, B1, B2, Det, StepU, StepV, Alpha, CandU, CandV: Double;
-  Ev, EvP, EvM: TCosputterEval;
-  Accepted: Boolean;
+  InitO, InitN, PO2, PN2, PMaxO, PMaxN: Double;
+  StartsO, StartsN: array[0..3] of Double;
+  CandPO, CandPN, BestDist, Dist, MeanO, MeanN: Double;
+  Ev, CandEv, BestEv: TCosputterEval;
+  HaveConverged, HaveStable, IsStab: Boolean;
 begin
   N := Length(AInputs);
   SetLength(AStates, N);
   if N = 0 then
     Exit;
 
+  InitO := AInitThetaO;
+  InitN := AInitThetaN;
+  ProjectToSimplex(InitO, InitN);
+
   if N = 1 then
   begin
-    AStates[0] := SolveBergSteadyState(AInputs[0], 0.0, 0.0);
+    AStates[0] := SolveBergSteadyState(AInputs[0], InitO, InitN);
     Exit;
   end;
 
@@ -1307,87 +1678,92 @@ begin
   PN2 := 0.0;
 
   if (P0.FlowO2MolS > 0.0) and (P0.FlowN2MolS <= 0.0) then
-    PO2 := SolveCosputterSingleGas(Params, False)
+    PO2 := SolveCosputterSingleGas(Params, False, InitO)
   else if (P0.FlowN2MolS > 0.0) and (P0.FlowO2MolS <= 0.0) then
-    PN2 := SolveCosputterSingleGas(Params, True)
+    PN2 := SolveCosputterSingleGas(Params, True, InitN)
   else if (P0.FlowO2MolS > 0.0) and (P0.FlowN2MolS > 0.0) then
   begin
     if P0.PumpSpeedM3s > 0.0 then
     begin
-      U := Ln(Max(0.5 * P0.FlowO2MolS * KB_SI * P0.GasTempK / P0.PumpSpeedM3s, 1.0e-12));
-      V := Ln(Max(0.5 * P0.FlowN2MolS * KB_SI * P0.GasTempK / P0.PumpSpeedM3s, 1.0e-12));
+      PMaxO := P0.FlowO2MolS * KB_SI * P0.GasTempK / P0.PumpSpeedM3s;
+      PMaxN := P0.FlowN2MolS * KB_SI * P0.GasTempK / P0.PumpSpeedM3s;
     end
     else
     begin
-      U := Ln(1.0e-2);
-      V := Ln(1.0e-2);
+      PMaxO := 1.0;
+      PMaxN := 1.0;
     end;
-    Lambda := 1.0e-6;
-    Ev := EvaluateCosputter(Params, Exp(U), Exp(V));
-    R1 := (Ev.QCalcO2 - P0.FlowO2MolS) / P0.FlowO2MolS;
-    R2 := (Ev.QCalcN2 - P0.FlowN2MolS) / P0.FlowN2MolS;
-    Merit := 0.5 * (R1 * R1 + R2 * R2);
 
-    for Iter := 0 to 79 do
+    if InitO + InitN >= 0.5 then
     begin
-      if (Sqrt(R1 * R1 + R2 * R2) < 1.0e-12) or (Ev.ResidualNorm < 1.0e-11) then
-        Break;
-      Eps := 1.0e-6;
-      EvP := EvaluateCosputter(Params, Exp(U + Eps), Exp(V));
-      EvM := EvaluateCosputter(Params, Exp(U - Eps), Exp(V));
-      J11 := ((EvP.QCalcO2 - EvM.QCalcO2) / (2.0 * Eps)) / P0.FlowO2MolS;
-      J21 := ((EvP.QCalcN2 - EvM.QCalcN2) / (2.0 * Eps)) / P0.FlowN2MolS;
-
-      EvP := EvaluateCosputter(Params, Exp(U), Exp(V + Eps));
-      EvM := EvaluateCosputter(Params, Exp(U), Exp(V - Eps));
-      J12 := ((EvP.QCalcO2 - EvM.QCalcO2) / (2.0 * Eps)) / P0.FlowO2MolS;
-      J22 := ((EvP.QCalcN2 - EvM.QCalcN2) / (2.0 * Eps)) / P0.FlowN2MolS;
-
-      Accepted := False;
-      for Bt := 0 to 12 do
-      begin
-        A11 := J11 * J11 + J21 * J21 + Lambda;
-        A12 := J11 * J12 + J21 * J22;
-        A22 := J12 * J12 + J22 * J22 + Lambda;
-        B1 := -(J11 * R1 + J21 * R2);
-        B2 := -(J12 * R1 + J22 * R2);
-        Det := A11 * A22 - A12 * A12;
-        if Abs(Det) < 1.0e-30 then
-        begin
-          Lambda := Lambda * 10.0;
-          Continue;
-        end;
-        StepU := (A22 * B1 - A12 * B2) / Det;
-        StepV := (-A12 * B1 + A11 * B2) / Det;
-        Alpha := 1.0;
-        if Max(Abs(StepU), Abs(StepV)) > 2.0 then
-          Alpha := 2.0 / Max(Abs(StepU), Abs(StepV));
-        CandU := EnsureRange(U + Alpha * StepU, -35.0, 20.0);
-        CandV := EnsureRange(V + Alpha * StepV, -35.0, 20.0);
-        EvP := EvaluateCosputter(Params, Exp(CandU), Exp(CandV));
-        CandR1 := (EvP.QCalcO2 - P0.FlowO2MolS) / P0.FlowO2MolS;
-        CandR2 := (EvP.QCalcN2 - P0.FlowN2MolS) / P0.FlowN2MolS;
-        NewMerit := 0.5 * (CandR1 * CandR1 + CandR2 * CandR2);
-        if NewMerit < Merit then
-        begin
-          U := CandU;
-          V := CandV;
-          Ev := EvP;
-          R1 := CandR1;
-          R2 := CandR2;
-          Merit := NewMerit;
-          Lambda := Max(Lambda * 0.3, 1.0e-12);
-          Accepted := True;
-          Break;
-        end
-        else
-          Lambda := Min(Lambda * 5.0, 1.0e8);
-      end;
-      if not Accepted then
-        Break;
+      StartsO[0] := 0.9 * PMaxO;
+      StartsN[0] := 0.9 * PMaxN;
+      StartsO[1] := 0.1 * PMaxO;
+      StartsN[1] := 0.1 * PMaxN;
+    end
+    else
+    begin
+      StartsO[0] := 0.05 * PMaxO;
+      StartsN[0] := 0.05 * PMaxN;
+      StartsO[1] := 0.9 * PMaxO;
+      StartsN[1] := 0.9 * PMaxN;
     end;
-    PO2 := Exp(U);
-    PN2 := Exp(V);
+    StartsO[2] := 0.9 * PMaxO;
+    StartsN[2] := 0.05 * PMaxN;
+    StartsO[3] := 0.05 * PMaxO;
+    StartsN[3] := 0.9 * PMaxN;
+
+    PO2 := StartsO[0];
+    PN2 := StartsN[0];
+    BestEv := EvaluateCosputter(Params, PO2, PN2);
+    BestDist := 1.0e30;
+    HaveConverged := False;
+    HaveStable := False;
+
+    for I := 0 to High(StartsO) do
+    begin
+      if RunCosputterNewton2D(Params, StartsO[I], StartsN[I], CandPO, CandPN, CandEv) then
+      begin
+        IsStab := IsCosputterDualGasStable(Params, CandPO, CandPN);
+        MeanO := 0.0;
+        MeanN := 0.0;
+        for K := 0 to N - 1 do
+        begin
+          MeanO := MeanO + CandEv.ThetaTargetO[K];
+          MeanN := MeanN + CandEv.ThetaTargetN[K];
+        end;
+        MeanO := MeanO / N;
+        MeanN := MeanN / N;
+        Dist := Hypot(MeanO - InitO, MeanN - InitN);
+
+        if IsStab then
+        begin
+          if (not HaveStable) or (Dist < BestDist) then
+          begin
+            HaveConverged := True;
+            HaveStable := True;
+            BestDist := Dist;
+            PO2 := CandPO;
+            PN2 := CandPN;
+            BestEv := CandEv;
+          end;
+        end
+        else if (not HaveStable) and ((not HaveConverged) or (Dist < BestDist)) then
+        begin
+          HaveConverged := True;
+          BestDist := Dist;
+          PO2 := CandPO;
+          PN2 := CandPN;
+          BestEv := CandEv;
+        end;
+      end
+      else if (not HaveConverged) and (CandEv.ResidualNorm < BestEv.ResidualNorm) then
+      begin
+        PO2 := CandPO;
+        PN2 := CandPN;
+        BestEv := CandEv;
+      end;
+    end;
   end;
 
   Ev := EvaluateCosputter(Params, PO2, PN2);

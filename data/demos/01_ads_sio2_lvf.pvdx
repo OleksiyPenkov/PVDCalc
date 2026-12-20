@@ -111,9 +111,10 @@
     "num_particles": 200000,
     "deposition_time_sec": 120,
     "record_blade_packets": true,
-    "use_time_sliced_blade": true,
+    "use_time_sliced_blade": false,
     "split_molecular_impacts": true,
     "seed": 42,
-    "num_threads": 0
+    "num_threads": 0,
+    "use_gpu": true
   }
 }

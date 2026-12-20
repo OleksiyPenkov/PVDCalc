@@ -1748,6 +1748,8 @@ begin
         Proj.Simulation.NumParticles := 1000;
         Proj.Simulation.GridNx := 8;
         Proj.Simulation.GridNy := 8;
+        Proj.Chamber.BladeEnabled := True;
+        Proj.Simulation.UseTimeSlicedBlade := True;
         SetLength(Proj.MdProbes, 1);
         Proj.MdProbes[0] := Default(TMdProbeSpec);
         Proj.MdProbes[0].Name := 'center';

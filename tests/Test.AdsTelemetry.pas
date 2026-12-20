@@ -29,6 +29,8 @@ type
     procedure TestLiveLabAdsLog3051AndXrcx260201B;
     [Test]
     procedure TestP0TelemetryFilterUnitsAndHmsRollover;
+    [Test]
+    procedure TestXrcxPerPeriodRecipeLoopsUnitsHampelFlatAndAnchoredGasRoles;
   end;
 
 implementation
@@ -738,6 +740,143 @@ begin
     Assert.AreEqual(100.0, LogData.ActiveMeanPressureMTorr, 0.5, 'Sustained 100 mTorr pressure in L3_36 must not be clipped');
   finally
     Enc.Free;
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
+end;
+
+procedure TAdsTelemetryTests.TestXrcxPerPeriodRecipeLoopsUnitsHampelFlatAndAnchoredGasRoles;
+var
+  TempDir, SubDir, XrcxPath, DscPath, RcpxPath, LogPath, TsvPath: string;
+  Utf8NoBom: TUTF8Encoding;
+  XrcxSum: TXrcxSummary;
+  DscRec, RcpxRec: TAdsRecipeData;
+  LogData, TsvData: TAdsTelemetryLog;
+  PerPeriodSec, TotalSec: Double;
+  Lines: TStringList;
+  HeaderCols, UnitCols: TArray<string>;
+  I: Integer;
+begin
+  TempDir := TPath.Combine(TPath.GetTempPath, 'PVDCalcAdsReg_' + TGuid.NewGuid.ToString);
+  SubDir := TPath.Combine(TempDir, 'Sputter-Simulation');
+  TDirectory.CreateDirectory(SubDir);
+  Utf8NoBom := TUTF8Encoding.Create(False);
+  try
+    XrcxPath := TPath.Combine(TempDir, 'graded_perperiod.xrcx');
+    TFile.WriteAllText(XrcxPath,
+      '{"chiSquared":1.1,"structure":{"stacks":[' +
+      '{"name":"BlockA","repetitions":4,"layers":[' +
+      '{"material":"W","thickness":{"value":14.0,"perPeriod":[12.0,14.0,16.0,18.0]},"roughness":{"value":2.0},"density":{"value":18.5}},' +
+      '{"material":"B4C","thickness":{"value":30.0},"ProfileH":"28.0;30.0;32.0;34.0;","roughness":{"value":2.0},"density":{"value":2.5}}]},' +
+      '{"name":"BlockB","repetitions":4,"layers":[' +
+      '{"material":"W","thickness":{"value":50.0},"roughness":{"value":2.0},"density":{"value":18.5}}]}' +
+      '],"substrate":{"material":"Si"}}}', Utf8NoBom);
+    XrcxSum := LoadXrcxThicknessSummary(XrcxPath);
+    Assert.AreEqual(4, XrcxSum.BilayersN);
+    Assert.AreEqual(40.0, XrcxSum.PeriodP1Angstrom, 1.0e-6);
+    Assert.AreEqual(52.0, XrcxSum.PeriodPNAngstrom, 1.0e-6);
+    Assert.AreEqual(15.0, SelectXrcxLayerThicknessAngstrom(XrcxSum, 'W', True), 1.0e-6,
+      'Per-period selection must use primary stack mean and not sum unrelated BlockB');
+    Assert.AreEqual(31.0, SelectXrcxLayerThicknessAngstrom(XrcxSum, 'B4C', True), 1.0e-6);
+    Assert.AreEqual(124.0, SelectXrcxLayerThicknessAngstrom(XrcxSum, 'B4C', False), 1.0e-6);
+
+    DscPath := TPath.Combine(TempDir, 'ml_units.dsc');
+    TFile.WriteAllText(DscPath,
+      'var P 0.27Pa' + sLineBreak +
+      'var WarmUpTime 10min' + sLineBreak +
+      'var currentW 0.5A' + sLineBreak +
+      'var BiasFreq 40000Hz' + sLineBreak +
+      'var timeW 12s' + sLineBreak +
+      'var timeB4C 25s' + sLineBreak +
+      'start' + sLineBreak +
+      '  loop 20' + sLineBreak +
+      '    deposit W timeW Home' + sLineBreak +
+      '    deposit B4C timeB4C Home' + sLineBreak +
+      '  endloop' + sLineBreak +
+      'finish' + sLineBreak, Utf8NoBom);
+    DscRec := LoadAdsDscRecipe(DscPath);
+    Assert.AreEqual(0.27 * 7.5006168, DscRec.PressureMTorr, 1.0e-4);
+    Assert.AreEqual(600.0, DscRec.WarmUpTimeSec, 1.0e-6);
+    Assert.AreEqual(500.0, DscRec.CurrentSetMa, 1.0e-6);
+    Assert.AreEqual(40.0, DscRec.BiasFreqKHz, 1.0e-6);
+    Assert.AreEqual(20, DscRec.LoopCount);
+    Assert.AreEqual(740.0, DscRec.DepositionTimeSec, 1.0e-6);
+    Assert.IsTrue(DscRec.TryGetMaterialDepositionTimeSec('W', PerPeriodSec, TotalSec));
+    Assert.AreEqual(12.0, PerPeriodSec, 1.0e-6);
+    Assert.AreEqual(240.0, TotalSec, 1.0e-6);
+
+    RcpxPath := TPath.Combine(TempDir, 'no_double_scale.rcpx');
+    TFile.WriteAllText(RcpxPath,
+      '<Recipe><Parameters>' +
+      '<Param name="Pressure" unit="Pa">0.27Pa</Param>' +
+      '<Param name="Height" unit="cm">10cm</Param>' +
+      '<Param name="CurrentW" unit="mA">0.5A</Param>' +
+      '<Param name="TimeW" unit="s">1min</Param>' +
+      '</Parameters></Recipe>', Utf8NoBom);
+    RcpxRec := LoadAdsRcpxRecipe(RcpxPath);
+    Assert.AreEqual(0.27 * 7.5006168, RcpxRec.PressureMTorr, 1.0e-4,
+      'Explicit Pa suffix must not be scaled a second time by unit="Pa"');
+    Assert.AreEqual(100.0, RcpxRec.StageHeightMm, 1.0e-6);
+    Assert.AreEqual(500.0, RcpxRec.CurrentSetMa, 1.0e-6);
+    Assert.AreEqual(60.0, RcpxRec.DepositionTimeSec, 1.0e-6);
+
+    LogPath := TPath.Combine(TempDir, 'flat_spike_and_backstep.log');
+    SetLength(HeaderCols, 36);
+    SetLength(UnitCols, 36);
+    for I := 0 to 35 do
+    begin
+      HeaderCols[I] := Format('Col%d', [I]);
+      UnitCols[I] := '';
+    end;
+    HeaderCols[0] := 'Time';
+    HeaderCols[2] := 'Baratron';
+    HeaderCols[5] := 'Substrate';
+    HeaderCols[16] := 'MFC 1';
+    HeaderCols[17] := 'MFC 2';
+    HeaderCols[24] := 'Current (DC 4001 A)';
+    HeaderCols[25] := 'Voltage (DC 4001 A)';
+    UnitCols[2] := 'mTorr';
+    UnitCols[24] := 'mA';
+    UnitCols[25] := 'V';
+    Lines := TStringList.Create;
+    try
+      Lines.Add(string.Join(#9, HeaderCols));
+      Lines.Add(string.Join(#9, UnitCols));
+      Lines.Add(BuildL336Row('10:00:00', 2.0, 25.0, 0.0, 30.0, 0.0, 0.0, 400.0, 500.0));
+      Lines.Add(BuildL336Row('10:00:01', 2.0, 25.0, 0.0, 30.0, 0.0, 0.0, 400.0, 500.0));
+      Lines.Add(BuildL336Row('10:00:02', 0.0, 25.0, 0.0, 30.0, 0.0, 0.0, 1100.0, 500.0));
+      Lines.Add(BuildL336Row('10:00:01', 2.0, 25.0, 0.0, 30.0, 0.0, 0.0, 400.0, 500.0));
+      Lines.Add(BuildL336Row('10:00:03', 2.0, 25.0, 0.0, 30.0, 0.0, 0.0, 400.0, 500.0));
+      Lines.Add(BuildL336Row('10:00:04', 2.0, 25.0, 0.0, 30.0, 0.0, 0.0, 400.0, 500.0));
+      Lines.Add(BuildL336Row('10:00:05', 2.0, 25.0, 0.0, 30.0, 0.0, 0.0, 800.0, 250.0));
+      Lines.Add(BuildL336Row('10:00:06', 2.0, 25.0, 0.0, 30.0, 0.0, 0.0, 800.0, 250.0));
+      TFile.WriteAllText(LogPath, Lines.Text, Utf8NoBom);
+    finally
+      Lines.Free;
+    end;
+    LogData := LoadAdsTelemetryFile(LogPath);
+    Assert.AreEqual<Integer>(7, LogData.TotalRows, 'Small 1 s backward HMS jump must be skipped');
+    Assert.AreEqual(400.0, LogData.Samples[2].VoltageV, 1.0e-6,
+      'In-range 1100 V spike on flat 400 V signal must be replaced');
+    Assert.AreEqual(2.0, LogData.Samples[2].PressureMTorr, 1.0e-6,
+      'Zero-pressure dropout on flat 2.0 mTorr signal must be replaced');
+    Assert.AreEqual(LogData.DcA.EnergyJ / LogData.DcA.ActiveDurationSec, LogData.DcA.MeanPowerW, 1.0e-9);
+    Assert.AreEqual(200.0, LogData.DcA.MeanPowerW, 1.0,
+      'Time-weighted mean power <VI> must equal 200 W instead of <V><I>=219 W');
+
+    TsvPath := TPath.Combine(SubDir, 'coating_testing_standard_two_deposition.tsv');
+    TFile.WriteAllText(TsvPath,
+      'Time'#9'Elapsed'#9'S_pm'#9'S_KCM91'#9'S_G500#1'#9'MFC_N21'#9'MFC_Ar1'#9'MFC_Ar2'#9'MFC_N22'#9'PSU_DC4001A_V'#9'PSU_DC4001A_I'#9'PSU_G3F_B_V'#9'PSU_G3F_B_I'#9'PSU_G3F_C_V'#9'PSU_G3F_C_I' + sLineBreak +
+      'HH:mm:ss'#9's'#9'Torr'#9'C'#9'Torr'#9'sccm'#9'sccm'#9'sccm'#9'sccm'#9'V'#9'A'#9'V'#9'A'#9'V'#9'A' + sLineBreak +
+      '10:00:00'#9'0.0'#9'1E-6'#9'25'#9'0.002'#9'5.0'#9'30.0'#9'0.0'#9'0.0'#9'500'#9'500'#9'0'#9'0'#9'0'#9'0' + sLineBreak +
+      '10:00:01'#9'1.0'#9'1E-6'#9'25'#9'0.002'#9'5.0'#9'30.0'#9'0.0'#9'0.0'#9'500'#9'500'#9'0'#9'0'#9'0'#9'0' + sLineBreak,
+      Utf8NoBom);
+    TsvData := LoadAdsTelemetryFile(TsvPath, gcrAuto, gcrAuto);
+    Assert.IsFalse(TsvData.IsO2, 'Substrings in Simulation/deposition/two must not trigger O2');
+    Assert.IsFalse(TsvData.IsN2, 'Substrings in coating/testing/standard must not trigger N2');
+    Assert.IsTrue(ContainsNote(TsvData.HygieneNotes, 'unresolved_auto'));
+  finally
+    Utf8NoBom.Free;
     if TDirectory.Exists(TempDir) then
       TDirectory.Delete(TempDir, True);
   end;

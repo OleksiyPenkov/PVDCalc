@@ -40,6 +40,7 @@ type
     LiftDMm: Double;
     RadialOffsetMm: Double;
     TargetMassAmu: Double;
+    IonTempEv: Double;
   end;
 
   TSheathResult = record
@@ -50,6 +51,7 @@ type
     CriticalAreaRatioMuC: Double;
     LocalPlasmaDensityM3: Double;
     EffectiveIonMassAmu: Double;
+    MetalIonMassAmu: Double;
     BohmIonFluxMm2S: Double;
     EffectivePosIonFluxMm2S: Double;
     ElectronFluxMm2S: Double;
@@ -57,9 +59,15 @@ type
     IonToNeutralRatio: Double;
     IonIedBinsEv: TArray<Double>;
     IonIedWeights: TArray<Double>;
+    SpeciesIedWeights: array[0..5] of TArray<Double>;
     RfBimodalWidthEv: Double;
     CxNeutralFluxMm2S: Double;
+    CxGasFluxMm2S: array[0..2] of Double;
+    CxGasBinsEv: TArray<Double>;
+    CxGasWeights: array[0..2] of TArray<Double>;
     NegIonEnergyShiftEv: Double;
+    NegIonPhaseWeights: TArray<Double>;
+    NegIonPhaseShiftsEv: TArray<Double>;
     IonSpeciesFractions: array[0..5] of Double;
     Flags: TSheathDiagnosticFlags;
   end;
@@ -76,7 +84,9 @@ implementation
 const
   N_SHEATH_PARTICLES = 16384;
   IED_BINS = 256;
-  MAX_CX_STEPS = 256;
+  CX_BINS = 64;
+  MAX_CX_STEPS = 1024;
+  DEFAULT_ION_TEMP_EV = 0.05;
 
   REF_POWER_W = 250.0;
   REF_PRESSURE_PA = 0.2666447;
@@ -99,14 +109,22 @@ const
   ION_SPECIES_NAMES: array[0..5] of string = (
     'Ar+', 'M+', 'O2+', 'O+', 'N2+', 'N+'
   );
+  CX_GAS_NAMES: array[0..2] of string = (
+    'Ar', 'O2', 'N2'
+  );
+  CX_GAS_MASSES: array[0..2] of Double = (
+    MASS_AR_AMU, MASS_O2_AMU, MASS_N2_AMU
+  );
 
 type
   TSheathContext = record
     NiM3: Double;
     TeEv: Double;
+    TiEv: Double;
     Vp0V: Double;
     VfV: Double;
     MeffAmu: Double;
+    MetalMassAmu: Double;
     MuC: Double;
     BohmFluxMm2S: Double;
     ElectronSatFluxMm2S: Double;
@@ -116,6 +134,37 @@ type
     SpeciesPartnerGas: array[0..5] of Integer;
     SpeciesSigmaRefMm2: array[0..5] of Double;
   end;
+
+function LnBesselI0(AX: Double): Double;
+var
+  X, Sum, Term, HalfX, InvX, InvX2: Double;
+  K: Integer;
+begin
+  X := Abs(AX);
+  if X <= 1.0e-12 then
+    Exit(0.0);
+  if X <= 20.0 then
+  begin
+    HalfX := 0.5 * X;
+    Sum := 1.0;
+    Term := 1.0;
+    for K := 1 to 60 do
+    begin
+      Term := Term * Sqr(HalfX / K);
+      Sum := Sum + Term;
+      if Term <= 1.0e-16 * Sum then
+        Break;
+    end;
+    Result := Ln(Sum);
+  end
+  else
+  begin
+    InvX := 1.0 / X;
+    InvX2 := InvX * InvX;
+    Result := X - 0.5 * Ln(2.0 * Pi * X) +
+      Ln(1.0 + 0.125 * InvX + (9.0 / 128.0) * InvX2 + (75.0 / 1024.0) * InvX2 * InvX);
+  end;
+end;
 
 function ComputeChildLangmuirThicknessMm(ADeltaVsV, ANeM3, ATeEv: Double): Double;
 var
@@ -166,6 +215,10 @@ begin
   PTot := PAr + PO2 + PN2;
 
   Result.TeEv := Max(0.05, AInput.ElectronTempEv);
+  if AInput.IonTempEv > 0.0 then
+    Result.TiEv := Max(0.01, AInput.IonTempEv)
+  else
+    Result.TiEv := DEFAULT_ION_TEMP_EV;
   Result.Vp0V := AInput.PlasmaVp0V;
   Result.AreaRatioRhoA := Max(0.0, AInput.HolderAreaMm2) / Max(AInput.WallAreaMm2, 1.0);
 
@@ -211,6 +264,7 @@ begin
     Masses[1] := AInput.TargetMassAmu
   else
     Masses[1] := MASS_AR_AMU;
+  Result.MetalMassAmu := Masses[1];
   Masses[2] := MASS_O2_AMU;
   Masses[3] := MASS_O_AMU;
   Masses[4] := MASS_N2_AMU;
@@ -221,7 +275,12 @@ begin
     if Result.IonFractions[K] > 0.0 then
       InvSqrtSum := InvSqrtSum + Result.IonFractions[K] / Sqrt(Masses[K]);
   if InvSqrtSum > 0.0 then
-    Result.MeffAmu := 1.0 / Sqr(InvSqrtSum)
+  begin
+    Result.MeffAmu := 1.0 / Sqr(InvSqrtSum);
+    for K := 0 to 5 do
+      if Result.IonFractions[K] > 0.0 then
+        Result.IonFractions[K] := (Result.IonFractions[K] / Sqrt(Masses[K])) / InvSqrtSum;
+  end
   else
     Result.MeffAmu := MASS_AR_AMU;
 
@@ -258,36 +317,56 @@ procedure ResolveRegimeForSurfaceV(const ACtx: TSheathContext; ASurfV: Double;
   out AVpV, ADeltaVsV, ADeltaVeV: Double; out AIsElectronSheath: Boolean;
   out AFlags: TSheathDiagnosticFlags);
 var
-  MassRatio: Double;
+  JeOverJi, R, X, InvOnePlusRho, LogTerm, ValTerm, VpIon: Double;
 begin
   AFlags := [];
   AIsElectronSheath := False;
   ADeltaVsV := 0.0;
   ADeltaVeV := 0.0;
 
-  if ASurfV < ACtx.Vp0V then
+  if (ACtx.BohmFluxMm2S > 0.0) and (ACtx.ElectronSatFluxMm2S > 0.0) then
+    JeOverJi := ACtx.ElectronSatFluxMm2S / ACtx.BohmFluxMm2S
+  else if ACtx.MuC > 0.0 then
+    JeOverJi := 1.0 / ACtx.MuC
+  else
+    JeOverJi := 1.0e12;
+
+  InvOnePlusRho := 1.0 / (1.0 + ACtx.AreaRatioRhoA);
+  R := ACtx.AreaRatioRhoA * JeOverJi * InvOnePlusRho;
+
+  X := (ASurfV - ACtx.Vp0V) / ACtx.TeEv;
+  if R <= 0.0 then
+    VpIon := ACtx.Vp0V
+  else
   begin
-    AVpV := ACtx.Vp0V;
-    ADeltaVsV := AVpV - ASurfV;
-  end
-  else if ACtx.AreaRatioRhoA < ACtx.MuC then
-  begin
-    AVpV := ACtx.Vp0V + ACtx.TeEv * Ln(1.0 / Max(1.0e-12, 1.0 - (ACtx.AreaRatioRhoA / ACtx.MuC)));
-    if ASurfV > AVpV then
-    begin
-      AIsElectronSheath := True;
-      ADeltaVeV := ASurfV - AVpV;
-      Include(AFlags, sfElectronSheathActive);
-    end
+    LogTerm := Ln(R) + X;
+    if LogTerm > 50.0 then
+      VpIon := ACtx.Vp0V + ACtx.TeEv * LogTerm
+    else if LogTerm < -50.0 then
+      VpIon := ACtx.Vp0V
     else
-      ADeltaVsV := Max(0.0, AVpV - ASurfV);
+    begin
+      ValTerm := InvOnePlusRho + Exp(LogTerm);
+      if ValTerm <= 1.0 then
+        VpIon := ACtx.Vp0V
+      else
+        VpIon := ACtx.Vp0V + ACtx.TeEv * Ln(ValTerm);
+    end;
+  end;
+
+  if (R < 1.0) and (ASurfV > VpIon) then
+  begin
+    AVpV := ACtx.Vp0V - ACtx.TeEv * Ln(Max(1.0e-15, (1.0 + ACtx.AreaRatioRhoA) * (1.0 - R)));
+    AIsElectronSheath := True;
+    ADeltaVeV := Max(0.0, ASurfV - AVpV);
+    Include(AFlags, sfElectronSheathActive);
   end
   else
   begin
-    MassRatio := (ACtx.MeffAmu * AMU_KG) / (2.0 * Pi * Sqr(0.61) * ME_KG);
-    AVpV := ASurfV + 0.5 * ACtx.TeEv * Ln(Max(1.0, MassRatio));
-    ADeltaVsV := AVpV - ASurfV;
-    Include(AFlags, sfGlobalAnodeLock);
+    AVpV := VpIon;
+    ADeltaVsV := Max(0.0, AVpV - ASurfV);
+    if (R >= 1.0) and (ASurfV >= ACtx.Vp0V) then
+      Include(AFlags, sfGlobalAnodeLock);
   end;
 end;
 
@@ -315,22 +394,45 @@ end;
 
 procedure RunIonSheathMc(const ACtx: TSheathContext; ADeltaVsV, ASclMm,
   ARfBimodalWidthEv, AEMaxEv: Double; ASeed: UInt64;
-  out ABinsEv, AWeights: TArray<Double>; out ACxRatio: Double);
+  out ABinsEv, AWeights: TArray<Double>;
+  out ASpeciesWeights: TArray<TArray<Double>>;
+  out ACxRatio: Double;
+  out ACxGasRatios: TArray<Double>;
+  out ACxBinsEv: TArray<Double>;
+  out ACxGasWeights: TArray<TArray<Double>>);
 var
   Rng: TXoshiro256;
   SpCounts: array[0..5] of Integer;
-  K, MaxK, AssignedCount, P, Steps, PartnerGas, BinIdx, CxEvents: Integer;
-  BinW, InvScl, SigmaRef, SigmaMax, MacroMax, X, VBirth, StepX, U, VX, ECur: Double;
+  CxGasEvents: array[0..2] of Integer;
+  K, G, J, MaxK, AssignedCount, P, Steps, PartnerGas, BinIdx, CxBinIdx, CxEvents: Integer;
+  BinW, CxBinW, InvScl, SigmaRef, SigmaMax, MacroMax, X, VBirth, StepX, U, VX, ECur: Double;
   SigmaTrue, EFinal, Phase: Double;
   HadCx: Boolean;
 begin
   SetLength(ABinsEv, IED_BINS);
   SetLength(AWeights, IED_BINS);
+  SetLength(ASpeciesWeights, 6);
+  for K := 0 to 5 do
+    SetLength(ASpeciesWeights[K], IED_BINS);
+
   BinW := Max(1.0, AEMaxEv) / IED_BINS;
-  for K := 0 to IED_BINS - 1 do
+  for J := 0 to IED_BINS - 1 do
   begin
-    ABinsEv[K] := (K + 0.5) * BinW;
-    AWeights[K] := 0.0;
+    ABinsEv[J] := (J + 0.5) * BinW;
+    AWeights[J] := 0.0;
+  end;
+
+  SetLength(ACxBinsEv, CX_BINS);
+  SetLength(ACxGasRatios, 3);
+  SetLength(ACxGasWeights, 3);
+  CxBinW := Max(1.0, AEMaxEv) / CX_BINS;
+  for J := 0 to CX_BINS - 1 do
+    ACxBinsEv[J] := (J + 0.5) * CxBinW;
+  for G := 0 to 2 do
+  begin
+    ACxGasRatios[G] := 0.0;
+    CxGasEvents[G] := 0;
+    SetLength(ACxGasWeights[G], CX_BINS);
   end;
   ACxRatio := 0.0;
 
@@ -398,6 +500,11 @@ begin
           begin
             HadCx := True;
             Inc(CxEvents);
+            Inc(CxGasEvents[PartnerGas]);
+            CxBinIdx := Floor(ECur / CxBinW);
+            if CxBinIdx < 0 then CxBinIdx := 0
+            else if CxBinIdx >= CX_BINS then CxBinIdx := CX_BINS - 1;
+            ACxGasWeights[PartnerGas][CxBinIdx] := ACxGasWeights[PartnerGas][CxBinIdx] + 1.0;
             VBirth := VX;
           end;
         end;
@@ -419,26 +526,40 @@ begin
       else if BinIdx >= IED_BINS then
         BinIdx := IED_BINS - 1;
       AWeights[BinIdx] := AWeights[BinIdx] + 1.0;
+      ASpeciesWeights[K][BinIdx] := ASpeciesWeights[K][BinIdx] + 1.0;
     end;
+
+    for J := 0 to IED_BINS - 1 do
+      ASpeciesWeights[K][J] := ASpeciesWeights[K][J] / SpCounts[K];
   end;
 
-  for K := 0 to IED_BINS - 1 do
-    AWeights[K] := AWeights[K] / N_SHEATH_PARTICLES;
+  for J := 0 to IED_BINS - 1 do
+    AWeights[J] := AWeights[J] / N_SHEATH_PARTICLES;
   ACxRatio := CxEvents / N_SHEATH_PARTICLES;
+  for G := 0 to 2 do
+  begin
+    ACxGasRatios[G] := CxGasEvents[G] / N_SHEATH_PARTICLES;
+    if CxGasEvents[G] > 0 then
+      for J := 0 to CX_BINS - 1 do
+        ACxGasWeights[G][J] := ACxGasWeights[G][J] / CxGasEvents[G];
+  end;
 end;
 
 function EvaluateSingleSurfacePotential(const ACtx: TSheathContext;
   ASurfV, ARfBimodalWidthEv, AForceEMaxEv: Double; ASeed: UInt64): TSheathResult;
 var
-  Vp, DeltaVs, DeltaVe, EMaxEv, CxRatio, ExpArg: Double;
+  Vp, DeltaVs, DeltaVe, EMaxEv, CxRatio, ExpArg, NsM3: Double;
   IsElectronSheath: Boolean;
   RegimeFlags: TSheathDiagnosticFlags;
-  K: Integer;
+  SpWeights, CxGasWeights: TArray<TArray<Double>>;
+  CxGasRatios: TArray<Double>;
+  K, G: Integer;
 begin
   Result := Default(TSheathResult);
   Result.CriticalAreaRatioMuC := ACtx.MuC;
   Result.LocalPlasmaDensityM3 := ACtx.NiM3;
   Result.EffectiveIonMassAmu := ACtx.MeffAmu;
+  Result.MetalIonMassAmu := ACtx.MetalMassAmu;
   Result.BohmIonFluxMm2S := ACtx.BohmFluxMm2S;
   Result.RfBimodalWidthEv := ARfBimodalWidthEv;
   for K := 0 to 5 do
@@ -449,63 +570,259 @@ begin
   Result.EffectiveVpV := Vp;
   Result.EffectiveSurfV := ASurfV;
   Result.Flags := RegimeFlags;
+  NsM3 := 0.61 * ACtx.NiM3;
+
+  SetLength(Result.NegIonPhaseWeights, 1);
+  SetLength(Result.NegIonPhaseShiftsEv, 1);
+  Result.NegIonPhaseWeights[0] := 1.0;
 
   if IsElectronSheath then
   begin
     Result.SheathDropV := -DeltaVe;
-    Result.SheathThicknessMm := ComputeChildLangmuirThicknessMm(DeltaVe, ACtx.NiM3, ACtx.TeEv);
-    ExpArg := Max(-700.0, -DeltaVe / ACtx.TeEv);
+    Result.SheathThicknessMm := ComputeChildLangmuirThicknessMm(DeltaVe, NsM3, ACtx.TeEv);
+    ExpArg := Max(-700.0, -DeltaVe / ACtx.TiEv);
     Result.EffectivePosIonFluxMm2S := ACtx.BohmFluxMm2S * Exp(ExpArg);
     Result.ElectronFluxMm2S := ACtx.ElectronSatFluxMm2S;
     Result.ElectronHeatingWCm2 := Result.ElectronFluxMm2S * 1.0e2 * E_CHARGE_C *
       (DeltaVe + 2.0 * ACtx.TeEv);
     Result.NegIonEnergyShiftEv := DeltaVe;
+    Result.NegIonPhaseShiftsEv[0] := DeltaVe;
     Result.CxNeutralFluxMm2S := 0.0;
 
     EMaxEv := Max(AForceEMaxEv, Max(10.0, 10.0 * ACtx.TeEv));
-    PopulateThermalIed(ACtx.TeEv, EMaxEv, Result.IonIedBinsEv, Result.IonIedWeights);
+    PopulateThermalIed(ACtx.TiEv, EMaxEv, Result.IonIedBinsEv, Result.IonIedWeights);
+    for K := 0 to 5 do
+      Result.SpeciesIedWeights[K] := Copy(Result.IonIedWeights);
+    SetLength(Result.CxGasBinsEv, CX_BINS);
+    for G := 0 to 2 do
+      SetLength(Result.CxGasWeights[G], CX_BINS);
   end
   else
   begin
     Result.SheathDropV := DeltaVs;
-    Result.SheathThicknessMm := ComputeChildLangmuirThicknessMm(DeltaVs, ACtx.NiM3, ACtx.TeEv);
+    Result.SheathThicknessMm := ComputeChildLangmuirThicknessMm(DeltaVs, NsM3, ACtx.TeEv);
     Result.EffectivePosIonFluxMm2S := ACtx.BohmFluxMm2S;
     ExpArg := Max(-700.0, -DeltaVs / ACtx.TeEv);
     Result.ElectronFluxMm2S := ACtx.ElectronSatFluxMm2S * Exp(ExpArg);
     Result.ElectronHeatingWCm2 := Result.ElectronFluxMm2S * 1.0e2 * E_CHARGE_C *
       (2.0 * ACtx.TeEv);
     Result.NegIonEnergyShiftEv := -DeltaVs;
+    Result.NegIonPhaseShiftsEv[0] := -DeltaVs;
 
     EMaxEv := Max(AForceEMaxEv, Max(10.0, (DeltaVs + 0.5 * ARfBimodalWidthEv) * 1.05));
     if DeltaVs > 1.0e-6 then
     begin
       RunIonSheathMc(ACtx, DeltaVs, Result.SheathThicknessMm, ARfBimodalWidthEv,
-        EMaxEv, ASeed, Result.IonIedBinsEv, Result.IonIedWeights, CxRatio);
+        EMaxEv, ASeed, Result.IonIedBinsEv, Result.IonIedWeights, SpWeights,
+        CxRatio, CxGasRatios, Result.CxGasBinsEv, CxGasWeights);
+      for K := 0 to 5 do
+        Result.SpeciesIedWeights[K] := SpWeights[K];
       Result.CxNeutralFluxMm2S := Result.EffectivePosIonFluxMm2S * CxRatio;
+      for G := 0 to 2 do
+      begin
+        Result.CxGasFluxMm2S[G] := Result.EffectivePosIonFluxMm2S * CxGasRatios[G];
+        Result.CxGasWeights[G] := CxGasWeights[G];
+      end;
     end
     else
     begin
-      PopulateThermalIed(ACtx.TeEv, EMaxEv, Result.IonIedBinsEv, Result.IonIedWeights);
+      PopulateThermalIed(ACtx.TiEv, EMaxEv, Result.IonIedBinsEv, Result.IonIedWeights);
+      for K := 0 to 5 do
+        Result.SpeciesIedWeights[K] := Copy(Result.IonIedWeights);
       Result.CxNeutralFluxMm2S := 0.0;
+      SetLength(Result.CxGasBinsEv, CX_BINS);
+      for G := 0 to 2 do
+        SetLength(Result.CxGasWeights[G], CX_BINS);
     end;
+  end;
+end;
+
+function StepInsulatingSurfaceBackwardEuler(const ACtx: TSheathContext;
+  AVsStart, ADtSec, ACSub: Double): Double;
+var
+  V, Vp, DVs, DVe, Ji, Je, DjiDv, DjeDv, FVal, FDeriv, StepV, ScaleA: Double;
+  IsEl: Boolean;
+  Fl: TSheathDiagnosticFlags;
+  Iter: Integer;
+begin
+  if (ADtSec <= 0.0) or (ACSub <= 0.0) or (ACtx.BohmFluxMm2S <= 0.0) then
+    Exit(AVsStart);
+  ScaleA := (ADtSec / ACSub) * E_CHARGE_C * 1.0e6;
+  V := AVsStart;
+  for Iter := 1 to 30 do
+  begin
+    ResolveRegimeForSurfaceV(ACtx, V, Vp, DVs, DVe, IsEl, Fl);
+    if IsEl then
+    begin
+      Ji := ACtx.BohmFluxMm2S * Exp(Max(-700.0, -DVe / ACtx.TiEv));
+      Je := ACtx.ElectronSatFluxMm2S;
+      DjiDv := -Ji / ACtx.TiEv;
+      DjeDv := 0.0;
+    end
+    else
+    begin
+      Ji := ACtx.BohmFluxMm2S;
+      Je := ACtx.ElectronSatFluxMm2S * Exp(Max(-700.0, -DVs / ACtx.TeEv));
+      DjiDv := 0.0;
+      DjeDv := Je / ACtx.TeEv;
+    end;
+    FVal := V - AVsStart - ScaleA * (Ji - Je);
+    FDeriv := 1.0 - ScaleA * (DjiDv - DjeDv);
+    if Abs(FDeriv) < 1.0e-15 then
+      Break;
+    StepV := EnsureRange(-FVal / FDeriv, -5.0, 5.0);
+    V := V + StepV;
+    if Abs(StepV) < 1.0e-8 then
+      Break;
+  end;
+  Result := V;
+end;
+
+function CombinePhaseSheathResults(const APhases: TArray<TSheathResult>;
+  const ATimeWeights: TArray<Double>): TSheathResult;
+var
+  I, J, K, G: Integer;
+  WT, TotalTimeW, WIon, SumWIon, WCxG, SumWCxG: Double;
+  SumWSp: array[0..5] of Double;
+  CxSum: array[0..2] of Double;
+begin
+  Result := Default(TSheathResult);
+  if Length(APhases) = 0 then
+    Exit;
+
+  Result := APhases[0];
+  Result.EffectiveVpV := 0.0;
+  Result.EffectiveSurfV := 0.0;
+  Result.SheathDropV := 0.0;
+  Result.SheathThicknessMm := 0.0;
+  Result.EffectivePosIonFluxMm2S := 0.0;
+  Result.ElectronFluxMm2S := 0.0;
+  Result.ElectronHeatingWCm2 := 0.0;
+  Result.CxNeutralFluxMm2S := 0.0;
+  Result.NegIonEnergyShiftEv := 0.0;
+  Result.RfBimodalWidthEv := 0.0;
+  Result.Flags := [];
+  for G := 0 to 2 do
+  begin
+    Result.CxGasFluxMm2S[G] := 0.0;
+    CxSum[G] := 0.0;
+    SetLength(Result.CxGasWeights[G], CX_BINS);
+    for J := 0 to CX_BINS - 1 do
+      Result.CxGasWeights[G][J] := 0.0;
+  end;
+
+  SetLength(Result.IonIedBinsEv, IED_BINS);
+  SetLength(Result.IonIedWeights, IED_BINS);
+  for J := 0 to IED_BINS - 1 do
+  begin
+    Result.IonIedBinsEv[J] := APhases[0].IonIedBinsEv[J];
+    Result.IonIedWeights[J] := 0.0;
+  end;
+  for K := 0 to 5 do
+  begin
+    SumWSp[K] := 0.0;
+    SetLength(Result.SpeciesIedWeights[K], IED_BINS);
+    for J := 0 to IED_BINS - 1 do
+      Result.SpeciesIedWeights[K][J] := 0.0;
+  end;
+
+  SetLength(Result.NegIonPhaseWeights, Length(APhases));
+  SetLength(Result.NegIonPhaseShiftsEv, Length(APhases));
+
+  TotalTimeW := 0.0;
+  SumWIon := 0.0;
+  for I := 0 to High(APhases) do
+  begin
+    WT := Max(0.0, ATimeWeights[I]);
+    TotalTimeW := TotalTimeW + WT;
+    Result.NegIonPhaseWeights[I] := WT;
+    Result.NegIonPhaseShiftsEv[I] := APhases[I].NegIonEnergyShiftEv;
+    if WT <= 0.0 then
+      Continue;
+
+    Result.EffectiveVpV := Result.EffectiveVpV + WT * APhases[I].EffectiveVpV;
+    Result.EffectiveSurfV := Result.EffectiveSurfV + WT * APhases[I].EffectiveSurfV;
+    Result.SheathDropV := Result.SheathDropV + WT * APhases[I].SheathDropV;
+    Result.SheathThicknessMm := Result.SheathThicknessMm + WT * APhases[I].SheathThicknessMm;
+    Result.EffectivePosIonFluxMm2S := Result.EffectivePosIonFluxMm2S + WT * APhases[I].EffectivePosIonFluxMm2S;
+    Result.ElectronFluxMm2S := Result.ElectronFluxMm2S + WT * APhases[I].ElectronFluxMm2S;
+    Result.ElectronHeatingWCm2 := Result.ElectronHeatingWCm2 + WT * APhases[I].ElectronHeatingWCm2;
+    Result.CxNeutralFluxMm2S := Result.CxNeutralFluxMm2S + WT * APhases[I].CxNeutralFluxMm2S;
+    Result.NegIonEnergyShiftEv := Result.NegIonEnergyShiftEv + WT * APhases[I].NegIonEnergyShiftEv;
+    if WT > 1.0e-3 then
+      Result.Flags := Result.Flags + APhases[I].Flags;
+
+    WIon := WT * APhases[I].EffectivePosIonFluxMm2S;
+    SumWIon := SumWIon + WIon;
+    for J := 0 to IED_BINS - 1 do
+      Result.IonIedWeights[J] := Result.IonIedWeights[J] + WIon * APhases[I].IonIedWeights[J];
+    for K := 0 to 5 do
+    begin
+      SumWSp[K] := SumWSp[K] + WIon;
+      if Length(APhases[I].SpeciesIedWeights[K]) = IED_BINS then
+        for J := 0 to IED_BINS - 1 do
+          Result.SpeciesIedWeights[K][J] := Result.SpeciesIedWeights[K][J] +
+            WIon * APhases[I].SpeciesIedWeights[K][J];
+    end;
+
+    for G := 0 to 2 do
+    begin
+      WCxG := WT * APhases[I].CxGasFluxMm2S[G];
+      Result.CxGasFluxMm2S[G] := Result.CxGasFluxMm2S[G] + WCxG;
+      CxSum[G] := CxSum[G] + WCxG;
+      if Length(APhases[I].CxGasWeights[G]) = CX_BINS then
+        for J := 0 to CX_BINS - 1 do
+          Result.CxGasWeights[G][J] := Result.CxGasWeights[G][J] +
+            WCxG * APhases[I].CxGasWeights[G][J];
+    end;
+  end;
+
+  if TotalTimeW > 0.0 then
+    for I := 0 to High(Result.NegIonPhaseWeights) do
+      Result.NegIonPhaseWeights[I] := Result.NegIonPhaseWeights[I] / TotalTimeW;
+
+  if SumWIon > 0.0 then
+    for J := 0 to IED_BINS - 1 do
+      Result.IonIedWeights[J] := Result.IonIedWeights[J] / SumWIon;
+  for K := 0 to 5 do
+    if SumWSp[K] > 0.0 then
+      for J := 0 to IED_BINS - 1 do
+        Result.SpeciesIedWeights[K][J] := Result.SpeciesIedWeights[K][J] / SumWSp[K];
+  for G := 0 to 2 do
+  begin
+    SumWCxG := CxSum[G];
+    if SumWCxG > 0.0 then
+      for J := 0 to CX_BINS - 1 do
+        Result.CxGasWeights[G][J] := Result.CxGasWeights[G][J] / SumWCxG;
   end;
 end;
 
 function SolveBipolarSheath(const AInput: TSheathInput;
   AArrivingMetalFluxMm2S: Double; ASeed: UInt64): TSheathResult;
+const
+  N_ON_STEPS = 64;
+  N_OFF_STEPS = 32;
+  MAX_PHASE_BINS = 16;
 var
   Ctx: TSheathContext;
-  Duty, VOnEff, VOffEff, CSub, CSheath, AlphaC, SclOn, SclOff, SclAvg: Double;
+  Duty, VOnEff, VOffEff, CSub, CSheath, AlphaC, SclOn, SclOff, SclAvg, NsM3: Double;
   VpOn, DeltaVsOn, DeltaVeOn, VpOff, DeltaVsOff, DeltaVeOff, CommonEMax: Double;
   IsElOn, IsElOff: Boolean;
   FlOn, FlOff: TSheathDiagnosticFlags;
   ResOn, ResOff: TSheathResult;
-  WOn, WOff, WSum: Double;
   VrfEff, Vdc, DeltaVs, SclMm, Omega, IonVelMs, TauI, DeltaERf: Double;
-  Iter, J: Integer;
+  TPerSec, DtOn, DtOff, VsCur, VsStart, DvJump, MaxDeltaVs: Double;
+  RawVs: array[0..N_ON_STEPS + N_OFF_STEPS - 1] of Double;
+  RawW: array[0..N_ON_STEPS + N_OFF_STEPS - 1] of Double;
+  BinVMin, BinVMax, BinSpan: Double;
+  BinSumV, BinSumW: array[0..MAX_PHASE_BINS - 1] of Double;
+  PhaseResults: TArray<TSheathResult>;
+  PhaseWeights: TArray<Double>;
+  PhaseCount, BIdx, Cyc, Iter, J, RawCnt: Integer;
 begin
   Result := Default(TSheathResult);
   Ctx := BuildSheathContext(AInput);
+  NsM3 := 0.61 * Ctx.NiM3;
 
   case AInput.BiasMode of
     bmFloating:
@@ -533,75 +850,131 @@ begin
         begin
           CSub := EPS0_SI * AInput.SubEpsilonR / (AInput.SubThicknessMm * 1.0e-3);
           AlphaC := 1.0;
-          for Iter := 1 to 15 do
+          for Iter := 1 to 10 do
           begin
-            VOnEff := Ctx.VfV + AlphaC * (1.0 - Duty) * (AInput.BiasV - AInput.BiasOffV);
-            VOffEff := Ctx.VfV - AlphaC * Duty * (AInput.BiasV - AInput.BiasOffV);
+            VOnEff := Ctx.VfV + AlphaC * (AInput.BiasV - AInput.BiasOffV);
+            VOffEff := Ctx.VfV;
             ResolveRegimeForSurfaceV(Ctx, VOnEff, VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
             ResolveRegimeForSurfaceV(Ctx, VOffEff, VpOff, DeltaVsOff, DeltaVeOff, IsElOff, FlOff);
             if IsElOn then
-              SclOn := ComputeChildLangmuirThicknessMm(DeltaVeOn, Ctx.NiM3, Ctx.TeEv)
+              SclOn := ComputeChildLangmuirThicknessMm(DeltaVeOn, NsM3, Ctx.TeEv)
             else
-              SclOn := ComputeChildLangmuirThicknessMm(Max(0.5 * Ctx.TeEv, DeltaVsOn), Ctx.NiM3, Ctx.TeEv);
+              SclOn := ComputeChildLangmuirThicknessMm(Max(0.5 * Ctx.TeEv, DeltaVsOn), NsM3, Ctx.TeEv);
             if IsElOff then
-              SclOff := ComputeChildLangmuirThicknessMm(DeltaVeOff, Ctx.NiM3, Ctx.TeEv)
+              SclOff := ComputeChildLangmuirThicknessMm(DeltaVeOff, NsM3, Ctx.TeEv)
             else
-              SclOff := ComputeChildLangmuirThicknessMm(Max(0.5 * Ctx.TeEv, DeltaVsOff), Ctx.NiM3, Ctx.TeEv);
-            SclAvg := Duty * SclOn + (1.0 - Duty) * SclOff;
+              SclOff := ComputeChildLangmuirThicknessMm(Max(0.5 * Ctx.TeEv, DeltaVsOff), NsM3, Ctx.TeEv);
+            SclAvg := 0.5 * (SclOn + SclOff);
             if SclAvg > 1.0e-9 then
             begin
               CSheath := EPS0_SI / (SclAvg * 1.0e-3);
               AlphaC := CSub / (CSub + CSheath);
             end;
           end;
+
+          TPerSec := 1.0 / (Max(0.1, AInput.BiasFreqKHz) * 1.0e3);
+          DtOn := (Duty * TPerSec) / N_ON_STEPS;
+          DtOff := ((1.0 - Duty) * TPerSec) / N_OFF_STEPS;
+          DvJump := AlphaC * (AInput.BiasV - AInput.BiasOffV);
+
+          VsCur := Ctx.VfV;
+          for Cyc := 1 to 25 do
+          begin
+            VsStart := VsCur;
+            VsCur := VsCur + DvJump;
+            for J := 0 to N_ON_STEPS - 1 do
+              VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOn, CSub);
+            VsCur := VsCur - DvJump;
+            for J := 0 to N_OFF_STEPS - 1 do
+              VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOff, CSub);
+            if Abs(VsCur - VsStart) < 1.0e-4 then
+              Break;
+          end;
+
+          RawCnt := 0;
+          BinVMin := 1.0e30;
+          BinVMax := -1.0e30;
+          VsCur := VsCur + DvJump;
+          for J := 0 to N_ON_STEPS - 1 do
+          begin
+            VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOn, CSub);
+            RawVs[RawCnt] := VsCur;
+            RawW[RawCnt] := Duty / N_ON_STEPS;
+            if RawVs[RawCnt] < BinVMin then BinVMin := RawVs[RawCnt];
+            if RawVs[RawCnt] > BinVMax then BinVMax := RawVs[RawCnt];
+            Inc(RawCnt);
+          end;
+          VsCur := VsCur - DvJump;
+          for J := 0 to N_OFF_STEPS - 1 do
+          begin
+            VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOff, CSub);
+            RawVs[RawCnt] := VsCur;
+            RawW[RawCnt] := (1.0 - Duty) / N_OFF_STEPS;
+            if RawVs[RawCnt] < BinVMin then BinVMin := RawVs[RawCnt];
+            if RawVs[RawCnt] > BinVMax then BinVMax := RawVs[RawCnt];
+            Inc(RawCnt);
+          end;
+
+          for J := 0 to MAX_PHASE_BINS - 1 do
+          begin
+            BinSumV[J] := 0.0;
+            BinSumW[J] := 0.0;
+          end;
+          BinSpan := Max(1.0e-6, BinVMax - BinVMin);
+          for J := 0 to RawCnt - 1 do
+          begin
+            if RawW[J] <= 0.0 then
+              Continue;
+            BIdx := EnsureRange(Floor(((RawVs[J] - BinVMin) / BinSpan) * MAX_PHASE_BINS),
+              0, MAX_PHASE_BINS - 1);
+            BinSumV[BIdx] := BinSumV[BIdx] + RawW[J] * RawVs[J];
+            BinSumW[BIdx] := BinSumW[BIdx] + RawW[J];
+          end;
+
+          MaxDeltaVs := 0.0;
+          PhaseCount := 0;
+          for J := 0 to MAX_PHASE_BINS - 1 do
+            if BinSumW[J] > 0.0 then
+            begin
+              ResolveRegimeForSurfaceV(Ctx, BinSumV[J] / BinSumW[J], VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
+              if DeltaVsOn > MaxDeltaVs then
+                MaxDeltaVs := DeltaVsOn;
+              Inc(PhaseCount);
+            end;
+
+          CommonEMax := Max(Max(10.0, 10.0 * Ctx.TeEv), MaxDeltaVs * 1.05);
+          SetLength(PhaseResults, PhaseCount);
+          SetLength(PhaseWeights, PhaseCount);
+          PhaseCount := 0;
+          for J := 0 to MAX_PHASE_BINS - 1 do
+            if BinSumW[J] > 0.0 then
+            begin
+              PhaseWeights[PhaseCount] := BinSumW[J];
+              PhaseResults[PhaseCount] := EvaluateSingleSurfacePotential(Ctx,
+                BinSumV[J] / BinSumW[J], 0.0, CommonEMax,
+                DeriveStreamSeed(ASeed, UInt64(PhaseCount + 1)));
+              Inc(PhaseCount);
+            end;
+          Result := CombinePhaseSheathResults(PhaseResults, PhaseWeights);
         end
         else
         begin
           VOnEff := AInput.BiasV;
           VOffEff := AInput.BiasOffV;
-        end;
+          ResolveRegimeForSurfaceV(Ctx, VOnEff, VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
+          ResolveRegimeForSurfaceV(Ctx, VOffEff, VpOff, DeltaVsOff, DeltaVeOff, IsElOff, FlOff);
+          CommonEMax := Max(Max(10.0, 10.0 * Ctx.TeEv), Max(DeltaVsOn, DeltaVsOff) * 1.05);
 
-        ResolveRegimeForSurfaceV(Ctx, VOnEff, VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
-        ResolveRegimeForSurfaceV(Ctx, VOffEff, VpOff, DeltaVsOff, DeltaVeOff, IsElOff, FlOff);
-        CommonEMax := Max(Max(10.0, 10.0 * Ctx.TeEv), Max(DeltaVsOn, DeltaVsOff) * 1.05);
-
-        ResOn := EvaluateSingleSurfacePotential(Ctx, VOnEff, 0.0, CommonEMax, ASeed);
-        ResOff := EvaluateSingleSurfacePotential(Ctx, VOffEff, 0.0, CommonEMax,
-          ASeed xor UInt64($9E3779B97F4A7C15));
-
-        Result := ResOn;
-        Result.EffectiveVpV := Duty * ResOn.EffectiveVpV + (1.0 - Duty) * ResOff.EffectiveVpV;
-        Result.EffectiveSurfV := Duty * ResOn.EffectiveSurfV + (1.0 - Duty) * ResOff.EffectiveSurfV;
-        Result.SheathDropV := Duty * ResOn.SheathDropV + (1.0 - Duty) * ResOff.SheathDropV;
-        Result.SheathThicknessMm := Duty * ResOn.SheathThicknessMm + (1.0 - Duty) * ResOff.SheathThicknessMm;
-        Result.EffectivePosIonFluxMm2S := Duty * ResOn.EffectivePosIonFluxMm2S +
-          (1.0 - Duty) * ResOff.EffectivePosIonFluxMm2S;
-        Result.ElectronFluxMm2S := Duty * ResOn.ElectronFluxMm2S + (1.0 - Duty) * ResOff.ElectronFluxMm2S;
-        Result.ElectronHeatingWCm2 := Duty * ResOn.ElectronHeatingWCm2 +
-          (1.0 - Duty) * ResOff.ElectronHeatingWCm2;
-        Result.CxNeutralFluxMm2S := Duty * ResOn.CxNeutralFluxMm2S + (1.0 - Duty) * ResOff.CxNeutralFluxMm2S;
-        Result.NegIonEnergyShiftEv := Duty * ResOn.NegIonEnergyShiftEv +
-          (1.0 - Duty) * ResOff.NegIonEnergyShiftEv;
-        Result.Flags := [];
-        if Duty > 0.0 then
-          Result.Flags := Result.Flags + ResOn.Flags;
-        if Duty < 1.0 then
-          Result.Flags := Result.Flags + ResOff.Flags;
-        Result.RfBimodalWidthEv := 0.0;
-
-        SetLength(Result.IonIedBinsEv, IED_BINS);
-        SetLength(Result.IonIedWeights, IED_BINS);
-        WOn := Duty * ResOn.EffectivePosIonFluxMm2S;
-        WOff := (1.0 - Duty) * ResOff.EffectivePosIonFluxMm2S;
-        WSum := WOn + WOff;
-        for J := 0 to IED_BINS - 1 do
-        begin
-          Result.IonIedBinsEv[J] := ResOn.IonIedBinsEv[J];
-          if WSum > 0.0 then
-            Result.IonIedWeights[J] := (WOn * ResOn.IonIedWeights[J] +
-              WOff * ResOff.IonIedWeights[J]) / WSum
-          else
-            Result.IonIedWeights[J] := 0.0;
+          ResOn := EvaluateSingleSurfacePotential(Ctx, VOnEff, 0.0, CommonEMax, ASeed);
+          ResOff := EvaluateSingleSurfacePotential(Ctx, VOffEff, 0.0, CommonEMax,
+            DeriveStreamSeed(ASeed, 1));
+          SetLength(PhaseResults, 2);
+          SetLength(PhaseWeights, 2);
+          PhaseResults[0] := ResOn;
+          PhaseResults[1] := ResOff;
+          PhaseWeights[0] := Duty;
+          PhaseWeights[1] := 1.0 - Duty;
+          Result := CombinePhaseSheathResults(PhaseResults, PhaseWeights);
         end;
       end;
 
@@ -619,9 +992,9 @@ begin
           CSub := EPS0_SI * AInput.SubEpsilonR / (AInput.SubThicknessMm * 1.0e-3);
           for Iter := 1 to 20 do
           begin
-            Vdc := Ctx.VfV - 0.7 * VrfEff;
+            Vdc := Ctx.VfV - Ctx.TeEv * LnBesselI0(VrfEff / Ctx.TeEv);
             DeltaVs := Max(0.5 * Ctx.TeEv, Ctx.Vp0V - Vdc);
-            SclMm := ComputeChildLangmuirThicknessMm(DeltaVs, Ctx.NiM3, Ctx.TeEv);
+            SclMm := ComputeChildLangmuirThicknessMm(DeltaVs, NsM3, Ctx.TeEv);
             if SclMm > 1.0e-9 then
             begin
               CSheath := EPS0_SI / (SclMm * 1.0e-3);
@@ -630,17 +1003,17 @@ begin
           end;
         end;
 
-        Vdc := Ctx.VfV - 0.7 * VrfEff;
+        Vdc := Ctx.VfV - Ctx.TeEv * LnBesselI0(VrfEff / Ctx.TeEv);
         DeltaVs := Max(1.0e-3, Ctx.Vp0V - Vdc);
         Vdc := Ctx.Vp0V - DeltaVs;
-        SclMm := ComputeChildLangmuirThicknessMm(DeltaVs, Ctx.NiM3, Ctx.TeEv);
+        SclMm := ComputeChildLangmuirThicknessMm(DeltaVs, NsM3, Ctx.TeEv);
 
         Omega := 2.0 * Pi * Max(1.0, AInput.BiasFreqKHz) * 1.0e3;
         IonVelMs := Sqrt((2.0 * E_CHARGE_C * DeltaVs) / (Ctx.MeffAmu * AMU_KG));
         if (IonVelMs > 0.0) and (SclMm > 0.0) then
         begin
           TauI := (3.0 * SclMm * 1.0e-3) / IonVelMs;
-          DeltaERf := Min(2.0 * VrfEff, (4.0 * VrfEff) / (Omega * TauI));
+          DeltaERf := Min(2.0 * VrfEff, (8.0 * VrfEff) / (Omega * TauI));
         end
         else
           DeltaERf := 2.0 * VrfEff;
@@ -691,6 +1064,8 @@ var
   K: Integer;
   SumOther, InvSqrtM: Double;
 begin
+  if ASheath.MetalIonMassAmu > 0.0 then
+    Exit(ASheath.MetalIonMassAmu);
   if (ASheath.EffectiveIonMassAmu <= 0.0) or (ASheath.IonSpeciesFractions[1] <= 1.0e-12) then
     Exit(Max(1.0, ASheath.EffectiveIonMassAmu));
   SumOther := 0.0;
@@ -793,14 +1168,14 @@ end;
 procedure ApplySheathToProbeEad(const ASheath: TSheathResult;
   var AProbe: TProbeEad3D);
 var
-  HasGrid: Boolean;
+  HasGrid, HasPerGasCx: Boolean;
   NumE, NumTheta, NumPhi, TotalBins: Integer;
-  S, IE, IT, IP, NewIE, NewIT, OldIdx, NewIdx, K, SpIdx: Integer;
+  S, IE, IT, IP, NewIE, NewIT, OldIdx, NewIdx, K, G, PIdx, SpIdx: Integer;
   NewCounts: TArray<Double>;
   OldCountSum, W, ECenter, TCenter, ENorm, EPar, ENormNew, ENew, TNew: Double;
-  NewFlux, SumE, SumT, SpeciesFlux, CxMaxE, CxSumW: Double;
+  NewFlux, SumE, SumT, SpeciesFlux, CxMaxE, CxSumW, PhaseW, PhaseShift: Double;
   IonMasses: array[0..5] of Double;
-  CxBins, CxWeights: TArray<Double>;
+  PhaseWArr, PhaseShiftArr, SpIed, CxBins, CxWeights: TArray<Double>;
 begin
   NumE := AProbe.NumEnergyBins;
   NumTheta := AProbe.NumPolarBins;
@@ -813,6 +1188,20 @@ begin
     TotalBins := NumE * NumTheta * NumPhi
   else
     TotalBins := 0;
+
+  if (Length(ASheath.NegIonPhaseWeights) > 0) and
+     (Length(ASheath.NegIonPhaseWeights) = Length(ASheath.NegIonPhaseShiftsEv)) then
+  begin
+    PhaseWArr := ASheath.NegIonPhaseWeights;
+    PhaseShiftArr := ASheath.NegIonPhaseShiftsEv;
+  end
+  else
+  begin
+    SetLength(PhaseWArr, 1);
+    SetLength(PhaseShiftArr, 1);
+    PhaseWArr[0] := 1.0;
+    PhaseShiftArr[0] := ASheath.NegIonEnergyShiftEv;
+  end;
 
   for S := 0 to High(AProbe.Species) do
   begin
@@ -832,36 +1221,44 @@ begin
       SumE := 0.0;
       SumT := 0.0;
 
-      for IE := 0 to NumE - 1 do
+      for PIdx := 0 to High(PhaseWArr) do
       begin
-        ECenter := 0.5 * (AProbe.EnergyEdgesEv[IE] + AProbe.EnergyEdgesEv[IE + 1]);
-        for IT := 0 to NumTheta - 1 do
+        PhaseW := PhaseWArr[PIdx];
+        if PhaseW <= 0.0 then
+          Continue;
+        PhaseShift := PhaseShiftArr[PIdx];
+
+        for IE := 0 to NumE - 1 do
         begin
-          TCenter := 0.5 * (AProbe.PolarEdgesRad[IT] + AProbe.PolarEdgesRad[IT + 1]);
-          ENorm := ECenter * Sqr(Cos(TCenter));
-          EPar := ECenter * Sqr(Sin(TCenter));
-          ENormNew := ENorm + ASheath.NegIonEnergyShiftEv;
-          if ENormNew <= 0.0 then
-            Continue;
-
-          ENew := ENormNew + EPar;
-          TNew := ArcCos(EnsureRange(Sqrt(ENormNew / ENew), 0.0, 1.0));
-          NewIE := FindBinIndex(AProbe.EnergyEdgesEv, ENew);
-          NewIT := FindBinIndex(AProbe.PolarEdgesRad, TNew);
-          if (NewIE < 0) or (NewIT < 0) then
-            Continue;
-
-          for IP := 0 to NumPhi - 1 do
+          ECenter := 0.5 * (AProbe.EnergyEdgesEv[IE] + AProbe.EnergyEdgesEv[IE + 1]);
+          for IT := 0 to NumTheta - 1 do
           begin
-            OldIdx := (IE * NumTheta + IT) * NumPhi + IP;
-            W := AProbe.Species[S].Counts3D[OldIdx];
-            if W <= 0.0 then
+            TCenter := 0.5 * (AProbe.PolarEdgesRad[IT] + AProbe.PolarEdgesRad[IT + 1]);
+            ENorm := ECenter * Sqr(Cos(TCenter));
+            EPar := ECenter * Sqr(Sin(TCenter));
+            ENormNew := ENorm + PhaseShift;
+            if ENormNew <= 0.0 then
               Continue;
-            NewIdx := (NewIE * NumTheta + NewIT) * NumPhi + IP;
-            NewCounts[NewIdx] := NewCounts[NewIdx] + W;
-            NewFlux := NewFlux + W;
-            SumE := SumE + W * ENew;
-            SumT := SumT + W * TNew;
+
+            ENew := ENormNew + EPar;
+            TNew := ArcCos(EnsureRange(Sqrt(ENormNew / ENew), 0.0, 1.0));
+            NewIE := FindBinIndex(AProbe.EnergyEdgesEv, ENew);
+            NewIT := FindBinIndex(AProbe.PolarEdgesRad, TNew);
+            if (NewIE < 0) or (NewIT < 0) then
+              Continue;
+
+            for IP := 0 to NumPhi - 1 do
+            begin
+              OldIdx := (IE * NumTheta + IT) * NumPhi + IP;
+              W := AProbe.Species[S].Counts3D[OldIdx] * PhaseW;
+              if W <= 0.0 then
+                Continue;
+              NewIdx := (NewIE * NumTheta + NewIT) * NumPhi + IP;
+              NewCounts[NewIdx] := NewCounts[NewIdx] + W;
+              NewFlux := NewFlux + W;
+              SumE := SumE + W * ENew;
+              SumT := SumT + W * TNew;
+            end;
           end;
         end;
       end;
@@ -883,18 +1280,34 @@ begin
     begin
       ENorm := AProbe.Species[S].MeanEnergyEv * Sqr(Cos(AProbe.Species[S].MeanPolarRad));
       EPar := AProbe.Species[S].MeanEnergyEv * Sqr(Sin(AProbe.Species[S].MeanPolarRad));
-      ENormNew := ENorm + ASheath.NegIonEnergyShiftEv;
-      if ENormNew <= 0.0 then
+      NewFlux := 0.0;
+      SumE := 0.0;
+      SumT := 0.0;
+      for PIdx := 0 to High(PhaseWArr) do
       begin
-        AProbe.Species[S].FluxMm2S := 0.0;
-        AProbe.Species[S].MeanEnergyEv := 0.0;
-        AProbe.Species[S].MeanPolarRad := 0.0;
+        PhaseW := PhaseWArr[PIdx];
+        if PhaseW <= 0.0 then
+          Continue;
+        ENormNew := ENorm + PhaseShiftArr[PIdx];
+        if ENormNew <= 0.0 then
+          Continue;
+        ENew := ENormNew + EPar;
+        TNew := ArcCos(EnsureRange(Sqrt(ENormNew / ENew), 0.0, 1.0));
+        W := AProbe.Species[S].FluxMm2S * PhaseW;
+        NewFlux := NewFlux + W;
+        SumE := SumE + W * ENew;
+        SumT := SumT + W * TNew;
+      end;
+      AProbe.Species[S].FluxMm2S := NewFlux;
+      if NewFlux > 0.0 then
+      begin
+        AProbe.Species[S].MeanEnergyEv := SumE / NewFlux;
+        AProbe.Species[S].MeanPolarRad := SumT / NewFlux;
       end
       else
       begin
-        ENew := ENormNew + EPar;
-        AProbe.Species[S].MeanEnergyEv := ENew;
-        AProbe.Species[S].MeanPolarRad := ArcCos(EnsureRange(Sqrt(ENormNew / ENew), 0.0, 1.0));
+        AProbe.Species[S].MeanEnergyEv := 0.0;
+        AProbe.Species[S].MeanPolarRad := 0.0;
       end;
     end;
   end;
@@ -913,14 +1326,36 @@ begin
       SpeciesFlux := ASheath.EffectivePosIonFluxMm2S * ASheath.IonSpeciesFractions[K];
       if SpeciesFlux <= 0.0 then
         Continue;
+      if Length(ASheath.SpeciesIedWeights[K]) = Length(ASheath.IonIedBinsEv) then
+        SpIed := ASheath.SpeciesIedWeights[K]
+      else
+        SpIed := ASheath.IonIedWeights;
       SpIdx := FindOrAppendProbeSpecies(AProbe, ION_SPECIES_NAMES[K],
         skPositiveIon, IonMasses[K], 1, TotalBins);
       AccumulateNormalSpectrum(AProbe.Species[SpIdx], AProbe, HasGrid, TotalBins,
-        ASheath.IonIedBinsEv, ASheath.IonIedWeights, SpeciesFlux);
+        ASheath.IonIedBinsEv, SpIed, SpeciesFlux);
     end;
   end;
 
-  if ASheath.CxNeutralFluxMm2S > 0.0 then
+  HasPerGasCx := False;
+  for G := 0 to 2 do
+    if (ASheath.CxGasFluxMm2S[G] > 0.0) and (Length(ASheath.CxGasBinsEv) > 0) and
+       (Length(ASheath.CxGasWeights[G]) = Length(ASheath.CxGasBinsEv)) then
+      HasPerGasCx := True;
+
+  if HasPerGasCx then
+  begin
+    for G := 0 to 2 do
+    begin
+      if ASheath.CxGasFluxMm2S[G] <= 0.0 then
+        Continue;
+      SpIdx := FindOrAppendProbeSpecies(AProbe, CX_GAS_NAMES[G], skCxNeutral,
+        CX_GAS_MASSES[G], 0, TotalBins);
+      AccumulateNormalSpectrum(AProbe.Species[SpIdx], AProbe, HasGrid, TotalBins,
+        ASheath.CxGasBinsEv, ASheath.CxGasWeights[G], ASheath.CxGasFluxMm2S[G]);
+    end;
+  end
+  else if ASheath.CxNeutralFluxMm2S > 0.0 then
   begin
     CxMaxE := ASheath.SheathDropV;
     if ((CxMaxE <= 1.0) or (sfElectronSheathActive in ASheath.Flags)) and
@@ -936,8 +1371,8 @@ begin
         CxMaxE := Max(CxMaxE, ASheath.IonIedBinsEv[High(ASheath.IonIedBinsEv)]);
     end;
     CxMaxE := Max(1.0, CxMaxE);
-    SetLength(CxBins, 64);
-    SetLength(CxWeights, 64);
+    SetLength(CxBins, CX_BINS);
+    SetLength(CxWeights, CX_BINS);
     CxSumW := 0.0;
     for K := 0 to High(CxBins) do
     begin
@@ -948,8 +1383,8 @@ begin
     for K := 0 to High(CxWeights) do
       CxWeights[K] := CxWeights[K] / CxSumW;
 
-    SpIdx := FindOrAppendProbeSpecies(AProbe, 'SheathCX', skCxNeutral,
-      Max(1.0, ASheath.EffectiveIonMassAmu), 0, TotalBins);
+    SpIdx := FindOrAppendProbeSpecies(AProbe, 'Ar', skCxNeutral,
+      MASS_AR_AMU, 0, TotalBins);
     AccumulateNormalSpectrum(AProbe.Species[SpIdx], AProbe, HasGrid, TotalBins,
       CxBins, CxWeights, ASheath.CxNeutralFluxMm2S);
   end;

@@ -311,8 +311,12 @@ end;
 function DeriveStreamSeed(ABaseSeed, AIndex: UInt64): UInt64;
 {$IFOPT Q+}{$DEFINE PVDCALC_SEED_HAD_Q}{$Q-}{$ENDIF}
 {$IFOPT R+}{$DEFINE PVDCALC_SEED_HAD_R}{$R-}{$ENDIF}
+var
+  S, IdxMix: UInt64;
 begin
-  Result := ABaseSeed + AIndex * UInt64($9E3779B97F4A7C15);
+  IdxMix := AIndex xor UInt64($D1B54A32D192ED03);
+  S := ABaseSeed xor SplitMix64Next(IdxMix);
+  Result := SplitMix64Next(S);
 {$IFDEF PVDCALC_SEED_HAD_R}{$R+}{$UNDEF PVDCALC_SEED_HAD_R}{$ENDIF}
 {$IFDEF PVDCALC_SEED_HAD_Q}{$Q+}{$UNDEF PVDCALC_SEED_HAD_Q}{$ENDIF}
 end;
