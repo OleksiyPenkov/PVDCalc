@@ -1807,10 +1807,18 @@ begin
         fraChamber3D.BindProject(FLastPipeline.Project);
         fraFluxMap.BindPipelineResult(FLastPipeline);
         fraSheathView.BindPipelineResult(FLastPipeline);
-        stsStatus.Caption := Format('Done (%s, %.1f ms): Mean %.2f '#$00C5', NU %.2f%%',
-          [FLastPipeline.DeviceUsed, FLastPipeline.ElapsedMs,
-           FLastPipeline.MeanThicknessA, FLastPipeline.NonUniformityPct],
-          TFormatSettings.Invariant);
+        if FLastPipeline.LowStatisticsWarning then
+          stsStatus.Caption := Format('Done (%s, %.1f ms): Mean %.2f '#$00C5', NU %.2f%%, %d hits ('#$00B1'%.2f%% - LOW HITS!)',
+            [FLastPipeline.DeviceUsed, FLastPipeline.ElapsedMs,
+             FLastPipeline.MeanThicknessA, FLastPipeline.NonUniformityPct,
+             FLastPipeline.TotalSubstrateHits, FLastPipeline.McRelStdErrPct],
+            TFormatSettings.Invariant)
+        else
+          stsStatus.Caption := Format('Done (%s, %.1f ms): Mean %.2f '#$00C5', NU %.2f%%, %d hits ('#$00B1'%.2f%%)',
+            [FLastPipeline.DeviceUsed, FLastPipeline.ElapsedMs,
+             FLastPipeline.MeanThicknessA, FLastPipeline.NonUniformityPct,
+             FLastPipeline.TotalSubstrateHits, FLastPipeline.McRelStdErrPct],
+            TFormatSettings.Invariant);
       end;
 
     gwkReactiveSweep:

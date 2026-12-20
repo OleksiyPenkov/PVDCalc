@@ -110,9 +110,13 @@ type
       NumAllChimneys: UINT;
 
       DepTimeSec: Single;
-      Pad5: Single;
-      Pad6: Single;
-      Pad7: Single;
+      SubstrateHitCounterIdx: UINT;
+      SubstrateMotion: UINT;
+      NumProbes: UINT;
+    end;
+
+    TGpuProbeRec = packed record
+      XMm, YMm, RadiusSqMm, Pad: Single;
     end;
 
     TGpuChimneyRec = packed record
@@ -244,6 +248,13 @@ const
   CHUNK_GAS_HIGH = 262144;
   MAX_BUFFER_BYTES = Int64(1) shl 30;
   MAX_BLADE_PACKETS = 16000000;
+  PROBE_E_BINS = 64;
+  PROBE_THETA_BINS = 32;
+  PROBE_PHI_BINS = 36;
+  PROBE_TOTAL_BINS = PROBE_E_BINS * PROBE_THETA_BINS * PROBE_PHI_BINS;
+  PROBE_STRIDE = 3 + PROBE_TOTAL_BINS;
+  PROBE_E_MIN_EV = 0.01;
+  PROBE_E_MAX_EV = 1000.0;
   FIXED_SCALE = 1048576.0;
   INV_FIXED_SCALE = 1.0 / FIXED_SCALE;
   PASS1_MAX_PARTICLES = 500000;
@@ -359,9 +370,14 @@ const
         uint NumAllChimneys;
 
         float DepTimeSec;
-        float Pad5;
-        float Pad6;
-        float Pad7;
+        uint SubstrateHitCounterIdx;
+        uint SubstrateMotion;
+        uint NumProbes;
+    };
+
+    struct TGpuProbe
+    {
+        float XMm, YMm, RadiusSqMm, Pad;
     };
 
     struct TGpuChimney
@@ -453,13 +469,23 @@ const
     StructuredBuffer<TGpuChimney>   AllChimneys   : register(t8);
     StructuredBuffer<TGpuAngleKey>  ShutterTraj   : register(t9);
     StructuredBuffer<TGpuAngleKey>  HolderTraj    : register(t10);
+    StructuredBuffer<TGpuProbe>     Probes        : register(t11);
 
     RWStructuredBuffer<uint>            GridAccum    : register(u0);
     RWStructuredBuffer<TGpuBladePacket> BladePackets : register(u1);
+    RWStructuredBuffer<uint>            ProbeAccum   : register(u2);
 
     static const float PI_F = 3.1415926535897932f;
     static const float TWO_PI_F = 6.2831853071795865f;
     static const float HALF_PI_F = 1.5707963267948966f;
+    static const uint PROBE_E_BINS = 64u;
+    static const uint PROBE_THETA_BINS = 32u;
+    static const uint PROBE_PHI_BINS = 36u;
+    static const uint PROBE_TOTAL_BINS = 73728u;
+    static const uint PROBE_STRIDE = 73731u;
+    static const float PROBE_E_MIN_EV = 0.01f;
+    static const float PROBE_LOG_E_MIN = -4.605170185988091f;
+    static const float PROBE_INV_LOG_E_RANGE = 5.472108152300383f;
     static const float EV_TO_V2 = 192.971111f;
     static const float INV_EV_TO_V2 = 1.0f / 192.971111f;
     static const float RAY_EPS_MM = 1.0e-4f;
@@ -475,10 +501,12 @@ const
 
     void RngInit(out uint2 rng, uint seedLo, uint seedHi, uint pIdx, uint srcIdx)
     {
-        uint h0 = PcgHash(pIdx ^ seedLo);
-        uint h1 = PcgHash(h0 ^ seedHi ^ (srcIdx * 2654435761u));
-        rng.x = PcgHash(h1 ^ 2246822519u);
-        rng.y = (PcgHash(h0 + srcIdx * 3266489917u) << 1u) | 1u;
+        uint s0 = PcgHash(seedLo ^ 0x9E3779B9u) ^ PcgHash(seedHi + 0x85EBCA6Bu);
+        uint s1 = PcgHash((seedLo * 2246822519u) ^ (seedHi * 3266489917u) ^ (srcIdx * 2654435761u) ^ 0xC2B2AE35u);
+        uint h0 = PcgHash(pIdx * 747796405u + s0);
+        uint h1 = PcgHash(h0 ^ s1);
+        rng.x = PcgHash(h1 ^ 0x85EBCA6Bu);
+        rng.y = (PcgHash(h0 ^ (s1 + 0x9E3779B9u)) << 1u) | 1u;
     }
 
     uint RngNextU32(inout uint2 rng)
@@ -525,6 +553,39 @@ const
         }
         uint addLo = (uint)rem;
         AtomicAddU64(slotIndex * 2u, addLo, addHi);
+    }
+
+    void AtomicAddProbeU64(uint wordBase, uint addLo, uint addHi)
+    {
+        uint origLo = 0u;
+        if (addLo != 0u)
+        {
+            InterlockedAdd(ProbeAccum[wordBase], addLo, origLo);
+            if (origLo > (0xFFFFFFFFu - addLo))
+                addHi += 1u;
+        }
+        if (addHi != 0u)
+        {
+            uint dummy;
+            InterlockedAdd(ProbeAccum[wordBase + 1u], addHi, dummy);
+        }
+    }
+
+    void AtomicAddProbeScaledFloat(uint slotIndex, float value, float uRand)
+    {
+        if (!(value > 0.0f) || isinf(value)) return;
+        float scaled = value * 1048576.0f + uRand;
+        float fHi = floor(scaled * 2.3283064365386963e-10f);
+        uint addHi = (uint)fHi;
+        float rem = scaled - fHi * 4294967296.0f;
+        if (rem < 0.0f) rem = 0.0f;
+        if (rem >= 4294967040.0f)
+        {
+            addHi += 1u;
+            rem = 0.0f;
+        }
+        uint addLo = (uint)rem;
+        AtomicAddProbeU64(slotIndex * 2u, addLo, addHi);
     }
 
     float GetGasMass(uint g)
@@ -1358,6 +1419,7 @@ const
             if (iy >= (int)GridNy) iy = (int)GridNy - 1;
             if (ix >= 0 && iy >= 0)
             {
+                AtomicAddU64(SubstrateHitCounterIdx, 1u, 0u);
                 uint cellIdx = (uint)iy * GridNx + (uint)ix;
                 uint baseSlot = cellIdx * GridStride;
                 float w = src.RelBatchWeight;
@@ -1381,6 +1443,53 @@ const
                         FilmZRef, FilmMassRef, FilmUsRef, energyEv, cosPol);
                     if (resputY > 0.0f)
                         AtomicAddScaledFloat(sumBase + 4u, w * resputY, RngNextFloat(rng));
+                }
+
+                if (NumProbes > 0u)
+                {
+                    float probeX, probeY, azimRad;
+                    if (SubstrateMotion == 1u)
+                    {
+                        float rotAngle = TWO_PI_F * RngNextFloat(rng);
+                        float sinA, cosA;
+                        sincos(rotAngle, sinA, cosA);
+                        probeX = cosA * subLoc.x + sinA * subLoc.y;
+                        probeY = -sinA * subLoc.x + cosA * subLoc.y;
+                        azimRad = atan2(dir.y, dir.x) - rotAngle;
+                    }
+                    else
+                    {
+                        probeX = subLoc.x;
+                        probeY = subLoc.y;
+                        azimRad = atan2(dir.y, dir.x);
+                    }
+                    if (CarouselEnabled != 0u)
+                        azimRad -= holderAngleRad;
+                    azimRad = azimRad - TWO_PI_F * floor((azimRad + PI_F) / TWO_PI_F);
+                    if (azimRad >= PI_F) azimRad -= TWO_PI_F;
+                    if (azimRad < -PI_F) azimRad += TWO_PI_F;
+
+                    uint ie = (energyEv <= PROBE_E_MIN_EV) ? 0u :
+                        (uint)clamp(1 + (int)floor((log(energyEv) - PROBE_LOG_E_MIN) * PROBE_INV_LOG_E_RANGE), 0, 63);
+                    uint iTheta = (uint)clamp((int)floor(polarRad * (32.0f / HALF_PI_F)), 0, 31);
+                    uint iPhi = (uint)clamp((int)floor((azimRad + PI_F) * (36.0f / TWO_PI_F)), 0, 35);
+                    uint binIdx = (ie * PROBE_THETA_BINS + iTheta) * PROBE_PHI_BINS + iPhi;
+
+                    [loop]
+                    for (uint pr = 0u; pr < NumProbes; ++pr)
+                    {
+                        TGpuProbe prb = Probes[pr];
+                        float dxP = probeX - prb.XMm;
+                        float dyP = probeY - prb.YMm;
+                        if (dxP * dxP + dyP * dyP <= prb.RadiusSqMm)
+                        {
+                            uint pairBase = (pr * NumSpecies + speciesIdx) * PROBE_STRIDE;
+                            AtomicAddProbeScaledFloat(pairBase + 0u, w, RngNextFloat(rng));
+                            AtomicAddProbeScaledFloat(pairBase + 1u, w * energyEv, RngNextFloat(rng));
+                            AtomicAddProbeScaledFloat(pairBase + 2u, w * polarRad, RngNextFloat(rng));
+                            AtomicAddProbeScaledFloat(pairBase + 3u + binIdx, w, RngNextFloat(rng));
+                        }
+                    }
                 }
             }
         }
@@ -2375,9 +2484,20 @@ var
   ChimR, ChimH, ChimBotZ, ChimTopZ, ZLiftCand: Double;
   NumActiveChimneys, ShutterTrajCnt, HolderTrajCnt: Integer;
 
-  GridStride, EnergyLossSlotBase, GridAccumWordCount, CollisionSlot, PacketCounterSlot: Integer;
-  NumCells64, GridStride64, CollisionSlot64, PacketCounterSlot64: Int64;
+  GridStride, EnergyLossSlotBase, GridAccumWordCount, CollisionSlot, PacketCounterSlot, SubstrateHitSlot: Integer;
+  NumCells64, GridStride64, CollisionSlot64, PacketCounterSlot64, SubstrateHitSlot64: Int64;
   EnergyLossSlotBase64, GridAccumWordCount64, GridAccumBytes64: Int64;
+  NumProbes, P, ProbeAccumWordCount: Integer;
+  ProbeAccumWordCount64, ProbeAccumBytes64, PairBase64, PairWordBase: Int64;
+  ProbeAreaMm2, ProbeFluxVal: Double;
+  ProbeRecs: TArray<TGpuProbeRec>;
+  ZeroProbeAccum: TArray<UInt32>;
+  ProbeHostArr: TArray<UInt32>;
+  TotalProbeFlux, TotalProbeE, TotalProbePol: TArray<TArray<Double>>;
+  TotalProbeCounts: TArray<TArray<TArray<Double>>>;
+  ProbesBuf, ProbeAccumBuf, ProbeAccumStage: ID3D11Buffer;
+  ProbesSRV: ID3D11ShaderResourceView;
+  ProbeAccumUAV: ID3D11UnorderedAccessView;
   Pass1Particles, ChunkSize: Int64;
   EnergyLossScale: Double;
   EnergyLossSlices: array[0..NUM_Z_SLICES - 1] of Double;
@@ -2387,8 +2507,8 @@ var
 
   ParamsCB: TParamsCB;
   CBDesc: TD3D11_BUFFER_DESC;
-  SRVs: array[0..10] of ID3D11ShaderResourceView;
-  UAVs: array[0..1] of ID3D11UnorderedAccessView;
+  SRVs: array[0..11] of ID3D11ShaderResourceView;
+  UAVs: array[0..2] of ID3D11UnorderedAccessView;
   NoCI: ID3D11ClassInstance;
   MaxBladePackets: Int64;
   SeedBatch: UInt64;
@@ -2489,8 +2609,8 @@ begin
     raise EArgumentException.Create('At least one source configuration is required');
   if AConfig.DepositionTimeSec < 0.0 then
     raise EArgumentOutOfRangeException.Create('DepositionTimeSec must be non-negative');
-  if (Length(AConfig.MdProbes) > 0) or AConfig.UseTimeSlicedBlade then
-    raise EGpuTransportError.Create('GPU transport does not support MdProbes or UseTimeSlicedBlade');
+  if AConfig.UseTimeSlicedBlade then
+    raise EGpuTransportError.Create('GPU transport does not support UseTimeSlicedBlade');
   if AConfig.NumParticles > Int64(High(UINT)) then
     raise EGpuTransportError.CreateFmt('GPU transport particle count %d exceeds 32-bit UINT dispatch limit',
       [AConfig.NumParticles]);
@@ -2611,9 +2731,9 @@ begin
 
   if AConfig.NumParticles <= 0 then
   begin
-    if (not Cancelled) and Assigned(AConfig.OnProgress) then
-    AConfig.OnProgress(100, 'GPU transport complete');
-  Stopwatch.Stop;
+    if Assigned(AConfig.OnProgress) then
+      AConfig.OnProgress(100, 'GPU transport complete');
+    Stopwatch.Stop;
     Result.ElapsedMs := Stopwatch.Elapsed.TotalMilliseconds;
     Exit;
   end;
@@ -2718,6 +2838,57 @@ begin
   CBDesc.Usage := D3D11_USAGE_DEFAULT;
   CBDesc.BindFlags := D3D11_BIND_CONSTANT_BUFFER;
   Check(FDev.CreateBuffer(CBDesc, nil, CBBuf), 'CreateBuffer(cbuffer)');
+
+  NumProbes := Length(AConfig.MdProbes);
+  SetLength(ProbeRecs, Max(1, NumProbes));
+  if NumProbes = 0 then
+    ProbeRecs[0] := Default(TGpuProbeRec)
+  else
+    for P := 0 to NumProbes - 1 do
+    begin
+      ProbeRecs[P].XMm := Single(AConfig.MdProbes[P].XMm);
+      ProbeRecs[P].YMm := Single(AConfig.MdProbes[P].YMm);
+      ProbeRecs[P].RadiusSqMm := Single(Sqr(Max(0.0, AConfig.MdProbes[P].RadiusMm)));
+      ProbeRecs[P].Pad := 0.0;
+    end;
+  ProbesBuf := CreateStructuredBuffer(SizeOf(TGpuProbeRec), UINT(Length(ProbeRecs)),
+    D3D11_BIND_SHADER_RESOURCE, @ProbeRecs[0]);
+  Check(FDev.CreateShaderResourceView(ProbesBuf, nil, ProbesSRV), 'SRV(probes)');
+
+  ProbeAccumWordCount := 0;
+  if NumProbes > 0 then
+  begin
+    ProbeAccumWordCount64 := Int64(NumProbes) * Int64(NumSpecies) * Int64(PROBE_STRIDE) * 2;
+    ProbeAccumBytes64 := ProbeAccumWordCount64 * SizeOf(UInt32);
+    if (ProbeAccumWordCount64 <= 0) or (ProbeAccumWordCount64 > High(Integer)) or
+       (ProbeAccumBytes64 > MAX_BUFFER_BYTES) then
+      raise EGpuTransportError.Create('GPU probe accumulation buffer exceeds maximum allocation size');
+    ProbeAccumWordCount := Integer(ProbeAccumWordCount64);
+    SetLength(ZeroProbeAccum, ProbeAccumWordCount);
+    ProbeAccumBuf := CreateStructuredBuffer(SizeOf(UInt32), UINT(ProbeAccumWordCount),
+      D3D11_BIND_UNORDERED_ACCESS, @ZeroProbeAccum[0]);
+    ProbeAccumStage := CreateStagingBuffer(UINT(ProbeAccumBytes64));
+    SetLength(TotalProbeFlux, NumProbes);
+    SetLength(TotalProbeE, NumProbes);
+    SetLength(TotalProbePol, NumProbes);
+    SetLength(TotalProbeCounts, NumProbes);
+    for P := 0 to NumProbes - 1 do
+    begin
+      SetLength(TotalProbeFlux[P], NumSpecies);
+      SetLength(TotalProbeE[P], NumSpecies);
+      SetLength(TotalProbePol[P], NumSpecies);
+      SetLength(TotalProbeCounts[P], NumSpecies);
+      for S := 0 to NumSpecies - 1 do
+        SetLength(TotalProbeCounts[P][S], PROBE_TOTAL_BINS);
+    end;
+  end
+  else
+  begin
+    ProbeAccumBuf := CreateStructuredBuffer(SizeOf(UInt32), 0,
+      D3D11_BIND_UNORDERED_ACCESS, nil);
+    ProbeAccumStage := nil;
+  end;
+  Check(FDev.CreateUnorderedAccessView(ProbeAccumBuf, nil, ProbeAccumUAV), 'UAV(probeaccum)');
 
   if AConfig.SourceMode = srmCosputter then
     NumBatches := 1
@@ -2935,7 +3106,8 @@ begin
     GridStride64 := Int64(NumSpecies) + Int64(NumBatchSrc) + 5;
     CollisionSlot64 := Int64(NumCells) * GridStride64 * 2;
     PacketCounterSlot64 := CollisionSlot64 + 2;
-    EnergyLossSlotBase64 := Int64(NumCells) * GridStride64 + 2;
+    SubstrateHitSlot64 := PacketCounterSlot64 + 2;
+    EnergyLossSlotBase64 := Int64(NumCells) * GridStride64 + 3;
     GridAccumWordCount64 := (EnergyLossSlotBase64 + Int64(NUM_Z_SLICES)) * 2;
     GridAccumBytes64 := GridAccumWordCount64 * SizeOf(UInt32);
     if (GridAccumWordCount64 <= 0) or (GridAccumWordCount64 > High(Integer)) or
@@ -2945,6 +3117,7 @@ begin
     GridStride := Integer(GridStride64);
     CollisionSlot := Integer(CollisionSlot64);
     PacketCounterSlot := Integer(PacketCounterSlot64);
+    SubstrateHitSlot := Integer(SubstrateHitSlot64);
     EnergyLossSlotBase := Integer(EnergyLossSlotBase64);
     GridAccumWordCount := Integer(GridAccumWordCount64);
 
@@ -3139,6 +3312,12 @@ begin
     ParamsCB.HolderTrajCount := UINT(HolderTrajCnt);
     ParamsCB.NumAllChimneys := UINT(NumActiveChimneys);
     ParamsCB.DepTimeSec := Single(AConfig.DepositionTimeSec);
+    ParamsCB.SubstrateHitCounterIdx := UINT(SubstrateHitSlot);
+    ParamsCB.SubstrateMotion := UINT(Ord(AConfig.SubstrateMotion));
+    ParamsCB.NumProbes := UINT(NumProbes);
+
+    if (NumProbes > 0) and (BatchIdx > 0) then
+      FCtx.UpdateSubresource(ProbeAccumBuf, 0, nil, @ZeroProbeAccum[0], 0, 0);
 
     SRVs[0] := SourcesSRV;
     SRVs[1] := ChannelsSRV;
@@ -3151,8 +3330,10 @@ begin
     SRVs[8] := AllChimneysSRV;
     SRVs[9] := ShutterTrajSRV;
     SRVs[10] := HolderTrajSRV;
+    SRVs[11] := ProbesSRV;
     UAVs[0] := GridAccumUAV;
     UAVs[1] := BladePacketsUAV;
+    UAVs[2] := ProbeAccumUAV;
     try
 
     NoCI := nil;
@@ -3241,8 +3422,45 @@ begin
 
     RawU64 := UInt64(AccumHost[CollisionSlot]) or (UInt64(AccumHost[CollisionSlot + 1]) shl 32);
     Result.TotalGasCollisions := Result.TotalGasCollisions + Int64(RawU64);
+    RawU64 := UInt64(AccumHost[SubstrateHitSlot]) or (UInt64(AccumHost[SubstrateHitSlot + 1]) shl 32);
+    Result.TotalSubstrateHits := Result.TotalSubstrateHits + Int64(RawU64);
 
     BatchScale := (MaxBatchRate / AConfig.NumParticles) * INV_FIXED_SCALE;
+
+    if NumProbes > 0 then
+    begin
+      FCtx.CopyResource(ProbeAccumStage, ProbeAccumBuf);
+      Check(FCtx.Map(ProbeAccumStage, 0, D3D11_MAP_READ, 0, Mapped), 'Map(probeaccum)');
+      try
+        SetLength(ProbeHostArr, ProbeAccumWordCount);
+        Move(Mapped.pData^, ProbeHostArr[0], ProbeAccumWordCount * SizeOf(UInt32));
+      finally
+        FCtx.Unmap(ProbeAccumStage, 0);
+      end;
+      for P := 0 to NumProbes - 1 do
+        for S := 0 to NumSpecies - 1 do
+        begin
+          PairBase64 := (Int64(P) * Int64(NumSpecies) + Int64(S)) * Int64(PROBE_STRIDE);
+          PairWordBase := PairBase64 * 2;
+          RawU64 := UInt64(ProbeHostArr[PairWordBase]) or (UInt64(ProbeHostArr[PairWordBase + 1]) shl 32);
+          if RawU64 = 0 then
+            Continue;
+          ProbeFluxVal := Double(RawU64) * BatchScale;
+          TotalProbeFlux[P][S] := TotalProbeFlux[P][S] + ProbeFluxVal;
+          RawU64 := UInt64(ProbeHostArr[PairWordBase + 2]) or (UInt64(ProbeHostArr[PairWordBase + 3]) shl 32);
+          TotalProbeE[P][S] := TotalProbeE[P][S] + Double(RawU64) * BatchScale;
+          RawU64 := UInt64(ProbeHostArr[PairWordBase + 4]) or (UInt64(ProbeHostArr[PairWordBase + 5]) shl 32);
+          TotalProbePol[P][S] := TotalProbePol[P][S] + Double(RawU64) * BatchScale;
+          K := Integer(PairWordBase + 6);
+          for I := 0 to PROBE_TOTAL_BINS - 1 do
+          begin
+            RawU64 := UInt64(ProbeHostArr[K]) or (UInt64(ProbeHostArr[K + 1]) shl 32);
+            if RawU64 <> 0 then
+              TotalProbeCounts[P][S][I] := TotalProbeCounts[P][S][I] + Double(RawU64) * BatchScale;
+            Inc(K, 2);
+          end;
+        end;
+    end;
 
     SetLength(BatchFluxBySpecies, NumSpecies);
     for S := 0 to NumSpecies - 1 do
@@ -3636,9 +3854,15 @@ begin
       SourcesSRV := nil;
       ChannelsSRV := nil;
       RacetrackSRV := nil;
+      AllChimneysSRV := nil;
+      ShutterTrajSRV := nil;
+      HolderTrajSRV := nil;
       SourcesBuf := nil;
       ChannelsBuf := nil;
       RacetrackBuf := nil;
+      AllChimneysBuf := nil;
+      ShutterTrajBuf := nil;
+      HolderTrajBuf := nil;
       GridAccumUAV := nil;
       BladePacketsUAV := nil;
       GridAccumBuf := nil;
@@ -3647,6 +3871,12 @@ begin
       BladePacketsStage := nil;
     end;
   end;
+
+  ProbesSRV := nil;
+  ProbesBuf := nil;
+  ProbeAccumUAV := nil;
+  ProbeAccumBuf := nil;
+  ProbeAccumStage := nil;
 
   for I := 0 to NumCells - 1 do
   begin
@@ -3671,6 +3901,57 @@ begin
     end;
   end;
 
+  if NumProbes > 0 then
+  begin
+    SetLength(Result.Probe3DEad, NumProbes);
+    for P := 0 to NumProbes - 1 do
+    begin
+      Result.Probe3DEad[P].Name := AConfig.MdProbes[P].Name;
+      Result.Probe3DEad[P].XMm := AConfig.MdProbes[P].XMm;
+      Result.Probe3DEad[P].YMm := AConfig.MdProbes[P].YMm;
+      Result.Probe3DEad[P].RadiusMm := AConfig.MdProbes[P].RadiusMm;
+      Result.Probe3DEad[P].NumEnergyBins := PROBE_E_BINS;
+      Result.Probe3DEad[P].NumPolarBins := PROBE_THETA_BINS;
+      Result.Probe3DEad[P].NumAzimuthBins := PROBE_PHI_BINS;
+
+      SetLength(Result.Probe3DEad[P].EnergyEdgesEv, PROBE_E_BINS + 1);
+      Result.Probe3DEad[P].EnergyEdgesEv[0] := 0.0;
+      for I := 1 to PROBE_E_BINS do
+        Result.Probe3DEad[P].EnergyEdgesEv[I] := PROBE_E_MIN_EV *
+          Power(PROBE_E_MAX_EV / PROBE_E_MIN_EV, (I - 1) / (PROBE_E_BINS - 1));
+      SetLength(Result.Probe3DEad[P].PolarEdgesRad, PROBE_THETA_BINS + 1);
+      for I := 0 to PROBE_THETA_BINS do
+        Result.Probe3DEad[P].PolarEdgesRad[I] := (0.5 * Pi) * (I / PROBE_THETA_BINS);
+      SetLength(Result.Probe3DEad[P].AzimuthEdgesRad, PROBE_PHI_BINS + 1);
+      for I := 0 to PROBE_PHI_BINS do
+        Result.Probe3DEad[P].AzimuthEdgesRad[I] := -Pi + (2.0 * Pi) * (I / PROBE_PHI_BINS);
+
+      ProbeAreaMm2 := Pi * Sqr(Max(1.0e-6, AConfig.MdProbes[P].RadiusMm));
+      SetLength(Result.Probe3DEad[P].Species, NumSpecies);
+      for S := 0 to NumSpecies - 1 do
+      begin
+        Result.Probe3DEad[P].Species[S].SpeciesName := AllSpecies[S].Name;
+        Result.Probe3DEad[P].Species[S].Kind := AllSpecies[S].Kind;
+        Result.Probe3DEad[P].Species[S].MassAmu := AllSpecies[S].MassAmu;
+        Result.Probe3DEad[P].Species[S].ChargeSign := AllSpecies[S].ChargeSign;
+        Result.Probe3DEad[P].Species[S].FluxMm2S := TotalProbeFlux[P][S] / ProbeAreaMm2;
+        if TotalProbeFlux[P][S] > 0.0 then
+        begin
+          Result.Probe3DEad[P].Species[S].MeanEnergyEv := TotalProbeE[P][S] / TotalProbeFlux[P][S];
+          Result.Probe3DEad[P].Species[S].MeanPolarRad := TotalProbePol[P][S] / TotalProbeFlux[P][S];
+        end;
+        SetLength(Result.Probe3DEad[P].Species[S].Counts3D, PROBE_TOTAL_BINS);
+        for I := 0 to PROBE_TOTAL_BINS - 1 do
+          Result.Probe3DEad[P].Species[S].Counts3D[I] := TotalProbeCounts[P][S][I] / ProbeAreaMm2;
+      end;
+    end;
+  end;
+
+  if (Result.TotalSubstrateHits > 0) and (NumBatches > 0) then
+    Result.McRelStdErrPct := 200.0 / Sqrt(Double(Result.TotalSubstrateHits) / Double(NumBatches))
+  else
+    Result.McRelStdErrPct := 0.0;
+
   if (not Cancelled) and Assigned(AConfig.OnProgress) then
     AConfig.OnProgress(100, 'GPU transport complete');
   Stopwatch.Stop;
@@ -3690,14 +3971,9 @@ begin
     Exit(RunTransportMC(AConfig));
   end;
 
-  if (Length(AConfig.MdProbes) > 0) or AConfig.UseTimeSlicedBlade then
+  if AConfig.UseTimeSlicedBlade then
   begin
-    if (Length(AConfig.MdProbes) > 0) and AConfig.UseTimeSlicedBlade then
-      ADeviceUsed := 'CPU (3D probes and time-sliced blade)'
-    else if Length(AConfig.MdProbes) > 0 then
-      ADeviceUsed := 'CPU (3D probes unsupported on GPU)'
-    else
-      ADeviceUsed := 'CPU (time-sliced blade unsupported on GPU)';
+    ADeviceUsed := 'CPU (time-sliced blade unsupported on GPU)';
     AGpuError := '';
     Exit(RunTransportMC(AConfig));
   end;

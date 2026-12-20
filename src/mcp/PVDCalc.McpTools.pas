@@ -1413,6 +1413,8 @@ begin
     Result.AddPair('grid_nx', TJSONNumber.Create(Pipe.Transport.GridNx));
     Result.AddPair('grid_ny', TJSONNumber.Create(Pipe.Transport.GridNy));
     Result.AddPair('num_particles', TJSONNumber.Create(Pipe.EffectiveParticles));
+    Result.AddPair('total_substrate_hits', TJSONNumber.Create(Pipe.Transport.TotalSubstrateHits));
+    Result.AddPair('mc_rel_std_err_pct', JSONArgs.SafeNum(Pipe.Transport.McRelStdErrPct));
     Result.AddPair('seed', TJSONNumber.Create(Pipe.EffectiveSeed));
     Result.AddPair('thickness_units', 'A');
     Result.AddPair('min_thickness_A', JSONArgs.SafeNum(MinThick));

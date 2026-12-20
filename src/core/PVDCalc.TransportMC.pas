@@ -83,6 +83,8 @@ type
     BladePackets: TArray<TBladePlanePacket>;
     GasTempProfileK: TArray<Double>;
     TotalGasCollisions: Int64;
+    TotalSubstrateHits: Int64;
+    McRelStdErrPct: Double;
     ElapsedMs: Double;
   end;
 
@@ -263,6 +265,7 @@ type
     BladePackets: TArray<TBladePlanePacket>;
     BladePacketCount: Integer;
     TotalCollisions: Int64;
+    SubstrateHits: Int64;
   end;
   PWorkerTally = ^TWorkerTally;
 
@@ -590,6 +593,7 @@ begin
   if (Ix < 0) or (Iy < 0) then
     Exit;
 
+  Inc(ATally^.SubstrateHits);
   CellIdx := Iy * AShared^.GridNx + Ix;
   CosPol := EnsureRange(Abs(ADir.Z), 0.0, 1.0);
   PolarRad := ArcCos(CosPol);
@@ -1282,6 +1286,7 @@ begin
 
   for W := 0 to WorkerCount - 1 do
   begin
+    AMerged.SubstrateHits := AMerged.SubstrateHits + Tallies[W].SubstrateHits;
     for S := 0 to NumSpecies - 1 do
       for I := 0 to AShared.NumCells - 1 do
         AMerged.FluxBySpecies[S][I] := AMerged.FluxBySpecies[S][I] + Tallies[W].FluxBySpecies[S][I];
@@ -2380,6 +2385,7 @@ begin
       end;
 
       Result.TotalGasCollisions := Result.TotalGasCollisions + BatchTally.TotalCollisions;
+      Result.TotalSubstrateHits := Result.TotalSubstrateHits + BatchTally.SubstrateHits;
 
       BatchTotalRate := 0.0;
       for S := 0 to High(Shared.BatchSources) do
@@ -2769,6 +2775,11 @@ begin
       end;
     end;
   end;
+
+  if (Result.TotalSubstrateHits > 0) and (NumBatches > 0) then
+    Result.McRelStdErrPct := 200.0 / Sqrt(Double(Result.TotalSubstrateHits) / Double(NumBatches))
+  else
+    Result.McRelStdErrPct := 0.0;
 
   if (not Cancelled) and Assigned(AConfig.OnProgress) then
     AConfig.OnProgress(100, 'Transport complete');

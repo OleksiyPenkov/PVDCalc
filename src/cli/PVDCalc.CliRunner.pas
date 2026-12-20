@@ -792,6 +792,8 @@ begin
     Root.AddPair('grid_nx', TJSONNumber.Create(Pipe.Transport.GridNx));
     Root.AddPair('grid_ny', TJSONNumber.Create(Pipe.Transport.GridNy));
     Root.AddPair('num_particles', TJSONNumber.Create(Pipe.EffectiveParticles));
+    Root.AddPair('total_substrate_hits', TJSONNumber.Create(Pipe.Transport.TotalSubstrateHits));
+    Root.AddPair('mc_rel_std_err_pct', TJSONNumber.Create(SafeFinite(Pipe.Transport.McRelStdErrPct)));
     Root.AddPair('thickness_units', 'A');
     Root.AddPair('min_thickness_A', TJSONNumber.Create(SafeFinite(MinThick)));
     Root.AddPair('mean_thickness_A', TJSONNumber.Create(SafeFinite(MeanThick)));

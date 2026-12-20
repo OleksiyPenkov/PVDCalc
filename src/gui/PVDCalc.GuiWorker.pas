@@ -39,6 +39,9 @@ type
     MeanThicknessA: Double;
     MaxThicknessA: Double;
     NonUniformityPct: Double;
+    TotalSubstrateHits: Int64;
+    McRelStdErrPct: Double;
+    LowStatisticsWarning: Boolean;
     DeviceUsed: string;
     GpuShaderMode: string;
     GpuError: string;
@@ -520,6 +523,12 @@ begin
       Result.NonUniformityPct := 0.0;
   end;
 
+  Result.TotalSubstrateHits := Result.Transport.TotalSubstrateHits;
+  Result.McRelStdErrPct := Result.Transport.McRelStdErrPct;
+  Result.LowStatisticsWarning := (Result.TotalSubstrateHits > 0) and
+    ((Result.McRelStdErrPct > 2.0) or
+     ((Result.McRelStdErrPct > Result.NonUniformityPct) and (Result.McRelStdErrPct > 1.0)));
+
   if Assigned(AOnProgress) and
      ((ACancelFlag = nil) or (TInterlocked.CompareExchange(ACancelFlag^, 0, 0) = 0)) then
     AOnProgress(100, 'Finalizing results');
@@ -777,9 +786,14 @@ begin
               EmitStatusProgress, @FCancelFlag);
             if not IsCancelRequested then
             begin
-              EmitLog(Format('Forward simulation finished on %s in %.1f ms (mean %.2f A).',
+              EmitLog(Format('Forward simulation finished on %s in %.1f ms (mean %.2f A, %d substrate hits, MC err ~+/-%.2f%%).',
                 [Outcome.Pipeline.DeviceUsed, Outcome.Pipeline.ElapsedMs,
-                 Outcome.Pipeline.MeanThicknessA], TFormatSettings.Invariant));
+                 Outcome.Pipeline.MeanThicknessA, Outcome.Pipeline.TotalSubstrateHits,
+                 Outcome.Pipeline.McRelStdErrPct], TFormatSettings.Invariant));
+              if Outcome.Pipeline.LowStatisticsWarning then
+                EmitLog(Format('Warning: Low substrate hit count (%d hits, MC profile err ~+/-%.2f%% vs NU %.2f%%). Map shape may reflect Monte Carlo noise; increase Monte Carlo Rays (e.g., 5M-20M on GPU).',
+                  [Outcome.Pipeline.TotalSubstrateHits, Outcome.Pipeline.McRelStdErrPct,
+                   Outcome.Pipeline.NonUniformityPct], TFormatSettings.Invariant));
               if Length(Outcome.Pipeline.Transport.SourceThicknessAngstrom) > 1 then
               begin
                 LayerSummary := '';

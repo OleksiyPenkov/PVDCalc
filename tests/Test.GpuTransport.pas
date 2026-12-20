@@ -43,6 +43,10 @@ type
     procedure TestGpuMatchesVacuumBallisticAndBladePackets;
     [Test]
     procedure TestGpuReactiveCosputterRotateAndResputtering;
+    [Test]
+    procedure TestGpuSeedIndependenceAndSubstrateHitStats;
+    [Test]
+    procedure TestGpuMdProbes3DEadParityWithCpu;
   end;
 
 implementation
@@ -363,10 +367,20 @@ begin
   CfgProbe.MdProbes[0].YMm := 0.0;
   CfgProbe.MdProbes[0].RadiusMm := 5.0;
   Res := RunTransportAuto(CfgProbe, True, DeviceUsed, GpuErr);
-  Assert.AreEqual(1, Pos('CPU', DeviceUsed));
-  Assert.AreNotEqual('CPU', DeviceUsed);
-  Assert.AreEqual('', GpuErr);
-  Assert.AreEqual(1, Integer(Length(Res.Probe3DEad)));
+  if HasHardwareDx11Adapter then
+  begin
+    Assert.AreEqual(1, Pos('GPU:', DeviceUsed), 'Expected GPU run with MdProbes enabled, got: ' + DeviceUsed);
+    Assert.AreEqual('', GpuErr);
+    Assert.AreEqual(1, Integer(Length(Res.Probe3DEad)));
+    Assert.IsTrue(Length(Res.Probe3DEad[0].Species) >= 1);
+    Assert.IsTrue(Res.Probe3DEad[0].Species[0].FluxMm2S > 0.0);
+  end
+  else
+  begin
+    Assert.AreEqual('CPU', DeviceUsed);
+    Assert.IsTrue(GpuErr <> '');
+    Assert.AreEqual(1, Integer(Length(Res.Probe3DEad)));
+  end;
 
   CfgSliced := Cfg;
   CfgSliced.Geometry.BladeEnabled := True;
@@ -571,6 +585,174 @@ begin
     Format('GPU reactive cosputter radial RMSE %.4f exceeded 2.5%%', [RadialRmse]));
   Assert.IsTrue(EnergyDiff < 0.030,
     Format('GPU reactive cosputter energy diff %.4f exceeded 3.0%%', [EnergyDiff]));
+end;
+
+procedure TGpuTransportTests.TestGpuSeedIndependenceAndSubstrateHitStats;
+var
+  WMat: TMaterialEntry;
+  Cfg: TTransportConfig;
+  ResCpu, Res42a, Res42b, Res43: TTransportResult;
+  DeviceUsed, GpuErr: string;
+  I, DiffCells: Integer;
+  MaxDiff, SumDiffRepeat: Double;
+begin
+  WMat := LoadMaterial('W');
+  Cfg := Default(TTransportConfig);
+  Cfg.Geometry := MakeGeometry(40.0, 25.0);
+  Cfg.SourceMode := srmSequential;
+  SetLength(Cfg.Sources, 1);
+  Cfg.Sources[0] := MakeSource(WMat, 100.0, 30.0, 7.0, 460.0, 0.2);
+  Cfg.SubstrateMotion := smStatic;
+  Cfg.StaticFilterMode := sfmOff;
+  Cfg.PressureArPa := MTorrToPa(1.5);
+  Cfg.GasTempK := 300.0;
+  Cfg.RarefactionAlpha := 0.45;
+  Cfg.Potential := pmZBL;
+  Cfg.ChiMinDeg := 0.5;
+  Cfg.GridNx := 20;
+  Cfg.GridNy := 20;
+  Cfg.NumParticles := 200000;
+  Cfg.DepositionTimeSec := 10.0;
+  Cfg.IncludeResputtering := False;
+  Cfg.Seed := 42;
+
+  ResCpu := RunTransportMC(Cfg);
+  Assert.IsTrue(ResCpu.TotalSubstrateHits > 0, 'CPU must report positive TotalSubstrateHits');
+  Assert.IsTrue(ResCpu.McRelStdErrPct > 0.0, 'CPU must report positive McRelStdErrPct');
+
+  if not HasHardwareDx11Adapter then
+    Exit;
+
+  Res42a := RunTransportAuto(Cfg, True, DeviceUsed, GpuErr);
+  Assert.AreEqual(1, Pos('GPU:', DeviceUsed));
+  Assert.AreEqual('', GpuErr);
+  Assert.IsTrue(Res42a.TotalSubstrateHits > 0, 'GPU must report positive TotalSubstrateHits');
+  Assert.IsTrue(Res42a.McRelStdErrPct > 0.0, 'GPU must report positive McRelStdErrPct');
+  Assert.IsTrue(Abs(Res42a.TotalSubstrateHits - ResCpu.TotalSubstrateHits) /
+    Max(1.0, Double(ResCpu.TotalSubstrateHits)) < 0.15,
+    Format('GPU hits (%d) vs CPU hits (%d) diverged unexpectedly',
+      [Res42a.TotalSubstrateHits, ResCpu.TotalSubstrateHits]));
+
+  Res42b := RunTransportAuto(Cfg, True, DeviceUsed, GpuErr);
+  SumDiffRepeat := 0.0;
+  for I := 0 to High(Res42a.ThicknessAngstrom) do
+    SumDiffRepeat := SumDiffRepeat + Abs(Res42a.ThicknessAngstrom[I] - Res42b.ThicknessAngstrom[I]);
+  Assert.AreEqual(0.0, SumDiffRepeat, 1.0e-12, 'Same GPU seed must be deterministic');
+
+  Cfg.Seed := 43;
+  Res43 := RunTransportAuto(Cfg, True, DeviceUsed, GpuErr);
+  Assert.AreEqual(1, Pos('GPU:', DeviceUsed));
+  DiffCells := 0;
+  MaxDiff := 0.0;
+  for I := 0 to High(Res42a.ThicknessAngstrom) do
+  begin
+    if Abs(Res42a.ThicknessAngstrom[I] - Res43.ThicknessAngstrom[I]) > 1.0e-9 then
+      Inc(DiffCells);
+    if Abs(Res42a.ThicknessAngstrom[I] - Res43.ThicknessAngstrom[I]) > MaxDiff then
+      MaxDiff := Abs(Res42a.ThicknessAngstrom[I] - Res43.ThicknessAngstrom[I]);
+  end;
+  Assert.IsTrue((DiffCells > Length(Res42a.ThicknessAngstrom) div 2) and (MaxDiff > 0.01),
+    Format('GPU seeds 42 and 43 aliased (diffCells=%d, maxDiff=%.6g)', [DiffCells, MaxDiff]));
+end;
+
+procedure TGpuTransportTests.TestGpuMdProbes3DEadParityWithCpu;
+var
+  SiMat: TMaterialEntry;
+  Cfg: TTransportConfig;
+  ResCpu, ResGpu: TTransportResult;
+  DeviceUsed, GpuErr: string;
+  PassIdx, P, S, I: Integer;
+  MotionMode: TSubstrateMotion;
+  SumCounts, CpuFlux, GpuFlux, CpuE, GpuE, CpuPol, GpuPol: Double;
+begin
+  if not HasHardwareDx11Adapter then
+    Exit;
+
+  SiMat := LoadMaterial('W');
+  for PassIdx := 0 to 1 do
+  begin
+    if PassIdx = 0 then
+      MotionMode := smStatic
+    else
+      MotionMode := smRotate;
+
+    Cfg := Default(TTransportConfig);
+    Cfg.Geometry := MakeGeometry(60.0, 60.0);
+    Cfg.SourceMode := srmSequential;
+    SetLength(Cfg.Sources, 1);
+    Cfg.Sources[0] := MakeSource(SiMat, 100.0, 30.0, 7.0, 500.0, 0.5);
+    Cfg.SubstrateMotion := MotionMode;
+    Cfg.PressureArPa := MTorrToPa(2.0);
+    Cfg.GasTempK := 300.0;
+    Cfg.RarefactionAlpha := 0.3;
+    Cfg.Potential := pmZBL;
+    Cfg.ChiMinDeg := 1.0;
+    Cfg.GridNx := 20;
+    Cfg.GridNy := 20;
+    Cfg.NumParticles := 2000000;
+    Cfg.DepositionTimeSec := 10.0;
+    Cfg.Seed := 90010 + PassIdx;
+    SetLength(Cfg.MdProbes, 2);
+    Cfg.MdProbes[0].Name := 'center';
+    Cfg.MdProbes[0].XMm := 0.0;
+    Cfg.MdProbes[0].YMm := 0.0;
+    Cfg.MdProbes[0].RadiusMm := 12.0;
+    Cfg.MdProbes[1].Name := 'edge';
+    Cfg.MdProbes[1].XMm := 15.0;
+    Cfg.MdProbes[1].YMm := 0.0;
+    Cfg.MdProbes[1].RadiusMm := 12.0;
+
+    ResCpu := RunTransportMC(Cfg);
+    ResGpu := RunTransportAuto(Cfg, True, DeviceUsed, GpuErr);
+
+    Assert.AreEqual(1, Pos('GPU:', DeviceUsed), 'Expected GPU run with MdProbes, got: ' + DeviceUsed);
+    Assert.AreEqual('', GpuErr);
+    Assert.AreEqual(Length(ResCpu.Probe3DEad), Length(ResGpu.Probe3DEad));
+
+    for P := 0 to High(ResCpu.Probe3DEad) do
+    begin
+      Assert.AreEqual(ResCpu.Probe3DEad[P].NumEnergyBins, ResGpu.Probe3DEad[P].NumEnergyBins);
+      Assert.AreEqual(ResCpu.Probe3DEad[P].NumPolarBins, ResGpu.Probe3DEad[P].NumPolarBins);
+      Assert.AreEqual(ResCpu.Probe3DEad[P].NumAzimuthBins, ResGpu.Probe3DEad[P].NumAzimuthBins);
+      for I := 0 to High(ResCpu.Probe3DEad[P].EnergyEdgesEv) do
+        Assert.AreEqual(ResCpu.Probe3DEad[P].EnergyEdgesEv[I], ResGpu.Probe3DEad[P].EnergyEdgesEv[I], 1.0e-9);
+      for I := 0 to High(ResCpu.Probe3DEad[P].PolarEdgesRad) do
+        Assert.AreEqual(ResCpu.Probe3DEad[P].PolarEdgesRad[I], ResGpu.Probe3DEad[P].PolarEdgesRad[I], 1.0e-9);
+      for I := 0 to High(ResCpu.Probe3DEad[P].AzimuthEdgesRad) do
+        Assert.AreEqual(ResCpu.Probe3DEad[P].AzimuthEdgesRad[I], ResGpu.Probe3DEad[P].AzimuthEdgesRad[I], 1.0e-9);
+
+      Assert.AreEqual(Length(ResCpu.Probe3DEad[P].Species), Length(ResGpu.Probe3DEad[P].Species));
+      for S := 0 to High(ResCpu.Probe3DEad[P].Species) do
+      begin
+        CpuFlux := ResCpu.Probe3DEad[P].Species[S].FluxMm2S;
+        GpuFlux := ResGpu.Probe3DEad[P].Species[S].FluxMm2S;
+        Assert.IsTrue(CpuFlux > 0.0);
+        Assert.IsTrue(GpuFlux > 0.0);
+        Assert.IsTrue(Abs(GpuFlux - CpuFlux) / CpuFlux < 0.05,
+          Format('Pass %d probe %d species %d flux mismatch: GPU=%.4g CPU=%.4g',
+            [PassIdx, P, S, GpuFlux, CpuFlux]));
+
+        CpuE := ResCpu.Probe3DEad[P].Species[S].MeanEnergyEv;
+        GpuE := ResGpu.Probe3DEad[P].Species[S].MeanEnergyEv;
+        Assert.IsTrue(Abs(GpuE - CpuE) / Max(1.0e-6, CpuE) < 0.05,
+          Format('Pass %d probe %d species %d MeanEnergy mismatch: GPU=%.4g CPU=%.4g',
+            [PassIdx, P, S, GpuE, CpuE]));
+
+        CpuPol := ResCpu.Probe3DEad[P].Species[S].MeanPolarRad;
+        GpuPol := ResGpu.Probe3DEad[P].Species[S].MeanPolarRad;
+        Assert.IsTrue(Abs(GpuPol - CpuPol) / Max(1.0e-6, CpuPol) < 0.05,
+          Format('Pass %d probe %d species %d MeanPolar mismatch: GPU=%.4g CPU=%.4g',
+            [PassIdx, P, S, GpuPol, CpuPol]));
+
+        SumCounts := 0.0;
+        for I := 0 to High(ResGpu.Probe3DEad[P].Species[S].Counts3D) do
+          SumCounts := SumCounts + ResGpu.Probe3DEad[P].Species[S].Counts3D[I];
+        Assert.IsTrue(Abs(SumCounts - GpuFlux) / GpuFlux < 0.005,
+          Format('Pass %d probe %d species %d Sum(Counts3D)=%.6g vs Flux=%.6g',
+            [PassIdx, P, S, SumCounts, GpuFlux]));
+      end;
+    end;
+  end;
 end;
 
 initialization
