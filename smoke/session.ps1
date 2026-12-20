@@ -240,7 +240,15 @@ $EXPECTED_TOOLS = @(
 )
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if (-not $Exe) { $Exe = Join-Path $repoRoot 'out\bin\PVDCalcMCP.exe' }
+if (-not $Exe) {
+    $candidates = @(
+        (Join-Path $repoRoot 'out\bin\Win64\Release\PVDCalcMCP.exe'),
+        (Join-Path $repoRoot 'out\bin\Win64\Debug\PVDCalcMCP.exe'),
+        (Join-Path $repoRoot 'out\bin\PVDCalcMCP.exe')
+    )
+    $Exe = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $Exe) { $Exe = $candidates[0] }
+}
 if (-not (Test-Path -LiteralPath $Exe)) { Fail "server executable not found: $Exe" }
 
 $noArgsErr = & $Exe 2>&1 | Out-String

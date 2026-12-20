@@ -108,16 +108,31 @@
 cmd /c "tests\run_tests.cmd"
 cmd /c "tests\run_tests.cmd Test.GuiCliHelp"</pre>
 
-    <h2>2. Version 1 Modeling Scope &amp; Limitations</h2>
+    <h2>2. External Software &amp; Analytical Benchmarks</h2>
+
+    <p>
+      In addition to internal verification gates (V1&ndash;V8), PVDCalc v1.0.0 is cross-checked against live
+      reference codes, analytical plasma/scattering models, and experimental ADS datasets:
+    </p>
+
+    <ul>
+      <li><strong>Live <code>SiMTRA v2.2</code> (3D ZBL transport &amp; runtime):</strong> Normalized flux attenuation agrees within <code>&minus;0.28%</code> to <code>+0.98%</code> across <code>0.01&ndash;2.0 mTorr</code> Ar (<code>&minus;4.04%</code> at <code>10.0 mTorr</code> with <code>0.032%</code> truncated particles after target-disk redeposition absorption and the <code>10,000</code>-collision cap). At <code>10<sup>7</sup></code> particles (<code>2.0 mTorr</code> Ar, ZBL), PVDCalc runs <code>14.0&times;</code> faster on CPU and <code>305.5&times;</code> faster on RTX 5080 GPU transport (<code>24.8&times;</code> end-to-end).</li>
+      <li><strong>Live <code>RSD2013 v3</code> (reactive hysteresis):</strong> With matched Berg parameters, <code>Qc1</code> agrees within <code>+0.52%</code> to <code>+1.49%</code> and <code>Qc2</code> within <code>&minus;4.73%</code> to <code>&minus;0.48%</code> across <code>Si+O<sub>2</sub></code>, <code>Ti+N<sub>2</sub></code>, and <code>Ti+O<sub>2</sub></code> (reflecting intact molecular vs. dissociated atomic compound sputtering).</li>
+      <li><strong><code>TRIM.SP</code> &amp; Yamamura&ndash;Tawara yield scaling:</strong> Eckstein reflection matches <code>TRIM.SP</code> for <code>Ar&rarr;W</code> at <code>500 eV</code> within <code>+5.0%</code> (<em>R<sub>N</sub></em>), <code>+9.1%</code> (<em>R<sub>E</sub></em>), and <code>+3.9%</code> (mean reflected energy). Non-reactive source states apply Yamamura&ndash;Tawara <em>Y</em>(<em>V<sub>d</sub></em>)/<em>Y</em>(500) scaling using discharge voltage <em>V<sub>d</sub></em> = <em>P</em>/<em>I</em>.</li>
+      <li><strong>Lieberman &amp; Baalrud sheath checks:</strong> RF self-bias agrees to <code>0.00%</code>, bulk-to-wall floating drop <code>5.18 <em>T<sub>e</sub></em></code> matches Lieberman Eq. (6.2.17) (<code>0.5 <em>T<sub>e</sub></em></code> presheath + <code>4.68 <em>T<sub>e</sub></em></code> sheath), and CX survival agrees within <code>0.16%&ndash;0.87%</code>.</li>
+      <li><strong>ADS experimental validation:</strong> Reactive <code>Si/SiO<sub>2</sub></code> telemetry achieves <code>100%</code> metallic/poisoned regime classification (<code><em>n</em> = 19</code> runs; default voltages within <code>+4.0%</code> metallic and <code>+0.3%</code> poisoned). On 45 XRR-paired pure-DC multilayer rates (in <strong>&Aring;</strong>/(s&middot;W)), Yamamura&ndash;Tawara scaling reduces the <code>Ru</code> ratio from <code>1.77&times;</code> to <code>1.08&times;</code> at nominal <code>120 mm</code> throw.</li>
+    </ul>
+
+    <h2>3. Version 1 Modeling Scope &amp; Limitations</h2>
 
     <ul>
       <li><strong>Atomistic film growth &amp; intrinsic stress-bow:</strong> PVDCalc v1 outputs calibrated arrival distributions and stress proxies (<em>E</em><sub>dep</sub>, <em>P</em><sup>*</sup>); atomistic thin-film growth and Stoney bow modeling on coated <strong>specimens</strong> are delegated to downstream <strong>LAMMPS</strong> simulations.</li>
-      <li><strong>Substrate kinematics:</strong> Version 1 supports <code>static</code> (mandatory with LVF linear blade) and in-plane <code>rotate</code> <strong>substrate</strong> modes. Multi-cathode rotary carousel transit and linear stage scanning are planned for v2.</li>
+      <li><strong>Substrate kinematics:</strong> Version 1 supports <code>static</code> (mandatory with LVF linear blade), in-plane <code>rotate</code> <strong>substrate</strong> modes, and multi-flange rotary carousel geometries (<code>06_ads_real_6flange_carousel.pvdx</code>). Continuous linear stage scanning is planned for v2.</li>
       <li><strong>Thermal / e-beam evaporators:</strong> The <code>.pvdx</code> schema reserves <code>"kind": "evaporator"</code> (<code>pskEvaporator</code>) for backward compatibility, while v1 execution targets magnetron sputtering sources exclusively.</li>
       <li><strong>Proprietary binary formats:</strong> Profilm 3D binary <code>.fibps</code> and legacy binary <code>v2_bin</code> <code>.xrcx</code> files are out of scope; export ASCII <code>.csv</code>/<code>.tsv</code>/<code>.xyz</code> profiler data and v3 JSON <code>.xrcx</code> files.</li>
     </ul>
 
-    <h2>3. Primary Literature References</h2>
+    <h2>4. Primary Literature References</h2>
 
     <ol class="ref-list">
       <li>S. Berg and T. Nyberg, &ldquo;Fundamental understanding and modeling of reactive sputtering processes,&rdquo; <em>Thin Solid Films</em>, vol. 476, no. 2, pp. 215&ndash;232, 2005.</li>

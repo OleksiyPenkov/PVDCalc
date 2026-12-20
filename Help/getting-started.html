@@ -178,15 +178,17 @@
 
     <p><code>PVDCalcCLI.exe</code> links the identical VCL-free physics core and returns exit code <code>0</code> on success, <code>1</code> on usage/file/runtime error, and <code>2</code> on project validation failure:</p>
 
-<pre>out\bin\PVDCalcCLI.exe validate data\default_ads.pvdx
-out\bin\PVDCalcCLI.exe reactive data\default_ads.pvdx --gas O2 --max-sccm 20 --steps 40 --out reactive_o2.csv
-out\bin\PVDCalcCLI.exe calc data\default_ads.pvdx --particles 500000 --out calc_out
-out\bin\PVDCalcCLI.exe fit my_cal.pvdx --pop 24 --iters 40 --particles 20000 --seed 42 --out fit_out
-out\bin\PVDCalcCLI.exe optimize data\default_ads.pvdx --mode blade_ramp --out opt_ramp
-out\bin\PVDCalcCLI.exe optimize data\default_ads.pvdx --mode process_setpoints --out opt_setpoints
-out\bin\PVDCalcCLI.exe export-lammps data\default_ads.pvdx --probe 0 --impacts 10000 --out lammps_bundle
-out\bin\PVDCalcCLI.exe gui data\default_ads.pvdx [--dry-run]
-out\bin\PVDCalcCLI.exe --help</pre>
+<pre>out\bin\Win64\Release\PVDCalcCLI.exe validate data\default_ads.pvdx
+out\bin\Win64\Release\PVDCalcCLI.exe reactive data\default_ads.pvdx --gas O2 --max-sccm 20 --steps 40 --out reactive_o2.csv
+out\bin\Win64\Release\PVDCalcCLI.exe calc data\default_ads.pvdx --particles 500000 --out calc_out
+out\bin\Win64\Release\PVDCalcCLI.exe fit my_cal.pvdx --pop 24 --iters 40 --particles 20000 --seed 42 --out fit_out
+out\bin\Win64\Release\PVDCalcCLI.exe optimize data\default_ads.pvdx --mode blade_ramp --out opt_ramp
+out\bin\Win64\Release\PVDCalcCLI.exe optimize data\default_ads.pvdx --mode process_setpoints --out opt_setpoints
+out\bin\Win64\Release\PVDCalcCLI.exe export-lammps data\default_ads.pvdx --probe 0 --impacts 10000 --out lammps_bundle
+out\bin\Win64\Release\PVDCalcCLI.exe gui data\default_ads.pvdx [--dry-run]
+out\bin\Win64\Release\PVDCalcCLI.exe --help</pre>
+
+    <p>When using the installed Windows package, run <code>PVDCalcCLI.exe</code> directly from the installation directory (default <code>C:\Program Files\PVDCalc</code>).</p>
 
     <p>
       The <code>gui</code> subcommand validates an optional <code>.pvdx</code> file before launching
