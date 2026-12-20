@@ -8,6 +8,7 @@ uses
   DUnitX.TestFramework,
   PVDCalc.Types,
   PVDCalc.Materials,
+  PVDCalc.TargetBCA,
   PVDCalc.TransportMC,
   PVDCalc.GpuTransport,
   PVDCalc.ProjectIO,
@@ -50,6 +51,8 @@ type
     procedure TestBenchmarkV8StdioProcessAndGpuSelfCheck;
     [Test]
     procedure TestCalcFluxGpuDemandFailsWithMdProbes;
+    [Test]
+    procedure TestNonReactiveCalcFluxUsesEnergyScaledYield;
   end;
 
 implementation
@@ -1761,6 +1764,107 @@ begin
         Args.AddPair('project', ProjectToJsonObject(Proj));
         Args.AddPair('device', 'gpu');
         CallToolExpectCode(Session, 1, 'calc_flux', Args, 'gpu_unavailable');
+      finally
+        Session.Free;
+      end;
+    finally
+      WorkDir.Free;
+    end;
+  finally
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+procedure TTestMcpToolsV8.TestNonReactiveCalcFluxUsesEnergyScaledYield;
+var
+  TempRoot, WorkRoot: string;
+  WorkDir: TWorkDir;
+  Session: TMcpSession;
+  Lib: TMaterialLibrary;
+  RuMat: TMaterialEntry;
+  Proj: TPvdProject;
+  Args, Res300, Res500: TJSONObject;
+  Thick300, Thick500, Ratio, ExpectedScale: Double;
+begin
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'PVDCalcMcpYieldScale_' + TGUID.NewGuid.ToString);
+  WorkRoot := TPath.Combine(TempRoot, 'work');
+  TDirectory.CreateDirectory(WorkRoot);
+  try
+    Lib := TMaterialLibrary.Create;
+    try
+      Lib.LoadFromFile(ResolveDataFilePath('materials.json'));
+      Assert.IsTrue(Lib.FindBySymbol('Ru', RuMat));
+    finally
+      Lib.Free;
+    end;
+    ExpectedScale := ComputeYamamuraYieldScale(RuMat, 300.0);
+
+    WorkDir := TWorkDir.Create(WorkRoot);
+    try
+      WorkDir.EnsureLayout;
+      Session := TMcpSession.Create(WorkDir, True);
+      try
+        Proj := CreateDefaultAdsProject;
+        Proj.Name := 'MCP_NonReactive_Ru_Scale';
+        Proj.Chamber.BladeEnabled := False;
+        Proj.Chamber.ChimneyEnabled := False;
+        Proj.Chamber.ChamberRadiusMm := 350.0;
+        Proj.Chamber.SubstrateWidthXMm := 400.0;
+        Proj.Chamber.SubstrateWidthYMm := 400.0;
+        Proj.Chamber.HolderAreaMm2 := 160000.0;
+        Proj.Sources[0].Name := 'Ru_4in';
+        Proj.Sources[0].MaterialSymbol := 'Ru';
+        Proj.Sources[0].Pose.LiftZMm := 1.0;
+        Proj.Sources[0].IonCurrentA := 0.05;
+        Proj.Sources[0].DischargePowerW := 15.0;
+        Proj.Gas.PressureArMTorr := 0.0;
+        Proj.Gas.PressureO2MTorr := 0.0;
+        Proj.Gas.PressureN2MTorr := 0.0;
+        Proj.Gas.FlowO2Sccm := 0.0;
+        Proj.Gas.FlowN2Sccm := 0.0;
+        Proj.Reactive.Enabled := False;
+        Proj.Substrate.WidthXMm := 400.0;
+        Proj.Substrate.WidthYMm := 400.0;
+        Proj.Substrate.HolderAreaMm2 := 160000.0;
+        Proj.Substrate.Motion := smRotate;
+        Proj.Substrate.IncludeResputtering := False;
+        Proj.Substrate.IncludeIonBiasResputtering := False;
+        Proj.MdProbes := nil;
+        Proj.BladeTrajectory.TimesSec := nil;
+        Proj.BladeTrajectory.BladePosXMm := nil;
+        Proj.Simulation.GridNx := 10;
+        Proj.Simulation.GridNy := 10;
+        Proj.Simulation.NumParticles := 20000;
+        Proj.Simulation.DepositionTimeSec := 100.0;
+        Proj.Simulation.Seed := 42;
+        Proj.Simulation.UseGPU := False;
+
+        Args := TJSONObject.Create;
+        Args.AddPair('project', ProjectToJsonObject(Proj));
+        Args.AddPair('device', 'cpu');
+        Res300 := CallToolOk(Session, 1, 'calc_flux', Args);
+        try
+          Thick300 := Res300.GetValue<Double>('mean_thickness_A');
+        finally
+          Res300.Free;
+        end;
+
+        Proj.Sources[0].DischargePowerW := 25.0;
+        Args := TJSONObject.Create;
+        Args.AddPair('project', ProjectToJsonObject(Proj));
+        Args.AddPair('device', 'cpu');
+        Res500 := CallToolOk(Session, 2, 'calc_flux', Args);
+        try
+          Thick500 := Res500.GetValue<Double>('mean_thickness_A');
+        finally
+          Res500.Free;
+        end;
+
+        Assert.IsTrue(Thick500 > 0.0);
+        Ratio := Thick300 / Thick500;
+        Assert.IsTrue(Abs(Ratio - ExpectedScale) / ExpectedScale < 5.0e-3,
+          Format('Expected MCP non-reactive Ru thickness ratio %.6f, got %.6f', [ExpectedScale, Ratio]));
       finally
         Session.Free;
       end;

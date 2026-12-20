@@ -606,15 +606,8 @@ begin
   else
   begin
     for I := 0 to NumSources - 1 do
-    begin
-      AOut.BergStates[I] := Default(TBergState);
-      if AMats[I].MetallicVoltageV > 0.0 then
-        AOut.BergStates[I].DischargeVoltageV := AMats[I].MetallicVoltageV
-      else
-        AOut.BergStates[I].DischargeVoltageV := 500.0;
-      AOut.BergStates[I].EffectiveGammaSEE := AMats[I].GammaSEE;
-      AOut.BergStates[I].EffectiveMetalYield := AMats[I].MetallicYieldAt500eV;
-    end;
+      AOut.BergStates[I] := BuildNonReactiveSourceState(AMats[I],
+        AProj.Sources[I].IonCurrentA, AProj.Sources[I].DischargePowerW, True);
   end;
 
   PressureArPa := MTorrToPa(AProj.Gas.PressureArMTorr);
