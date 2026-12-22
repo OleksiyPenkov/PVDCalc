@@ -2,6 +2,15 @@
 
 All notable changes to `PVDCalc` are documented in this file.
 
+## [1.0.1] - 2026-12-22
+
+### Changed
+- Genericized static desktop GUI labels, hints, file dialog filters, and preset status/log messages (`New Preset`, `Carousel & Rotary Shutter`, `Import Sources.xml...`, `Chamber Sources XML (*.xml)`) and synced matching `F1` Help manual menu references while keeping `.pvdx` preset and demo configurations unchanged.
+- Reworked `README.md` layout, coupled-pipeline overview, installation verification instructions, and citation metadata for public GitHub distribution.
+
+### Fixed
+- Aligned MCP server (`PVDCalcMCP.exe`) non-reactive `calc_flux` and `export_lammps` source state initialization with CLI and GUI via `BuildNonReactiveSourceState` (applying Yamamura–Tawara voltage yield scaling $Y(V_d)/Y(500)$ and `P / I` discharge voltage derivation), with regression coverage in `Test.McpToolsV8.pas`.
+
 ## [1.0.0] - 2026-12-20
 
 First public release of `PVDCalc`, an open-source, pure Embarcadero Delphi 13 Win64 magnetron sputtering simulator.

@@ -187,7 +187,7 @@ object frmMain: TfrmMain
       Width = 260
       Height = 18
       Align = alLeft
-      Caption = 'Preset: ADS'
+      Caption = 'Default Preset'
     end
     object stsStatus: TRzStatusPane
       AlignWithMargins = True
@@ -286,7 +286,7 @@ object frmMain: TfrmMain
                 Top = 22
                 Width = 274
                 Height = 23
-                Text = 'ADS 4-inch SiO2 LVF Preset'
+                Text = '4-inch SiO2 LVF Preset'
                 TabOrder = 0
                 OnExit = edtGeomParamExit
               end
@@ -436,7 +436,7 @@ object frmMain: TfrmMain
               Height = 278
               Align = alTop
               BorderOuter = fsFlatRounded
-              Caption = 'ADS Carousel && Rotary Shutter'
+              Caption = 'Carousel && Rotary Shutter'
               TabOrder = 2
               Transparent = True
               object chkCarouselEnabled: TRzCheckBox
@@ -753,7 +753,7 @@ object frmMain: TfrmMain
                 Top = 113
                 Width = 220
                 Height = 25
-                Caption = 'Import ADS Sources.xml...'
+                Caption = 'Import Sources.xml...'
                 TabOrder = 4
                 OnClick = mniImportSourcesXmlClick
               end
@@ -2426,7 +2426,7 @@ object frmMain: TfrmMain
         Action = actOpenProject
       end
       object mniImportSourcesXml: TMenuItem
-        Caption = 'Import ADS Sources.xml...'
+        Caption = 'Import Sources.xml...'
         OnClick = mniImportSourcesXmlClick
       end
       object mniSaveProject: TMenuItem
@@ -2498,8 +2498,8 @@ object frmMain: TfrmMain
     Top = 24
     object actNewPreset: TAction
       Category = 'File'
-      Caption = '&New ADS Preset'
-      Hint = 'Reset to default ADS 4-inch SiO2 LVF preset'
+      Caption = '&New Preset'
+      Hint = 'Reset to default chamber preset'
       ImageIndex = 0
       ShortCut = 16462
       OnExecute = actNewPresetExecute
@@ -2622,7 +2622,7 @@ object frmMain: TfrmMain
   end
   object dlgOpenSourcesXml: TOpenDialog
     DefaultExt = 'xml'
-    Filter = 'ADS Sources XML (*.xml)|*.xml|All Files (*.*)|*.*'
+    Filter = 'Chamber Sources XML (*.xml)|*.xml|All Files (*.*)|*.*'
     Left = 216
     Top = 24
   end

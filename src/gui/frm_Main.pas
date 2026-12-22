@@ -1943,8 +1943,8 @@ begin
   fraSheathView.ClearResults;
   FCurrentProjectPath := '';
   LoadProjectToUI(Proj);
-  AppendLog('Loaded default ADS 4-inch SiO2 LVF preset.');
-  stsStatus.Caption := 'Loaded default ADS preset';
+  AppendLog('Loaded default chamber preset.');
+  stsStatus.Caption := 'Loaded default preset';
 end;
 
 procedure TfrmMain.PopulateDemoProjectsMenu;
@@ -2186,10 +2186,10 @@ procedure TfrmMain.actAboutExecute(Sender: TObject);
 var
   Msg: string;
 begin
-  Msg := 'PVDCalc 1.0.0' + sLineBreak +
+  Msg := 'PVDCalc 1.0.1' + sLineBreak +
     '3D Magnetron Sputtering, Bipolar Sheath, Reactive Berg & LVF Blade Simulator' + sLineBreak +
     'Copyright (C) 2026 Oleksiy Penkov / MultilayerLab';
-  AppendLog('PVDCalc 1.0.0');
+  AppendLog('PVDCalc 1.0.1');
   if Visible then
     MessageDlg(Msg, mtInformation, [mbOK], 0);
 end;

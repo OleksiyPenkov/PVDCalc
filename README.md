@@ -6,7 +6,7 @@
 
 **Open-source Windows 64-bit magnetron sputtering simulator** coupling reactive `O2`/`N2` target physics, 3D `ZBL`/`Kr-C` gas transport, moving-blade and carousel kinematics, and bipolar **substrate** sheaths for thickness mapping (in **Å**) and **LAMMPS** arrival export.
 
-[![Release](https://img.shields.io/badge/release-v1.0.0-0969da?style=flat-square)](https://github.com/OleksiyPenkov/PVDCalc/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/release-v1.0.1-0969da?style=flat-square)](https://github.com/OleksiyPenkov/PVDCalc/releases/tag/v1.0.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-1f2937?style=flat-square)](#download--install)
 [![GPU](https://img.shields.io/badge/GPU-Direct3D%2011%20Compute-0e7490?style=flat-square)](#benchmarks--validation)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
@@ -21,17 +21,16 @@
 
 Grab the latest standalone Windows 64-bit installer from **[GitHub Releases](https://github.com/OleksiyPenkov/PVDCalc/releases/latest)**:
 
-- **`PVDCalc-Setup-1.0.0.exe`** (`4.74 MB`, no Delphi runtime or external dependencies required)
+- **`PVDCalc-Setup-1.0.1.exe`** (`4.74 MB`, no Delphi runtime or external dependencies required)
 - Includes the desktop GUI (`PVDCalc.exe`), headless CLI (`PVDCalcCLI.exe`), stdio MCP server (`PVDCalcMCP.exe`), `6` curated `.pvdx` demo projects, and the offline `F1` HTML manual (`Help/index.html`).
 
 > [!NOTE]
 > The installer is currently unsigned, so Windows SmartScreen may show an unrecognized-app prompt on first launch. Verify file integrity against the `SHA256SUMS.txt` asset published alongside the release:
 >
 > ```powershell
-> Get-FileHash .\PVDCalc-Setup-1.0.0.exe -Algorithm SHA256
+> Get-FileHash .\PVDCalc-Setup-1.0.1.exe -Algorithm SHA256
+> Get-Content .\SHA256SUMS.txt
 > ```
->
-> Expected SHA-256 for `v1.0.0`: `24798a03789a84c74f77e3a7f7f15cd825e1583204782a547cd4fd26fa8b7d64`
 
 ---
 
@@ -74,7 +73,7 @@ All three front-ends (`PVDCalc.exe`, `PVDCalcCLI.exe`, `PVDCalcMCP.exe`) link th
 
 ## Benchmarks & Validation
 
-`PVDCalc v1.0.0` is verified by live external software comparisons, analytical physics limits, experimental ADS datasets, and an automated DUnitX suite:
+`PVDCalc v1.0.1` is verified by live external software comparisons, analytical physics limits, experimental ADS datasets, and an automated DUnitX suite:
 
 | Benchmark | Reference | Result |
 |---|---|---|
@@ -184,7 +183,7 @@ run_gui.bat
 :: Run the full DUnitX verification suite (FastMM5 leak checking enabled)
 tests\run_tests.cmd
 
-:: Build dist\PVDCalc-Setup-1.0.0.exe (requires Inno Setup 6)
+:: Build dist\PVDCalc-Setup-1.0.1.exe (requires Inno Setup 6)
 installer\build-installer.bat
 ```
 
@@ -204,7 +203,7 @@ If you use `PVDCalc` in published research, please cite:
 @software{penkov_pvdcalc_2026,
   author  = {Penkov, Oleksiy},
   title   = {PVDCalc: Open-Source Win64 Magnetron Sputtering Simulator},
-  version = {1.0.0},
+  version = {1.0.1},
   year    = {2026},
   url     = {https://github.com/OleksiyPenkov/PVDCalc},
   license = {MIT}

@@ -59,7 +59,8 @@
         <Custom_Styles>Windows10|VCLSTYLE|$(BDSCOMMONDIR)\Styles\Windows10.vsf</Custom_Styles>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <VerInfo_Locale>1033</VerInfo_Locale>
-        <VerInfo_Keys>CompanyName=MultilayerLab;FileDescription=PVDCalc Magnetron Sputtering and LVF Simulator;FileVersion=1.0.0.0;InternalName=PVDCalc;LegalCopyright=Copyright (C) 2026 Oleksiy Penkov / MultilayerLab;OriginalFilename=PVDCalc.exe;ProductName=PVDCalc;ProductVersion=1.0.0</VerInfo_Keys>
+        <VerInfo_Release>1</VerInfo_Release>
+        <VerInfo_Keys>CompanyName=MultilayerLab;FileDescription=PVDCalc Magnetron Sputtering and LVF Simulator;FileVersion=1.0.1.0;InternalName=PVDCalc;LegalCopyright=Copyright (C) 2026 Oleksiy Penkov / MultilayerLab;OriginalFilename=PVDCalc.exe;ProductName=PVDCalc;ProductVersion=1.0.1</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win64)'!=''">
         <DCC_DcuOutput>out\dcu_gui\$(Platform)\$(Config)</DCC_DcuOutput>

@@ -120,6 +120,16 @@ begin
     Assert.IsTrue(ContainsText(SummaryText, 'DC_B_Si_4in'),
       'fraChamber3D summary must bind default source DC_B_Si_4in');
     Assert.IsTrue(TfrmMain.ResolveHelpIndexPath <> '', 'ResolveHelpIndexPath must return non-empty path');
+
+    Assert.AreEqual('&New Preset', F.actNewPreset.Caption);
+    Assert.IsFalse(ContainsText(F.actNewPreset.Hint, 'ADS'));
+    Assert.AreEqual('Carousel && Rotary Shutter', F.grpCarouselShutter.Caption);
+    Assert.AreEqual('Import Sources.xml...', F.mniImportSourcesXml.Caption);
+    Assert.AreEqual('Import Sources.xml...', F.btnImportSourcesXml.Caption);
+    Assert.IsFalse(ContainsText(F.dlgOpenSourcesXml.Filter, 'ADS'));
+    F.actNewPresetExecute(F.actNewPreset);
+    Assert.AreEqual('Loaded default preset', F.stsStatus.Caption);
+    Assert.IsFalse(ContainsText(F.mmoLog.Text, 'ADS'));
   finally
     F.Free;
   end;
