@@ -464,8 +464,29 @@ if ($badWrite.code -ne 'inbox_readonly') {
 }
 Say "[12/13] sandbox checks     : traversal->$($badRead.code), inbox->$($badWrite.code)"
 
+$maskSub = Invoke-Tool 'design_mask' ([ordered]@{
+    project   = $gpuProj
+    mount     = 'shutter'
+    shape     = 'slit'
+    particles = 15000
+    verify    = $false
+    device    = 'auto'
+})
+$maskWait = Invoke-Tool 'job_wait' ([ordered]@{ job_id = $maskSub.job_id; wait_s = 120 })
+if ($maskWait.state -ne 'finished') { Fail "design_mask job ended '$($maskWait.state)'" }
+$maskRes = Invoke-Tool 'job_result' @{ job_id = $maskSub.job_id }
+if ([int]$maskRes.mask_count -ne 1) { Fail "design_mask returned mask_count=$($maskRes.mask_count)" }
+$maskExp = Invoke-Tool 'export_mask' ([ordered]@{
+    project_path = $maskRes.files.project_with_mask
+    mask_index   = 0
+})
+foreach ($f in @($maskExp.files.dxf, $maskExp.files.svg, $maskExp.files.csv)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $work $f))) { Fail "missing export_mask file: $f" }
+}
+Say "[13/14] design/export_mask : $($maskRes.mask_count) mask(s), device=$($maskRes.device_used), dxf/svg/csv exported"
+
 Stop-Server
-Say '[13/13] clean shutdown     : stdin closed, exit code 0'
+Say '[14/14] clean shutdown     : stdin closed, exit code 0'
 
 Say ''
 Say '--- post-session checks ---'
