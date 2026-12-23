@@ -102,6 +102,7 @@
         <DCCReference Include="..\src\core\PVDCalc.AdsSourcesXml.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.AdsTelemetry.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.LFPSO.pas"/>
+        <DCCReference Include="..\src\core\PVDCalc.MaskOpt.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.LammpsExport.pas"/>
         <DCCReference Include="..\src\cli\PVDCalc.CliRunner.pas"/>
         <DCCReference Include="..\src\mcp\PVDCalc.McpServer.pas"/>

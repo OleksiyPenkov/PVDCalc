@@ -15,6 +15,7 @@ uses
   PVDCalc.TransportMC,
   PVDCalc.GpuTransport,
   PVDCalc.ProjectIO,
+  PVDCalc.MaskOpt,
   System.JSON;
 
 type
@@ -50,6 +51,16 @@ type
     procedure TestGpuMaskForwardAndRecordingParity;
     [Test]
     procedure TestProjectIoMasksRoundTripAndBackwardCompat;
+    [Test]
+    procedure TestMaskOptOrbitScanUniformityAndLinearGradient;
+    [Test]
+    procedure TestMaskOptRotatePolarButterfly;
+    [Test]
+    procedure TestMaskOptStaticContourAndGrid2D;
+    [Test]
+    procedure TestMaskOptCarouselMultiSourcePerChimneyAndSharedShutter;
+    [Test]
+    procedure TestMaskOptAbsoluteInfeasibleWarning;
   end;
 
 implementation
@@ -953,6 +964,242 @@ begin
   Proj.Masks[0].OuterRadiusMm := 55.0;
   Proj.Masks[1].SourceIndex := 99;
   Assert.IsFalse(ValidateProject(Proj, Errs), 'Out-of-range SourceIndex must fail ValidateProject');
+end;
+
+procedure TMaskDesignTests.TestMaskOptOrbitScanUniformityAndLinearGradient;
+var
+  Proj: TPvdProject;
+  Settings: TMaskDesignSettings;
+  Res: TMaskDesignResult;
+begin
+  Proj := CreateDefaultAdsProject;
+  Proj.Chamber.BladeEnabled := False;
+  Proj.Chamber.CarouselEnabled := True;
+  Proj.Chamber.CarouselOrbitRadiusMm := 200.0;
+  Proj.Chamber.HolderMotion := cmmContinuousOrbit;
+  Proj.Chamber.ShutterModel := shmStandard;
+  Proj.Chamber.ShutterOpen := True;
+  Proj.Chamber.ShutterZMm := 40.0;
+  Proj.Sources[0].Pose.CenterXMm := 200.0;
+  Proj.Sources[0].Pose.CenterYMm := 0.0;
+  Proj.Sources[0].Pose.LiftZMm := 110.0;
+  Proj.Substrate.WidthXMm := 50.0;
+  Proj.Substrate.WidthYMm := 50.0;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Gas.PressureArMTorr := 2.0;
+  Proj.Gas.RarefactionAlpha := 0.0;
+  Proj.Simulation.GridNx := 16;
+  Proj.Simulation.GridNy := 16;
+  Proj.Simulation.NumParticles := 100000;
+
+  // Flat uniform target
+  Settings := CreateDefaultMaskDesignSettings;
+  Settings.Mount := mmStandaloneZ;
+  Settings.ZMm := 55.0;
+  Settings.AutoSelectShape := False;
+  Settings.ShapeKind := mskSlitProfile;
+  Settings.NumKnots := 9;
+  Settings.Particles := 500000;
+  Settings.MinTransmission := 0.25;
+  Settings.VerifyFullMc := True;
+  Settings.UseGPU := True;
+  Settings.Target.TargetKind := mtkUniform;
+  Settings.Target.RoiEdgeMarginMm := 4.0;
+
+  Res := RunMaskDesign(Proj, Settings);
+  Assert.AreEqual(1, Integer(Length(Res.DesignedMasks)));
+  Assert.IsTrue(Res.VerifiedFullMc);
+  Assert.IsTrue(Res.PacketCount > 500, 'Expected recorded packets');
+  Assert.IsTrue(Res.SourceOutcomes[0].ReplayMetrics.PvPct <= Res.SourceOutcomes[0].UnmaskedMetrics.PvPct + 0.5,
+    Format('Expected orbit mask replay PV (%.2f%%) <= unmasked PV (%.2f%%)',
+      [Res.SourceOutcomes[0].ReplayMetrics.PvPct, Res.SourceOutcomes[0].UnmaskedMetrics.PvPct]));
+
+  // 1D linear gradient target
+  Settings.Target.TargetKind := mtkLinear1D;
+  Settings.Target.Axis1D := mtaX;
+  Settings.Target.LinearSlopePerMm := 0.008;
+  Settings.VerifyFullMc := False;
+  Res := RunMaskDesign(Proj, Settings);
+  Assert.IsTrue(Res.SourceOutcomes[0].ReplayMetrics.RmsPct < Res.SourceOutcomes[0].UnmaskedMetrics.RmsPct + 1.0,
+    Format('Expected linear gradient RMS (%.2f%%) improved vs unmasked (%.2f%%)',
+      [Res.SourceOutcomes[0].ReplayMetrics.RmsPct, Res.SourceOutcomes[0].UnmaskedMetrics.RmsPct]));
+end;
+
+procedure TMaskDesignTests.TestMaskOptRotatePolarButterfly;
+var
+  Proj: TPvdProject;
+  Settings: TMaskDesignSettings;
+  Res: TMaskDesignResult;
+begin
+  Proj := CreateDefaultAdsProject;
+  Proj.Chamber.BladeEnabled := False;
+  Proj.Chamber.CarouselEnabled := False;
+  Proj.Chamber.ShutterModel := shmStandard;
+  Proj.Chamber.ShutterOpen := True;
+  Proj.Chamber.ShutterZMm := 40.0;
+  Proj.Sources[0].Pose.CenterXMm := 0.0;
+  Proj.Sources[0].Pose.CenterYMm := 0.0;
+  Proj.Sources[0].Pose.LiftZMm := 100.0;
+  Proj.Substrate.WidthXMm := 50.0;
+  Proj.Substrate.WidthYMm := 50.0;
+  Proj.Substrate.Motion := smRotate;
+  Proj.Gas.PressureArMTorr := 2.0;
+  Proj.Gas.RarefactionAlpha := 0.0;
+  Proj.Simulation.GridNx := 16;
+  Proj.Simulation.GridNy := 16;
+
+  Settings := CreateDefaultMaskDesignSettings;
+  Settings.Mount := mmShutter;
+  Settings.AutoSelectShape := False;
+  Settings.ShapeKind := mskPolarProfile;
+  Settings.PolarNumSectors := 2;
+  Settings.NumKnots := 9;
+  Settings.Particles := 120000;
+  Settings.MinTransmission := 0.20;
+  Settings.VerifyFullMc := True;
+  Settings.UseGPU := True;
+  Settings.Target.TargetKind := mtkUniform;
+  Settings.Target.UseCircularRoi := True;
+  Settings.Target.RoiRadiusMm := 22.0;
+
+  Res := RunMaskDesign(Proj, Settings);
+  Assert.AreEqual(1, Integer(Length(Res.DesignedMasks)));
+  Assert.AreEqual(Ord(mskPolarProfile), Ord(Res.DesignedMasks[0].ShapeKind));
+  Assert.IsTrue(Res.VerifiedFullMc);
+  Assert.IsTrue(Res.SourceOutcomes[0].ReplayMetrics.TransmissionPct >= 10.0);
+  Assert.IsTrue(Res.SourceOutcomes[0].ReplayMetrics.PvPct <= Res.SourceOutcomes[0].UnmaskedMetrics.PvPct + 1.0,
+    Format('Polar butterfly replay PV=%.2f%% vs unmasked=%.2f%%',
+      [Res.SourceOutcomes[0].ReplayMetrics.PvPct, Res.SourceOutcomes[0].UnmaskedMetrics.PvPct]));
+end;
+
+procedure TMaskDesignTests.TestMaskOptStaticContourAndGrid2D;
+var
+  Proj: TPvdProject;
+  Settings: TMaskDesignSettings;
+  Res: TMaskDesignResult;
+begin
+  Proj := CreateDefaultAdsProject;
+  Proj.Chamber.BladeEnabled := False;
+  Proj.Chamber.ShutterZMm := 40.0;
+  Proj.Sources[0].Pose.CenterXMm := 0.0;
+  Proj.Sources[0].Pose.CenterYMm := 0.0;
+  Proj.Sources[0].Pose.LiftZMm := 100.0;
+  Proj.Substrate.WidthXMm := 40.0;
+  Proj.Substrate.WidthYMm := 40.0;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Gas.PressureArMTorr := 1.5;
+  Proj.Gas.RarefactionAlpha := 0.0;
+  Proj.Simulation.GridNx := 12;
+  Proj.Simulation.GridNy := 12;
+
+  Settings := CreateDefaultMaskDesignSettings;
+  Settings.Mount := mmShutter;
+  Settings.AutoSelectShape := False;
+  Settings.ShapeKind := mskRadialContour;
+  Settings.NumKnots := 8;
+  Settings.Particles := 100000;
+  Settings.VerifyFullMc := False;
+  Settings.UseGPU := True;
+  Settings.Target.TargetKind := mtkUniform;
+  Settings.Target.RoiEdgeMarginMm := 3.0;
+
+  Res := RunMaskDesign(Proj, Settings);
+  Assert.AreEqual(Ord(mskRadialContour), Ord(Res.DesignedMasks[0].ShapeKind));
+  Assert.IsTrue(Length(Res.DesignedMasks[0].ContourRadii) >= 12);
+
+  // Free-form 2D FISTA Grid2D
+  Settings.ShapeKind := mskGrid2D;
+  Settings.GridRes2D := 20;
+  Settings.Target.TargetKind := mtkLinear1D;
+  Settings.Target.LinearSlopePerMm := 0.01;
+  Res := RunMaskDesign(Proj, Settings);
+  Assert.AreEqual(Ord(mskGrid2D), Ord(Res.DesignedMasks[0].ShapeKind));
+  Assert.AreEqual(400, Integer(Length(Res.DesignedMasks[0].GridOpen)));
+end;
+
+procedure TMaskDesignTests.TestMaskOptCarouselMultiSourcePerChimneyAndSharedShutter;
+var
+  DemoPath: string;
+  Proj: TPvdProject;
+  Settings: TMaskDesignSettings;
+  ResCh, ResSh: TMaskDesignResult;
+begin
+  DemoPath := TPath.Combine(ResolveDataDemosDir, '06_ads_real_6flange_carousel.pvdx');
+  Assert.IsTrue(TFile.Exists(DemoPath), 'Demo 06 must exist');
+  Proj := LoadProjectFromFile(DemoPath);
+  Proj.Simulation.GridNx := 12;
+  Proj.Simulation.GridNy := 12;
+  Proj.Gas.RarefactionAlpha := 0.0;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Chamber.HolderMotion := cmmContinuousOrbit;
+
+  Settings := CreateDefaultMaskDesignSettings;
+  Settings.SelectedSources := [0, 2];
+  Settings.MultiSourceMode := msPerChimney;
+  Settings.Mount := mmSourceChimney;
+  Settings.AutoSelectShape := False;
+  Settings.ShapeKind := mskSlitProfile;
+  Settings.NumKnots := 7;
+  Settings.Particles := 60000;
+  Settings.VerifyFullMc := False;
+  Settings.UseGPU := True;
+  Settings.Target.TargetKind := mtkUniform;
+
+  ResCh := RunMaskDesign(Proj, Settings);
+  Assert.AreEqual(2, Integer(Length(ResCh.DesignedMasks)), 'msPerChimney must produce 2 chimney masks');
+  Assert.AreEqual(2, Integer(Length(ResCh.SourceOutcomes)));
+  Assert.IsTrue(ResCh.SourceOutcomes[0].UnmaskedMetrics.MeanThicknessA > 0.0, 'Source 0 must have real flux');
+  Assert.IsTrue(ResCh.SourceOutcomes[1].UnmaskedMetrics.MeanThicknessA > 0.0, 'Source 2 must have real flux after rotary auto-indexing');
+  Assert.IsTrue(Length(ResCh.Warnings) >= 1, 'Expected auto-indexing warning for carousel fixed rotary shutter');
+
+  Settings.MultiSourceMode := msSharedShutter;
+  Settings.Mount := mmShutter;
+  ResSh := RunMaskDesign(Proj, Settings);
+  Assert.AreEqual(1, Integer(Length(ResSh.DesignedMasks)), 'msSharedShutter must produce 1 shared shutter mask');
+  Assert.AreEqual(2, Integer(Length(ResSh.SourceOutcomes)));
+  Assert.IsTrue(ResSh.SourceOutcomes[0].UnmaskedMetrics.MeanThicknessA > 0.0);
+  Assert.IsTrue(ResSh.SourceOutcomes[1].UnmaskedMetrics.MeanThicknessA > 0.0);
+end;
+
+procedure TMaskDesignTests.TestMaskOptAbsoluteInfeasibleWarning;
+var
+  Proj: TPvdProject;
+  Settings: TMaskDesignSettings;
+  Res: TMaskDesignResult;
+  OrigTime: Double;
+begin
+  Proj := CreateDefaultAdsProject;
+  Proj.Chamber.BladeEnabled := False;
+  Proj.Sources[0].Pose.CenterXMm := 0.0;
+  Proj.Sources[0].Pose.CenterYMm := 0.0;
+  Proj.Sources[0].Pose.LiftZMm := 100.0;
+  Proj.Substrate.WidthXMm := 40.0;
+  Proj.Substrate.WidthYMm := 40.0;
+  Proj.Substrate.Motion := smStatic;
+  Proj.Gas.PressureArMTorr := 1.0;
+  Proj.Gas.RarefactionAlpha := 0.0;
+  Proj.Simulation.GridNx := 10;
+  Proj.Simulation.GridNy := 10;
+  Proj.Simulation.DepositionTimeSec := 10.0;
+  OrigTime := Proj.Simulation.DepositionTimeSec;
+
+  Settings := CreateDefaultMaskDesignSettings;
+  Settings.Mount := mmShutter;
+  Settings.AutoSelectShape := False;
+  Settings.ShapeKind := mskSlitProfile;
+  Settings.NumKnots := 5;
+  Settings.Particles := 20000;
+  Settings.VerifyFullMc := False;
+  Settings.UseGPU := False;
+  Settings.Target.TargetKind := mtkUniform;
+  Settings.Target.ProfileMode := mpmAbsolute;
+  Settings.Target.BaseThicknessA := 1.0e8;
+
+  Res := RunMaskDesign(Proj, Settings);
+  Assert.IsTrue(Res.InfeasibleAbsoluteTarget, 'Expected InfeasibleAbsoluteTarget=True');
+  Assert.IsTrue(Res.SuggestedMinDepTimeSec > OrigTime, 'Expected SuggestedMinDepTimeSec > DepositionTimeSec');
+  Assert.AreEqual(OrigTime, Res.UpdatedProject.Simulation.DepositionTimeSec, 1.0e-9,
+    'mpmAbsolute must NOT mutate DepositionTimeSec');
 end;
 
 initialization

@@ -22,6 +22,7 @@ uses
   PVDCalc.AdsSourcesXml in 'src\core\PVDCalc.AdsSourcesXml.pas',
   PVDCalc.AdsTelemetry in 'src\core\PVDCalc.AdsTelemetry.pas',
   PVDCalc.LFPSO in 'src\core\PVDCalc.LFPSO.pas',
+  PVDCalc.MaskOpt in 'src\core\PVDCalc.MaskOpt.pas',
   PVDCalc.LammpsExport in 'src\core\PVDCalc.LammpsExport.pas',
   PVDCalc.GuiWorker in 'src\gui\PVDCalc.GuiWorker.pas',
   PVDCalc.PlotRenderer in 'src\gui\PVDCalc.PlotRenderer.pas',
