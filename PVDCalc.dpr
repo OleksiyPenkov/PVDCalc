@@ -30,6 +30,7 @@ uses
   frame_FluxMap in 'src\gui\frame_FluxMap.pas' {frameFluxMap: TFrame},
   frame_SheathView in 'src\gui\frame_SheathView.pas' {frameSheathView: TFrame},
   frame_FitView in 'src\gui\frame_FitView.pas' {frameFitView: TFrame},
+  frame_MaskDesign in 'src\gui\frame_MaskDesign.pas' {frameMaskDesign: TFrame},
   frm_Main in 'src\gui\frm_Main.pas' {frmMain};
 
 {$R *.res}

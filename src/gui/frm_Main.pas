@@ -12,6 +12,8 @@ uses
   RzCommon, RzPanel, RzTabs, RzLabel, RzEdit, RzCmboBx, RzRadChk, RzButton,
   RzStatus,
   PVDCalc.Types,
+  PVDCalc.Mask,
+  PVDCalc.MaskOpt,
   PVDCalc.Materials,
   PVDCalc.Geometry,
   PVDCalc.BergReactive,
@@ -26,7 +28,8 @@ uses
   frame_Chamber3D,
   frame_FluxMap,
   frame_SheathView,
-  frame_FitView;
+  frame_FitView,
+  frame_MaskDesign;
 
 type
   TfrmMain = class(TForm)
@@ -289,6 +292,8 @@ type
     fraSheathView: TframeSheathView;
     tsFitView: TRzTabSheet;
     fraFitView: TframeFitView;
+    tsMaskDesign: TRzTabSheet;
+    fraMaskDesign: TframeMaskDesign;
     splLog: TSplitter;
     pnlLog: TRzPanel;
     lblLogTitle: TRzLabel;
@@ -417,6 +422,7 @@ type
     procedure HandleRequestRunFit(Sender: TObject);
     procedure HandleRequestRunBladeOpt(Sender: TObject);
     procedure HandleRequestRunSetpointsOpt(Sender: TObject);
+    procedure HandleRequestDesignMask(Sender: TObject);
     procedure HandleApplyProjectUpdate(AProject: TPvdProject);
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
     function ProjectsMatchForBladePackets(const AA, AB: TPvdProject): Boolean;
@@ -561,6 +567,8 @@ begin
   fraFitView.OnRequestRunBladeOpt := HandleRequestRunBladeOpt;
   fraFitView.OnRequestRunSetpointsOpt := HandleRequestRunSetpointsOpt;
   fraFitView.OnApplyProjectUpdate := HandleApplyProjectUpdate;
+  fraMaskDesign.OnRequestDesignMask := HandleRequestDesignMask;
+  fraMaskDesign.OnApplyProjectUpdate := HandleApplyProjectUpdate;
 
   RefreshGpuStatus;
 
@@ -1089,6 +1097,7 @@ begin
   actGpuInfo.Enabled := not Busy;
   actCancel.Enabled := Busy;
   fraFitView.SetBusy(Busy);
+  fraMaskDesign.SetBusy(Busy);
   fraSheathView.SetBusy(Busy);
   stsProgress.Visible := Busy;
   if not Busy then
@@ -1247,6 +1256,7 @@ begin
       end;
 
     fraFitView.LoadFromProject(Cloned, APreserveFitResults);
+    fraMaskDesign.LoadFromProject(Cloned, APreserveFitResults);
     fraChamber3D.BindProject(Cloned);
     UpdateWindowCaption;
   finally
@@ -1454,6 +1464,7 @@ begin
   end;
 
   fraFitView.SaveToProject(Result);
+  fraMaskDesign.SaveToProject(Result);
 end;
 
 procedure TfrmMain.OpenProjectFile(const AFilePath: string);
@@ -1861,6 +1872,17 @@ begin
         stsStatus.Caption := Format('Exported %d LAMMPS impacts to %s',
           [AOutcome.LammpsSummary.TotalExportedRows, AOutcome.LammpsSummary.OutDir]);
       end;
+
+    gwkDesignMask:
+      begin
+        fraMaskDesign.BindDesignResult(AOutcome.MaskDesignResult);
+        pgcViews.ActivePage := tsMaskDesign;
+        stsStatus.Caption := Format('Mask design finished: %d mask(s) (%s, %.0f ms)',
+          [Length(AOutcome.MaskDesignResult.DesignedMasks),
+           AOutcome.MaskDesignResult.DeviceUsed,
+           AOutcome.MaskDesignResult.ElapsedMs],
+          TFormatSettings.Invariant);
+      end;
   end;
 end;
 
@@ -1887,6 +1909,28 @@ end;
 procedure TfrmMain.HandleRequestRunSetpointsOpt(Sender: TObject);
 begin
   StartOptimizeSetpoints;
+end;
+
+procedure TfrmMain.HandleRequestDesignMask(Sender: TObject);
+var
+  Proj: TPvdProject;
+  Settings: TMaskDesignSettings;
+begin
+  if IsWorkerBusy then
+  begin
+    AppendLog('A calculation is already running.');
+    Exit;
+  end;
+  Proj := BuildProjectFromUI;
+  if not ValidateForRun(Proj) then
+    Exit;
+  Settings := fraMaskDesign.BuildMaskDesignSettings;
+  stsProgress.Percent := 0;
+  stsProgress.Visible := True;
+  stsStatus.Caption := 'Designing mask... (0%)';
+  FWorker := TPvdGuiWorkerThread.CreateDesignMask(Proj, Settings, CurrentProjectDir,
+    HandleWorkerLog, HandleWorkerDone, HandleWorkerStatusProgress);
+  UpdateUiBusyState;
 end;
 
 procedure TfrmMain.HandleApplyProjectUpdate(AProject: TPvdProject);

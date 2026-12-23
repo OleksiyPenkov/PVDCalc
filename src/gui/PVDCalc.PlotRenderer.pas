@@ -6,6 +6,8 @@ uses
   Winapi.Windows, System.SysUtils, System.Classes, System.Math, System.Types,
   Vcl.Graphics,
   PVDCalc.Types,
+  PVDCalc.Mask,
+  PVDCalc.MaskOpt,
   PVDCalc.Geometry,
   PVDCalc.BergReactive,
   PVDCalc.TransportMC,
@@ -56,6 +58,14 @@ function RenderFitConvergenceBitmap(const AIters: TArray<Integer>;
 
 function RenderBladeRampFitBitmap(const ATargetX, ATargetThickA, APredThickA: TArray<Double>;
   const ATraj: TBladeTrajectory; AWidth: Integer = 820; AHeight: Integer = 420): TBitmap;
+
+function RenderMask2DBitmap(const AMask: TMaskSpec;
+  ASubWidthXMm, ASubWidthYMm: Double;
+  AWidth: Integer = 520; AHeight: Integer = 460): TBitmap;
+
+function RenderMaskProfileComparisonBitmap(const AOutcome: TMaskSourceOutcome;
+  AGridNx, AGridNy: Integer; AWidthXMm, AWidthYMm: Double; AIsRotate: Boolean;
+  AWidth: Integer = 560; AHeight: Integer = 460): TBitmap;
 
 procedure SaveBitmapAsPng(ABitmap: TBitmap; const AFilePath: string);
 
@@ -635,6 +645,12 @@ var
   ChimEn: Boolean;
   ChimR, ChimH, ChimBotZ, ChimTopZ, SubCx, SubCy, HolderRad, ShutterRad, ApX, ApY, ApR, DiskR, OrbitR: Double;
   CosH, SinH: Double;
+  AllSrcPoses: TArray<TSourcePose>;
+  CompMask: TCompiledMask;
+  MaskOrig, MaskU, MaskV, MaskN: TVec3;
+  MaskLoops: TArray<TMaskLoop2D>;
+  MaskPts: TArray<TPoint>;
+  ML, MP: Integer;
 
   function Proj3DSafe(const V: TVec3): TPoint;
   var
@@ -852,6 +868,35 @@ begin
         Result.Canvas.Brush.Color := ColPurple;
         Result.Canvas.Brush.Style := bsSolid;
         Result.Canvas.Ellipse(PtA.X - 3, PtA.Y - 3, PtA.X + 4, PtA.Y + 4);
+      end;
+
+      if Length(AProject.Masks) > 0 then
+      begin
+        SetLength(AllSrcPoses, Length(AProject.Sources));
+        for I := 0 to High(AProject.Sources) do
+          AllSrcPoses[I] := AProject.Sources[I].Pose;
+        Result.Canvas.Pen.Color := ColPurple;
+        Result.Canvas.Pen.Width := 3;
+        Result.Canvas.Pen.Style := psSolid;
+        for I := 0 to High(AProject.Masks) do
+        begin
+          if not AProject.Masks[I].Enabled then
+            Continue;
+          CompMask := CompileMaskToSdf(AProject.Masks[I], I, False, 16);
+          if ResolveCompiledMaskPlane(AProject.Chamber, AllSrcPoses, CompMask,
+               ShutterRad, HolderRad, MaskOrig, MaskU, MaskV, MaskN) then
+          begin
+            P0 := MaskOrig.Add(MaskU.Scale(-AProject.Masks[I].OuterRadiusMm));
+            P1 := MaskOrig.Add(MaskU.Scale(AProject.Masks[I].OuterRadiusMm));
+            Result.Canvas.MoveTo(
+              MapX(P0.X, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(P0.Z, -15.0, HCham * 1.06, PR));
+            Result.Canvas.LineTo(
+              MapX(P1.X, -RCham * 1.08, RCham * 1.08, PR),
+              MapY(P1.Z, -15.0, HCham * 1.06, PR));
+          end;
+        end;
+        Result.Canvas.Pen.Width := 1;
       end;
 
       Exit;
@@ -1093,6 +1138,58 @@ begin
       Result.Canvas.Pen.Width := 2;
       Result.Canvas.MoveTo(PtA.X, PtA.Y);
       Result.Canvas.LineTo(PtB.X, PtB.Y);
+    end;
+
+    if Length(AProject.Masks) > 0 then
+    begin
+      SetLength(AllSrcPoses, Length(AProject.Sources));
+      for I := 0 to High(AProject.Sources) do
+        AllSrcPoses[I] := AProject.Sources[I].Pose;
+      Result.Canvas.Brush.Style := bsClear;
+      Result.Canvas.Pen.Color := ColPurple;
+      Result.Canvas.Pen.Style := psSolid;
+      Result.Canvas.Pen.Width := 2;
+      for I := 0 to High(AProject.Masks) do
+      begin
+        if not AProject.Masks[I].Enabled then
+          Continue;
+        CompMask := CompileMaskToSdf(AProject.Masks[I], I, False, 16);
+        if not ResolveCompiledMaskPlane(AProject.Chamber, AllSrcPoses, CompMask,
+                 ShutterRad, HolderRad, MaskOrig, MaskU, MaskV, MaskN) then
+          Continue;
+        if AProject.Masks[I].OuterRadiusMm > 0.0 then
+        begin
+          Result.Canvas.Pen.Style := psDot;
+          Result.Canvas.Pen.Width := 1;
+          for K := 0 to Segs do
+          begin
+            PWorld := MaskOrig
+              .Add(MaskU.Scale(AProject.Masks[I].OuterRadiusMm * Cos(2.0 * Pi * K / Segs)))
+              .Add(MaskV.Scale(AProject.Masks[I].OuterRadiusMm * Sin(2.0 * Pi * K / Segs)));
+            Pts[K] := Proj3DSafe(PWorld);
+          end;
+          Result.Canvas.Polyline(Pts);
+        end;
+        Result.Canvas.Pen.Style := psSolid;
+        Result.Canvas.Pen.Width := 2;
+        MaskLoops := ExtractMaskContours2D(AProject.Masks[I], 48);
+        for ML := 0 to High(MaskLoops) do
+        begin
+          if Length(MaskLoops[ML]) < 2 then
+            Continue;
+          SetLength(MaskPts, Length(MaskLoops[ML]) + 1);
+          for MP := 0 to High(MaskLoops[ML]) do
+          begin
+            PWorld := MaskOrig
+              .Add(MaskU.Scale(MaskLoops[ML][MP].U))
+              .Add(MaskV.Scale(MaskLoops[ML][MP].V));
+            MaskPts[MP] := Proj3DSafe(PWorld);
+          end;
+          MaskPts[High(MaskPts)] := MaskPts[0];
+          Result.Canvas.Polyline(MaskPts);
+        end;
+      end;
+      Result.Canvas.Pen.Width := 1;
     end;
 
     TitleStr := Format('3D Chamber View (Az=%.0f deg, El=%.0f deg, Sources=%d)',
@@ -1825,6 +1922,222 @@ begin
       DrawPolylineInRect(Result.Canvas, PRRight, ATraj.TimesSec, ATraj.BladePosXMm,
         TMin, TMax, BMin, BMax, ColGreen, psSolid, 2);
     end;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function RenderMask2DBitmap(const AMask: TMaskSpec;
+  ASubWidthXMm, ASubWidthYMm: Double;
+  AWidth: Integer; AHeight: Integer): TBitmap;
+var
+  PR: TRect;
+  Ext, U, V, SubHX, SubHY: Double;
+  Px, Py, L, K, N: Integer;
+  Loops: TArray<TMaskLoop2D>;
+  Pts: TArray<TPoint>;
+  TitleStr: string;
+  OpenCol, SolidCol: TColor;
+begin
+  Result := CreateCanvasBitmap(AWidth, AHeight);
+  try
+    PR := SafePlotRect(62, 42, Result.Width - 24, Result.Height - 48, Result.Width, Result.Height);
+    Ext := Max(10.0, AMask.OuterRadiusMm * 1.12);
+    OpenCol := $00FFF8F0;
+    SolidCol := $00B8B8C8;
+
+    for Py := PR.Top to PR.Bottom - 1 do
+    begin
+      V := Ext - (Py - PR.Top + 0.5) / Max(1, PR.Height) * (2.0 * Ext);
+      for Px := PR.Left to PR.Right - 1 do
+      begin
+        U := -Ext + (Px - PR.Left + 0.5) / Max(1, PR.Width) * (2.0 * Ext);
+        if Sqr(U) + Sqr(V) > Sqr(AMask.OuterRadiusMm) then
+          Result.Canvas.Pixels[Px, Py] := ColPlotBg
+        else if IsMaskPointOpenAnalytic(AMask, U, V) then
+          Result.Canvas.Pixels[Px, Py] := OpenCol
+        else
+          Result.Canvas.Pixels[Px, Py] := SolidCol;
+      end;
+    end;
+
+    TitleStr := Format('Mask 2D: %s (%s / %s / %s)',
+      [AMask.Name, MaskMountToStr(AMask.Mount), MaskShapeToStr(AMask.ShapeKind),
+       MaskPolarityToStr(AMask.Polarity)]);
+    DrawAxesAndGrid(Result.Canvas, PR, -Ext, Ext, -Ext, Ext,
+      TitleStr, 'u (mm)', 'v (mm)', False);
+
+    if (ASubWidthXMm > 0.0) and (ASubWidthYMm > 0.0) then
+    begin
+      SubHX := 0.5 * ASubWidthXMm;
+      SubHY := 0.5 * ASubWidthYMm;
+      Result.Canvas.Brush.Style := bsClear;
+      Result.Canvas.Pen.Color := ColOrange;
+      Result.Canvas.Pen.Style := psDash;
+      Result.Canvas.Pen.Width := 1;
+      Result.Canvas.Rectangle(
+        MapX(-SubHX, -Ext, Ext, PR),
+        MapY(SubHY, -Ext, Ext, PR, False),
+        MapX(SubHX, -Ext, Ext, PR),
+        MapY(-SubHY, -Ext, Ext, PR, False));
+    end;
+
+    Loops := ExtractMaskContours2D(AMask, 96);
+    Result.Canvas.Pen.Color := ColBlue;
+    Result.Canvas.Pen.Style := psSolid;
+    Result.Canvas.Pen.Width := 2;
+    for L := 0 to High(Loops) do
+    begin
+      N := Length(Loops[L]);
+      if N < 2 then
+        Continue;
+      SetLength(Pts, N + 1);
+      for K := 0 to N - 1 do
+      begin
+        Pts[K].X := EnsureRange(MapX(Loops[L][K].U, -Ext, Ext, PR), PR.Left, PR.Right);
+        Pts[K].Y := EnsureRange(MapY(Loops[L][K].V, -Ext, Ext, PR, False), PR.Top, PR.Bottom);
+      end;
+      Pts[N] := Pts[0];
+      Result.Canvas.Polyline(Pts);
+    end;
+    Result.Canvas.Pen.Width := 1;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function RenderMaskProfileComparisonBitmap(const AOutcome: TMaskSourceOutcome;
+  AGridNx, AGridNy: Integer; AWidthXMm, AWidthYMm: Double; AIsRotate: Boolean;
+  AWidth: Integer; AHeight: Integer): TBitmap;
+var
+  PR: TRect;
+  XArr, UnmY, TgtY, RepY, VerY: TArray<Double>;
+  I, Ix, MidY, NCells, ValidN: Integer;
+  XMin, XMax, YMin, YMax, RefVal, Val, MaxR: Double;
+  HasVer: Boolean;
+  TitleStr, XLabel: string;
+  Labels: TArray<string>;
+  Colors: TArray<TColor>;
+  Styles: TArray<TPenStyle>;
+begin
+  Result := CreateCanvasBitmap(AWidth, AHeight);
+  try
+    PR := SafePlotRect(64, 42, Result.Width - 22, Result.Height - 48, Result.Width, Result.Height);
+    NCells := AGridNx * AGridNy;
+    if (AGridNx <= 0) or (AGridNy <= 0) or (Length(AOutcome.ReplayMapA) <> NCells) then
+    begin
+      DrawAxesAndGrid(Result.Canvas, PR, -1.0, 1.0, 0.0, 1.2,
+        'Mask Profile Comparison (no data)', 'Position (mm)', 'Normalized', False);
+      Exit;
+    end;
+
+    HasVer := Length(AOutcome.VerifiedMapA) = NCells;
+    MidY := AGridNy div 2;
+    SetLength(XArr, AGridNx);
+    SetLength(UnmY, AGridNx);
+    SetLength(TgtY, AGridNx);
+    SetLength(RepY, AGridNx);
+    if HasVer then
+      SetLength(VerY, AGridNx);
+
+    ValidN := 0;
+    YMin := 1.0e30;
+    YMax := -1.0e30;
+    MaxR := 0.5 * Min(AWidthXMm, AWidthYMm);
+    for Ix := 0 to AGridNx - 1 do
+    begin
+      I := MidY * AGridNx + Ix;
+      if AIsRotate then
+        XArr[Ix] := -MaxR + (Ix + 0.5) / AGridNx * (2.0 * MaxR)
+      else
+        XArr[Ix] := -0.5 * AWidthXMm + (Ix + 0.5) / AGridNx * AWidthXMm;
+
+      RefVal := Max(1.0e-12, AOutcome.UnmaskedMetrics.MeanThicknessA);
+      if I <= High(AOutcome.UnmaskedMapA) then
+        UnmY[Ix] := AOutcome.UnmaskedMapA[I] / RefVal
+      else
+        UnmY[Ix] := 0.0;
+
+      RefVal := Max(1.0e-12, AOutcome.ReplayMetrics.MeanThicknessA);
+      RepY[Ix] := AOutcome.ReplayMapA[I] / RefVal;
+
+      if I <= High(AOutcome.TargetMapA) then
+        TgtY[Ix] := AOutcome.TargetMapA[I]
+      else
+        TgtY[Ix] := 1.0;
+
+      if HasVer then
+      begin
+        Val := Max(1.0e-12, AOutcome.VerifiedMetrics.MeanThicknessA);
+        VerY[Ix] := AOutcome.VerifiedMapA[I] / Val;
+      end;
+
+      YMin := Min(YMin, Min(Min(UnmY[Ix], TgtY[Ix]), RepY[Ix]));
+      YMax := Max(YMax, Max(Max(UnmY[Ix], TgtY[Ix]), RepY[Ix]));
+      if HasVer then
+      begin
+        YMin := Min(YMin, VerY[Ix]);
+        YMax := Max(YMax, VerY[Ix]);
+      end;
+      Inc(ValidN);
+    end;
+
+    if (ValidN = 0) or (YMax <= YMin) then
+    begin
+      YMin := 0.0;
+      YMax := 1.2;
+    end
+    else
+    begin
+      Val := 0.12 * (YMax - YMin);
+      YMin := Max(0.0, YMin - Val);
+      YMax := YMax + Val;
+    end;
+
+    XMin := XArr[0];
+    XMax := XArr[High(XArr)];
+    if XMax <= XMin then
+    begin
+      XMin := -1.0;
+      XMax := 1.0;
+    end;
+
+    if AIsRotate then
+      XLabel := 'Diameter r (mm)'
+    else
+      XLabel := 'Centerline x (mm)';
+    TitleStr := Format('%s: Unm PV=%.2f%% | Rep PV=%.2f%%',
+      [AOutcome.SourceName, AOutcome.UnmaskedMetrics.PvPct,
+       AOutcome.ReplayMetrics.PvPct], TFormatSettings.Invariant);
+    if HasVer then
+      TitleStr := TitleStr + Format(' | Ver PV=%.2f%%',
+        [AOutcome.VerifiedMetrics.PvPct], TFormatSettings.Invariant);
+
+    DrawAxesAndGrid(Result.Canvas, PR, XMin, XMax, YMin, YMax,
+      TitleStr, XLabel, 'Normalized', False);
+    DrawPolylineInRect(Result.Canvas, PR, XArr, UnmY, XMin, XMax, YMin, YMax,
+      ColSteel, psDash, 2, False);
+    DrawPolylineInRect(Result.Canvas, PR, XArr, TgtY, XMin, XMax, YMin, YMax,
+      ColGreen, psDot, 2, False);
+    DrawPolylineInRect(Result.Canvas, PR, XArr, RepY, XMin, XMax, YMin, YMax,
+      ColBlue, psSolid, 2, False);
+    if HasVer then
+    begin
+      DrawPolylineInRect(Result.Canvas, PR, XArr, VerY, XMin, XMax, YMin, YMax,
+        ColRed, psSolid, 2, False);
+      Labels := ['Unmasked', 'Target', 'Replay', 'Verified MC'];
+      Colors := [ColSteel, ColGreen, ColBlue, ColRed];
+      Styles := [psDash, psDot, psSolid, psSolid];
+    end
+    else
+    begin
+      Labels := ['Unmasked', 'Target', 'Replay'];
+      Colors := [ColSteel, ColGreen, ColBlue];
+      Styles := [psDash, psDot, psSolid];
+    end;
+    DrawLegend(Result.Canvas, PR.Right - 135, PR.Top + 10, Labels, Colors, Styles);
   except
     Result.Free;
     raise;

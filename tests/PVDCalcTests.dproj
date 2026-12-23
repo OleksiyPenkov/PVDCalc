@@ -130,6 +130,11 @@
             <FormType>dfm</FormType>
             <DesignClass>TFrame</DesignClass>
         </DCCReference>
+        <DCCReference Include="..\src\gui\frame_MaskDesign.pas">
+            <Form>frameMaskDesign</Form>
+            <FormType>dfm</FormType>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
         <DCCReference Include="..\src\gui\frm_Main.pas">
             <Form>frmMain</Form>
             <FormType>dfm</FormType>

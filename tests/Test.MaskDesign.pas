@@ -20,6 +20,10 @@ uses
   PVDCalc.McpServer,
   PVDCalc.McpJobs,
   PVDCalc.McpTools,
+  Vcl.Graphics,
+  PVDCalc.PlotRenderer,
+  frame_MaskDesign,
+  frm_Main,
   System.JSON;
 
 type
@@ -69,6 +73,8 @@ type
     procedure TestCliMaskDesignAndMaskedCalc;
     [Test]
     procedure TestMcpDesignMaskAndExportMaskTools;
+    [Test]
+    procedure TestGuiMaskDesignFramePlotAndMainFormIntegration;
   end;
 
 implementation
@@ -1381,6 +1387,101 @@ begin
   finally
     if TDirectory.Exists(TempRoot) then
       TDirectory.Delete(TempRoot, True);
+  end;
+end;
+
+procedure TMaskDesignTests.TestGuiMaskDesignFramePlotAndMainFormIntegration;
+var
+  Proj, RtProj: TPvdProject;
+  Mask: TMaskSpec;
+  Res: TMaskDesignResult;
+  Bmp2D, BmpProf, Bmp3D, BmpXZ: TBitmap;
+  Form: TfrmMain;
+  I: Integer;
+begin
+  Proj := CreateDefaultAdsProject;
+  Proj.Chamber.BladeEnabled := False;
+  Proj.Chamber.ShutterZMm := 55.0;
+  Mask := CreateDefaultMaskSpec(mmShutter, 48.0);
+  Mask.Name := 'TestShutterMask';
+  Mask.ShapeKind := mskSlitProfile;
+  SetLength(Mask.SlitKnots, 3);
+  Mask.SlitKnots[0].U := -40.0; Mask.SlitKnots[0].VMin := -10.0; Mask.SlitKnots[0].VMax := 10.0;
+  Mask.SlitKnots[1].U :=   0.0; Mask.SlitKnots[1].VMin := -16.0; Mask.SlitKnots[1].VMax := 16.0;
+  Mask.SlitKnots[2].U :=  40.0; Mask.SlitKnots[2].VMin := -10.0; Mask.SlitKnots[2].VMax := 10.0;
+  Proj.Masks := [Mask];
+
+  Bmp2D := RenderMask2DBitmap(Mask, Proj.Substrate.WidthXMm, Proj.Substrate.WidthYMm, 320, 260);
+  try
+    Assert.IsNotNull(Bmp2D);
+    Assert.AreEqual(320, Bmp2D.Width);
+    Assert.AreEqual(260, Bmp2D.Height);
+  finally
+    Bmp2D.Free;
+  end;
+
+  Res := Default(TMaskDesignResult);
+  Res.DesignedMasks := [Mask];
+  Res.GridNx := 8;
+  Res.GridNy := 8;
+  Res.WidthXMm := 40.0;
+  Res.WidthYMm := 40.0;
+  Res.DeviceUsed := 'CPU';
+  SetLength(Res.SourceOutcomes, 1);
+  Res.SourceOutcomes[0].SourceName := 'Src0';
+  Res.SourceOutcomes[0].UnmaskedMetrics.MeanThicknessA := 100.0;
+  Res.SourceOutcomes[0].UnmaskedMetrics.PvPct := 8.0;
+  Res.SourceOutcomes[0].ReplayMetrics.MeanThicknessA := 70.0;
+  Res.SourceOutcomes[0].ReplayMetrics.PvPct := 2.0;
+  Res.SourceOutcomes[0].ReplayMetrics.TransmissionPct := 70.0;
+  Res.SourceOutcomes[0].VerifiedMetrics.MeanThicknessA := 71.0;
+  Res.SourceOutcomes[0].VerifiedMetrics.PvPct := 2.5;
+  SetLength(Res.SourceOutcomes[0].UnmaskedMapA, 64);
+  SetLength(Res.SourceOutcomes[0].ReplayMapA, 64);
+  SetLength(Res.SourceOutcomes[0].VerifiedMapA, 64);
+  SetLength(Res.SourceOutcomes[0].TargetMapA, 64);
+  for I := 0 to 63 do
+  begin
+    Res.SourceOutcomes[0].UnmaskedMapA[I] := 96.0 + 0.12 * I;
+    Res.SourceOutcomes[0].ReplayMapA[I] := 69.0 + 0.03 * I;
+    Res.SourceOutcomes[0].VerifiedMapA[I] := 70.0 + 0.035 * I;
+    Res.SourceOutcomes[0].TargetMapA[I] := 1.0;
+  end;
+
+  BmpProf := RenderMaskProfileComparisonBitmap(Res.SourceOutcomes[0], 8, 8, 40.0, 40.0, False, 340, 260);
+  try
+    Assert.IsNotNull(BmpProf);
+    Assert.AreEqual(340, BmpProf.Width);
+  finally
+    BmpProf.Free;
+  end;
+
+  Bmp3D := RenderChamber3DBitmap(Proj, 35.0, 25.0, False, 480, 340);
+  BmpXZ := RenderChamber3DBitmap(Proj, 0.0, 0.0, True, 480, 340);
+  try
+    Assert.IsNotNull(Bmp3D);
+    Assert.IsNotNull(BmpXZ);
+  finally
+    BmpXZ.Free;
+    Bmp3D.Free;
+  end;
+
+  Form := TfrmMain.Create(nil);
+  try
+    Assert.AreEqual(14, Form.icMain.Count, 'icMain must keep 14 icons');
+    Assert.AreEqual(5, Form.pgcViews.PageCount, 'pgcViews must have 5 tabs including Mask Design');
+    Assert.IsNotNull(Form.fraMaskDesign, 'fraMaskDesign must be instantiated');
+
+    Form.LoadProjectToUI(Proj);
+    RtProj := Form.BuildProjectFromUI;
+    Assert.AreEqual(1, Integer(Length(RtProj.Masks)), 'Masks must round-trip through TfrmMain');
+    Assert.AreEqual('TestShutterMask', RtProj.Masks[0].Name);
+
+    Form.fraMaskDesign.BindDesignResult(Res);
+    Assert.IsNotNull(Form.fraMaskDesign.Mask2DBitmap, 'Mask2DBitmap must be rendered');
+    Assert.IsNotNull(Form.fraMaskDesign.ProfileBitmap, 'ProfileBitmap must be rendered');
+  finally
+    Form.Free;
   end;
 end;
 

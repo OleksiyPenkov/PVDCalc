@@ -2352,6 +2352,18 @@ object frmMain: TfrmMain
               TabOrder = 0
             end
           end
+          object tsMaskDesign: TRzTabSheet
+            Caption = 'Mask Design'
+            inline fraMaskDesign: TframeMaskDesign
+              AlignWithMargins = True
+              Left = 3
+              Top = 3
+              Width = 967
+              Height = 563
+              Align = alClient
+              TabOrder = 0
+            end
+          end
         end
       end
       object splLog: TSplitter

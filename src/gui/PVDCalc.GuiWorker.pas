@@ -15,6 +15,7 @@ uses
   PVDCalc.SheathBipolar,
   PVDCalc.ProjectIO,
   PVDCalc.LFPSO,
+  PVDCalc.MaskOpt,
   PVDCalc.LammpsExport;
 
 type
@@ -24,7 +25,8 @@ type
     gwkFitChamber,
     gwkOptimizeBladeRamp,
     gwkOptimizeSetpoints,
-    gwkExportLammps
+    gwkExportLammps,
+    gwkDesignMask
   );
 
   TPvdGuiPipelineResult = record
@@ -68,6 +70,7 @@ type
     BladeOptResult: TBladeRampOptimizeResult;
     SetpointsOptResult: TProcessSetpointsOptimizeResult;
     LammpsSummary: TLammpsExportSummary;
+    MaskDesignResult: TMaskDesignResult;
   end;
 
   TPvdGuiLogEvent = reference to procedure(const AMessage: string);
@@ -92,6 +95,7 @@ type
     FProbeIdx: Integer;
     FNumImpacts: Integer;
     FSeed: UInt64;
+    FMaskSettings: TMaskDesignSettings;
     FCancelFlag: Integer;
     FOnLog: TPvdGuiLogEvent;
     FOnStatusProgress: TPvdGuiStatusProgressEvent;
@@ -130,6 +134,10 @@ type
     constructor CreateExportLammps(const AProject: TPvdProject;
       const AProjectDir, AOutDir: string; AProbeIdx, ANumImpacts: Integer;
       ASeed: UInt64; const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent;
+      const AOnStatusProgress: TPvdGuiStatusProgressEvent = nil);
+    constructor CreateDesignMask(const AProject: TPvdProject;
+      const ASettings: TMaskDesignSettings; const AProjectDir: string;
+      const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent;
       const AOnStatusProgress: TPvdGuiStatusProgressEvent = nil);
     procedure AfterConstruction; override;
 
@@ -665,6 +673,19 @@ begin
   FOnStatusProgress := AOnStatusProgress;
 end;
 
+constructor TPvdGuiWorkerThread.CreateDesignMask(const AProject: TPvdProject;
+  const ASettings: TMaskDesignSettings; const AProjectDir: string;
+  const AOnLog: TPvdGuiLogEvent; const AOnDone: TPvdGuiDoneEvent;
+  const AOnStatusProgress: TPvdGuiStatusProgressEvent);
+begin
+  inherited Create(True);
+  InitBase(gwkDesignMask, AProject, AOnLog, nil, AOnDone);
+  FMaskSettings := CloneMaskDesignSettings(ASettings);
+  FProjectDir := AProjectDir;
+  UniqueString(FProjectDir);
+  FOnStatusProgress := AOnStatusProgress;
+end;
+
 procedure TPvdGuiWorkerThread.AfterConstruction;
 begin
   inherited AfterConstruction;
@@ -882,6 +903,24 @@ begin
               EmitLog(Format('Exported %d LAMMPS impacts to %s.',
                 [Outcome.LammpsSummary.TotalExportedRows, Outcome.LammpsSummary.OutDir]));
             end;
+          end;
+
+        gwkDesignMask:
+          begin
+            EmitLog('Starting universal planar mask design...');
+            Outcome.MaskDesignResult := RunMaskDesign(FProject, FMaskSettings, FProjectDir,
+              procedure(const AInfo: TMaskOptProgressInfo)
+              begin
+                EmitStatusProgress(AInfo.Percent, AInfo.Stage);
+              end,
+              @FCancelFlag);
+            if not IsCancelRequested then
+              EmitLog(Format('Mask design finished in %.1f ms (%d mask(s), device %s, %d packets).',
+                [Outcome.MaskDesignResult.ElapsedMs,
+                 Length(Outcome.MaskDesignResult.DesignedMasks),
+                 Outcome.MaskDesignResult.DeviceUsed,
+                 Outcome.MaskDesignResult.PacketCount],
+                TFormatSettings.Invariant));
           end;
       end;
     end;
