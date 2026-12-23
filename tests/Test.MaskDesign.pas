@@ -6,7 +6,8 @@ uses
   System.SysUtils, System.Classes, System.IOUtils, System.Math,
   DUnitX.TestFramework,
   PVDCalc.Types,
-  PVDCalc.Mask;
+  PVDCalc.Mask,
+  PVDCalc.MaskCAD;
 
 type
   [TestFixture]
@@ -16,6 +17,10 @@ type
     procedure TestMaskAnalyticAndSdfAccuracyAllShapes;
     [Test]
     procedure TestMaskMachinabilityAndMarchingSquares;
+    [Test]
+    procedure TestMaskCadDxfSvgCsvExportAndImportRoundTrip;
+    [Test]
+    procedure TestMaskCadMalformedImportsFailGracefully;
   end;
 
 implementation
@@ -240,6 +245,128 @@ begin
   Assert.IsTrue(UnionCnt > 0);
   IoU := Inter / UnionCnt;
   Assert.IsTrue(IoU >= 0.96, Format('Expected Marching Squares IoU >= 0.96, got %.4f', [IoU]));
+end;
+
+procedure TMaskDesignTests.TestMaskCadDxfSvgCsvExportAndImportRoundTrip;
+var
+  TempDir, DxfPath, SvgPath, CsvPath, ErrMsg, DxfText, SvgText: string;
+  Orig, Imp: TMaskSpec;
+  COrig, CImp: TCompiledMask;
+  Sum: TMaskExportSummary;
+  Fmt: string;
+  Paths: array[0..2] of string;
+  Ix, Iy, Agree, Total: Integer;
+  U, V: Double;
+begin
+  TempDir := TPath.Combine(TPath.GetTempPath, 'pvdcalc_maskcad_' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempDir);
+  try
+    Orig := CreateDefaultMaskSpec(mmShutter, 50.0);
+    Orig.Name := 'Butterfly Test';
+    Orig.ShapeKind := mskPolarProfile;
+    Orig.Polarity := mpApertureCutout;
+    Orig.PolarNumSectors := 2;
+    Orig.PolarPhaseDeg := 0.0;
+    SetLength(Orig.PolarKnots, 3);
+    Orig.PolarKnots[0].R := 6.0;  Orig.PolarKnots[0].OpenAngleDeg := 100.0;
+    Orig.PolarKnots[1].R := 25.0; Orig.PolarKnots[1].OpenAngleDeg := 70.0;
+    Orig.PolarKnots[2].R := 44.0; Orig.PolarKnots[2].OpenAngleDeg := 45.0;
+    Orig.CadMount.FlangeMarginMm := 12.0;
+    Orig.CadMount.BoltCount := 6;
+    Orig.CadMount.BoltCircleRadiusMm := 56.0;
+    Orig.CadMount.BoltHoleDiameterMm := 4.0;
+    Orig.CadMount.AlignmentNotch := True;
+
+    DxfPath := TPath.Combine(TempDir, 'mask.dxf');
+    SvgPath := TPath.Combine(TempDir, 'mask.svg');
+    CsvPath := TPath.Combine(TempDir, 'mask.csv');
+    Sum := Default(TMaskExportSummary);
+    Sum.MaskName := Orig.Name;
+    Sum.MountLabel := 'Shutter z=40 mm';
+    Sum.ZMm := 40.0;
+    Sum.VerifiedPvPct := 0.35;
+    Sum.TransmissionPct := 42.1;
+
+    ExportMaskToDxf(Orig, DxfPath);
+    ExportMaskToSvg(Orig, SvgPath, Sum);
+    ExportMaskToCsv(Orig, CsvPath);
+
+    DxfText := TFile.ReadAllText(DxfPath, TEncoding.UTF8);
+    Assert.IsTrue(Pos('MASK_CONTOUR', DxfText) > 0);
+    Assert.IsTrue(Pos('OUTER_RING', DxfText) > 0);
+    Assert.IsTrue(Pos('MOUNT_HOLES', DxfText) > 0);
+    Assert.IsTrue(Pos('REFERENCE', DxfText) > 0);
+    Assert.IsTrue(Pos('POLYLINE', DxfText) > 0);
+    Assert.IsTrue(Pos('SEQEND', DxfText) > 0);
+
+    SvgText := TFile.ReadAllText(SvgPath, TEncoding.UTF8);
+    Assert.IsTrue(Pos('mm"', SvgText) > 0);
+    Assert.IsTrue(Pos('evenodd', SvgText) > 0);
+
+    COrig := CompileMaskToSdf(Orig, 0, False, MASK_SDF_RES);
+    Paths[0] := DxfPath;
+    Paths[1] := SvgPath;
+    Paths[2] := CsvPath;
+    for Fmt in Paths do
+    begin
+      Imp := CreateDefaultMaskSpec(mmShutter, 50.0);
+      Assert.IsTrue(ImportMaskFromFile(Fmt, Imp, ErrMsg), 'Failed to import ' + Fmt + ': ' + ErrMsg);
+      CImp := CompileMaskToSdf(Imp, 0, False, MASK_SDF_RES);
+      Agree := 0;
+      Total := 0;
+      for Iy := 0 to 63 do
+      begin
+        V := -48.0 + 96.0 * Iy / 63.0;
+        for Ix := 0 to 63 do
+        begin
+          U := -48.0 + 96.0 * Ix / 63.0;
+          if (U * U + V * V) > Sqr(48.0) then
+            Continue;
+          Inc(Total);
+          if IsCompiledMaskOpen(COrig, U, V) = IsCompiledMaskOpen(CImp, U, V) then
+            Inc(Agree);
+        end;
+      end;
+      Assert.IsTrue(Total > 1000);
+      Assert.IsTrue((Agree / Total) >= 0.98,
+        Format('CAD round-trip mismatch for %s: %.4f', [ExtractFileExt(Fmt), Agree / Total]));
+    end;
+  finally
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
+end;
+
+procedure TMaskDesignTests.TestMaskCadMalformedImportsFailGracefully;
+var
+  TempDir, BadCsv, EmptySvg, BadDxf, ErrMsg: string;
+  Mask: TMaskSpec;
+begin
+  TempDir := TPath.Combine(TPath.GetTempPath, 'pvdcalc_maskbad_' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempDir);
+  try
+    Mask := CreateDefaultMaskSpec(mmShutter, 50.0);
+    Assert.IsFalse(ImportMaskFromFile(TPath.Combine(TempDir, 'nonexistent.dxf'), Mask, ErrMsg));
+    Assert.IsTrue(ErrMsg <> '');
+
+    BadCsv := TPath.Combine(TempDir, 'bad.csv');
+    TFile.WriteAllText(BadCsv, 'hello,world'#13#10'not,numbers', TEncoding.UTF8);
+    Assert.IsFalse(ImportMaskFromFile(BadCsv, Mask, ErrMsg));
+    Assert.IsTrue(ErrMsg <> '');
+
+    EmptySvg := TPath.Combine(TempDir, 'empty.svg');
+    TFile.WriteAllText(EmptySvg, '<svg xmlns="http://www.w3.org/2000/svg"></svg>', TEncoding.UTF8);
+    Assert.IsFalse(ImportMaskFromFile(EmptySvg, Mask, ErrMsg));
+    Assert.IsTrue(ErrMsg <> '');
+
+    BadDxf := TPath.Combine(TempDir, 'bad.dxf');
+    TFile.WriteAllText(BadDxf, '0'#13#10'EOF', TEncoding.UTF8);
+    Assert.IsFalse(ImportMaskFromFile(BadDxf, Mask, ErrMsg));
+    Assert.IsTrue(ErrMsg <> '');
+  finally
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
 end;
 
 initialization

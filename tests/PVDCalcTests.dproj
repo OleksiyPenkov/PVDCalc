@@ -89,6 +89,7 @@
         </DelphiCompile>
         <DCCReference Include="..\src\core\PVDCalc.Types.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.Mask.pas"/>
+        <DCCReference Include="..\src\core\PVDCalc.MaskCAD.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.Materials.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.BergReactive.pas"/>
         <DCCReference Include="..\src\core\PVDCalc.TargetBCA.pas"/>

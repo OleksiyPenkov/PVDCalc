@@ -717,7 +717,11 @@ begin
       end;
     mskPolarProfile:
       begin
+        if Length(AMask.PolarKnots) < 2 then
+          Exit(False);
         R := Hypot(AU, AV);
+        if (R < AMask.PolarKnots[0].R) or (R > AMask.PolarKnots[High(AMask.PolarKnots)].R) then
+          Exit(False);
         Sectors := Max(1, AMask.PolarNumSectors);
         SectorSpan := (2.0 * Pi) / Sectors;
         PhaseRad := DegToRad(AMask.PolarPhaseDeg);
@@ -1266,7 +1270,7 @@ begin
           for I := 0 to Sectors - 1 do
           begin
             CenterA := DegToRad(AMask.PolarPhaseDeg + (360.0 * I) / Sectors);
-            SetLength(Loop, Samples * 2);
+            SetLength(Loop, Samples * 2 + 32);
             for J := 0 to Samples - 1 do
             begin
               R := R0 + (R1 - R0) * (J / (Samples - 1));
@@ -1276,6 +1280,14 @@ begin
               P.V := R * Sin(Angle);
               Loop[J] := P;
             end;
+            OpenHalf := 0.5 * DegToRad(EvalPolarOpenAngleDeg(AMask.PolarKnots, R1));
+            for J := 0 to 15 do
+            begin
+              Angle := CenterA + OpenHalf - (2.0 * OpenHalf) * ((J + 1) / 17.0);
+              P.U := R1 * Cos(Angle);
+              P.V := R1 * Sin(Angle);
+              Loop[Samples + J] := P;
+            end;
             for J := 0 to Samples - 1 do
             begin
               R := R1 - (R1 - R0) * (J / (Samples - 1));
@@ -1283,7 +1295,15 @@ begin
               Angle := CenterA - OpenHalf;
               P.U := R * Cos(Angle);
               P.V := R * Sin(Angle);
-              Loop[Samples + J] := P;
+              Loop[Samples + 16 + J] := P;
+            end;
+            OpenHalf := 0.5 * DegToRad(EvalPolarOpenAngleDeg(AMask.PolarKnots, R0));
+            for J := 0 to 15 do
+            begin
+              Angle := CenterA - OpenHalf + (2.0 * OpenHalf) * ((J + 1) / 17.0);
+              P.U := R0 * Cos(Angle);
+              P.V := R0 * Sin(Angle);
+              Loop[Samples * 2 + 16 + J] := P;
             end;
             Loops.Add(Loop);
           end;
