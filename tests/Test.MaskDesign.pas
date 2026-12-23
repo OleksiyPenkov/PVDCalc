@@ -17,6 +17,9 @@ uses
   PVDCalc.ProjectIO,
   PVDCalc.MaskOpt,
   PVDCalc.CliRunner,
+  PVDCalc.McpServer,
+  PVDCalc.McpJobs,
+  PVDCalc.McpTools,
   System.JSON;
 
 type
@@ -64,6 +67,8 @@ type
     procedure TestMaskOptAbsoluteInfeasibleWarning;
     [Test]
     procedure TestCliMaskDesignAndMaskedCalc;
+    [Test]
+    procedure TestMcpDesignMaskAndExportMaskTools;
   end;
 
 implementation
@@ -1249,6 +1254,133 @@ begin
     OutS.Free;
     if TDirectory.Exists(TempDir) then
       TDirectory.Delete(TempDir, True);
+  end;
+end;
+
+procedure TMaskDesignTests.TestMcpDesignMaskAndExportMaskTools;
+var
+  TempRoot, WorkRoot, ProjPath, MaskedProjRel, JobId: string;
+  WorkDir: TWorkDir;
+  Jobs: TJobManager;
+  Reg: TToolRegistry;
+  Proj: TPvdProject;
+  Args, Resp, WaitArgs, ResArgs, ExpArgs, FluxArgs, FilesObj: TJSONObject;
+begin
+  TempRoot := TPath.Combine(TPath.GetTempPath, 'pvdcalc_mcpmask_' + TGUID.NewGuid.ToString);
+  WorkRoot := TPath.Combine(TempRoot, 'work');
+  TDirectory.CreateDirectory(WorkRoot);
+  try
+    WorkDir := TWorkDir.Create(WorkRoot);
+    try
+      WorkDir.EnsureLayout;
+      Jobs := TJobManager.Create(WorkDir);
+      Reg := TToolRegistry.Create;
+      try
+        RegisterPvdMcpTools(Reg, WorkDir, Jobs);
+        Assert.AreEqual(15, Reg.Count, 'Expected 15 MCP tools registered');
+        Assert.IsTrue(Reg.HasTool('design_mask'));
+        Assert.IsTrue(Reg.HasTool('export_mask'));
+
+        Proj := CreateDefaultAdsProject;
+        Proj.Chamber.BladeEnabled := False;
+        Proj.Simulation.GridNx := 10;
+        Proj.Simulation.GridNy := 10;
+        Proj.Simulation.NumParticles := 15000;
+        Proj.Gas.RarefactionAlpha := 0.0;
+        ProjPath := TPath.Combine(WorkDir.ProjectsDir, 'mcp_mask_in.pvdx');
+        SaveProjectToFile(Proj, ProjPath);
+
+        Args := TJSONObject.Create;
+        try
+          Args.AddPair('project_path', 'projects/mcp_mask_in.pvdx');
+          Args.AddPair('mount', 'shutter');
+          Args.AddPair('shape', 'slit');
+          Args.AddPair('particles', TJSONNumber.Create(15000));
+          Args.AddPair('verify', TJSONBool.Create(False));
+          Args.AddPair('device', 'auto');
+          Resp := Reg.Execute('design_mask', Args);
+          try
+            JobId := Resp.GetValue<string>('job_id');
+            Assert.IsTrue(JobId <> '');
+          finally
+            Resp.Free;
+          end;
+        finally
+          Args.Free;
+        end;
+
+        WaitArgs := TJSONObject.Create;
+        try
+          WaitArgs.AddPair('job_id', JobId);
+          WaitArgs.AddPair('wait_s', TJSONNumber.Create(120));
+          Resp := Reg.Execute('job_wait', WaitArgs);
+          try
+            Assert.AreEqual('finished', Resp.GetValue<string>('state'),
+              'design_mask job must finish: ' + Resp.ToJSON);
+          finally
+            Resp.Free;
+          end;
+        finally
+          WaitArgs.Free;
+        end;
+
+        ResArgs := TJSONObject.Create;
+        try
+          ResArgs.AddPair('job_id', JobId);
+          Resp := Reg.Execute('job_result', ResArgs);
+          try
+            Assert.AreEqual(1, Resp.GetValue<Integer>('mask_count'));
+            FilesObj := Resp.GetValue<TJSONObject>('files');
+            MaskedProjRel := FilesObj.GetValue<string>('project_with_mask');
+            Assert.IsTrue(MaskedProjRel <> '');
+          finally
+            Resp.Free;
+          end;
+        finally
+          ResArgs.Free;
+        end;
+
+        ExpArgs := TJSONObject.Create;
+        try
+          ExpArgs.AddPair('project_path', MaskedProjRel);
+          ExpArgs.AddPair('mask_index', TJSONNumber.Create(0));
+          Resp := Reg.Execute('export_mask', ExpArgs);
+          try
+            FilesObj := Resp.GetValue<TJSONObject>('files');
+            Assert.IsTrue(TFile.Exists(WorkDir.ResolvePath(FilesObj.GetValue<string>('dxf'), False)));
+            Assert.IsTrue(TFile.Exists(WorkDir.ResolvePath(FilesObj.GetValue<string>('svg'), False)));
+            Assert.IsTrue(TFile.Exists(WorkDir.ResolvePath(FilesObj.GetValue<string>('csv'), False)));
+          finally
+            Resp.Free;
+          end;
+        finally
+          ExpArgs.Free;
+        end;
+
+        FluxArgs := TJSONObject.Create;
+        try
+          FluxArgs.AddPair('project_path', MaskedProjRel);
+          FluxArgs.AddPair('particles', TJSONNumber.Create(12000));
+          Resp := Reg.Execute('calc_flux', FluxArgs);
+          try
+            Assert.IsNotNull(Resp.GetValue('mean_thickness_A'),
+              'calc_flux must return mean_thickness_A: ' + Resp.ToJSON);
+          finally
+            Resp.Free;
+          end;
+        finally
+          FluxArgs.Free;
+        end;
+      finally
+        Reg.Free;
+        Jobs.Free;
+      end;
+    finally
+      WorkDir.Free;
+    end;
+  finally
+    if TDirectory.Exists(TempRoot) then
+      TDirectory.Delete(TempRoot, True);
   end;
 end;
 

@@ -15,6 +15,8 @@ uses
   System.Generics.Collections,
   PVDCalc.Types,
   PVDCalc.Mask,
+  PVDCalc.MaskCAD,
+  PVDCalc.MaskOpt,
   PVDCalc.Materials,
   PVDCalc.BergReactive,
   PVDCalc.TargetBCA,
@@ -2494,6 +2496,237 @@ begin
     raise EMCPError.Create('invalid_argument', '"job_id" must not be empty');
 end;
 
+function ExecuteExportMask(const AParams: TJSONObject; AWorkDir: TWorkDir): TJSONObject;
+var
+  Proj: TPvdProject;
+  ProjDir, OutDir, StampId, BaseName, PathDxf, PathSvg, PathCsv, Fmt: string;
+  MaskIdx, I: Integer;
+  FormatsArr: TJSONArray;
+  WantDxf, WantSvg, WantCsv: Boolean;
+  FilesObj: TJSONObject;
+  CadSum: TMaskExportSummary;
+begin
+  LoadAndPrepareProject(AParams, AWorkDir, Proj, ProjDir);
+  if Length(Proj.Masks) = 0 then
+    raise EMCPError.Create('invalid_argument', 'Project contains no masks to export.');
+  MaskIdx := JSONArgs.OptInt(AParams, 'mask_index', 0);
+  if (MaskIdx < 0) or (MaskIdx >= Length(Proj.Masks)) then
+    raise EMCPError.Create('invalid_argument', Format('mask_index %d out of range [0..%d]', [MaskIdx, High(Proj.Masks)]));
+
+  OutDir := ParseOptionalWritePath(AParams, 'out_dir', AWorkDir);
+  if OutDir = '' then
+    OutDir := NewStampFolder(AWorkDir.OutputsDir, 'export_mask', StampId)
+  else if not TDirectory.Exists(OutDir) then
+    TDirectory.CreateDirectory(OutDir);
+
+  WantDxf := True; WantSvg := True; WantCsv := True;
+  FormatsArr := JSONArgs.OptArr(AParams, 'formats');
+  if (FormatsArr <> nil) and (FormatsArr.Count > 0) then
+  begin
+    WantDxf := False; WantSvg := False; WantCsv := False;
+    for I := 0 to FormatsArr.Count - 1 do
+    begin
+      Fmt := LowerCase(Trim(FormatsArr.Items[I].Value));
+      if Fmt = 'dxf' then WantDxf := True
+      else if Fmt = 'svg' then WantSvg := True
+      else if Fmt = 'csv' then WantCsv := True;
+    end;
+  end;
+
+  BaseName := Format('mask_%d_%s', [MaskIdx, StringReplace(Proj.Masks[MaskIdx].Id, ' ', '_', [rfReplaceAll])]);
+  FilesObj := TJSONObject.Create;
+  CadSum := Default(TMaskExportSummary);
+  CadSum.MaskName := Proj.Masks[MaskIdx].Name;
+  CadSum.MountLabel := MaskMountToStr(Proj.Masks[MaskIdx].Mount);
+  if WantDxf then
+  begin
+    PathDxf := TPath.Combine(OutDir, BaseName + '.dxf');
+    ExportMaskToDxf(Proj.Masks[MaskIdx], PathDxf);
+    FilesObj.AddPair('dxf', AWorkDir.RelativePath(PathDxf));
+  end;
+  if WantSvg then
+  begin
+    PathSvg := TPath.Combine(OutDir, BaseName + '.svg');
+    ExportMaskToSvg(Proj.Masks[MaskIdx], PathSvg, CadSum);
+    FilesObj.AddPair('svg', AWorkDir.RelativePath(PathSvg));
+  end;
+  if WantCsv then
+  begin
+    PathCsv := TPath.Combine(OutDir, BaseName + '.csv');
+    ExportMaskToCsv(Proj.Masks[MaskIdx], PathCsv);
+    FilesObj.AddPair('csv', AWorkDir.RelativePath(PathCsv));
+  end;
+
+  Result := TJSONObject.Create;
+  Result.AddPair('mask_index', TJSONNumber.Create(MaskIdx));
+  Result.AddPair('mask_name', Proj.Masks[MaskIdx].Name);
+  Result.AddPair('files', FilesObj);
+end;
+
+function ExecuteDesignMask(const AParams: TJSONObject; AWorkDir: TWorkDir; AJobs: TJobManager): TJSONObject;
+var
+  WorkProj: TPvdProject;
+  ProjDir, OutDir, StampId, StrVal: string;
+  Settings: TMaskDesignSettings;
+  Arr: TJSONArray;
+  I: Integer;
+  EffectiveSeed: UInt64;
+  WantDxf, WantSvg, WantCsv: Boolean;
+  ReqClone: TJSONObject;
+  Job: TJob;
+begin
+  LoadAndPrepareProject(AParams, AWorkDir, WorkProj, ProjDir);
+  ValidateProjectOrRaise(WorkProj);
+  AWorkDir.ValidateProjectPaths(WorkProj, ProjDir, True);
+
+  Settings := CloneMaskDesignSettings(WorkProj.MaskDesign);
+  Settings.Mount := StrToMaskMount(JSONArgs.OptStr(AParams, 'mount', MaskMountToStr(Settings.Mount)));
+  Settings.MultiSourceMode := StrToMaskMultiSourceMode(JSONArgs.OptStr(AParams, 'multi_source_mode', MaskMultiSourceModeToStr(Settings.MultiSourceMode)));
+  Arr := JSONArgs.OptArr(AParams, 'source_indices');
+  if Arr <> nil then
+  begin
+    SetLength(Settings.SelectedSources, Arr.Count);
+    for I := 0 to Arr.Count - 1 do
+      Settings.SelectedSources[I] := Arr.Items[I].AsType<Integer>;
+  end;
+  StrVal := LowerCase(Trim(JSONArgs.OptStr(AParams, 'shape', 'auto')));
+  if StrVal = 'auto' then
+    Settings.AutoSelectShape := True
+  else
+  begin
+    Settings.AutoSelectShape := False;
+    Settings.ShapeKind := StrToMaskShape(StrVal);
+  end;
+  Settings.Polarity := StrToMaskPolarity(JSONArgs.OptStr(AParams, 'polarity', MaskPolarityToStr(Settings.Polarity)));
+  Settings.Target.TargetKind := StrToMaskTargetKind(JSONArgs.OptStr(AParams, 'target_kind', MaskTargetKindToStr(Settings.Target.TargetKind)));
+  Settings.Target.Axis1D := StrToMaskAxis1D(JSONArgs.OptStr(AParams, 'axis', MaskAxis1DToStr(Settings.Target.Axis1D)));
+  Settings.Target.LinearSlopePerMm := JSONArgs.OptFloat(AParams, 'linear_slope', Settings.Target.LinearSlopePerMm);
+  if JSONArgs.Has(AParams, 'roi_radius_mm') then
+  begin
+    Settings.Target.UseCircularRoi := True;
+    Settings.Target.RoiRadiusMm := JSONArgs.OptFloat(AParams, 'roi_radius_mm', Settings.Target.RoiRadiusMm);
+  end
+  else if JSONArgs.Has(AParams, 'roi_margin_mm') then
+  begin
+    Settings.Target.UseCircularRoi := False;
+    Settings.Target.RoiEdgeMarginMm := JSONArgs.OptFloat(AParams, 'roi_margin_mm', Settings.Target.RoiEdgeMarginMm);
+  end;
+  Settings.MinFeatureWidthMm := JSONArgs.OptFloat(AParams, 'min_feature_mm', Settings.MinFeatureWidthMm);
+  Settings.MinTransmission := JSONArgs.OptFloat(AParams, 'min_transmission', Settings.MinTransmission);
+  Settings.Particles := Min(Int64(MAX_MCP_PARTICLES), Max(Int64(1000), JSONArgs.OptInt64(AParams, 'particles', Settings.Particles)));
+  Settings.VerifyFullMc := JSONArgs.OptBool(AParams, 'verify', Settings.VerifyFullMc);
+  StrVal := LowerCase(Trim(JSONArgs.OptStr(AParams, 'device', 'auto')));
+  Settings.UseGPU := (StrVal = 'gpu') or (StrVal = 'auto');
+
+  WantDxf := True; WantSvg := True; WantCsv := True;
+  Arr := JSONArgs.OptArr(AParams, 'export_formats');
+  if (Arr <> nil) and (Arr.Count > 0) then
+  begin
+    WantDxf := False; WantSvg := False; WantCsv := False;
+    for I := 0 to Arr.Count - 1 do
+    begin
+      StrVal := LowerCase(Trim(Arr.Items[I].Value));
+      if StrVal = 'dxf' then WantDxf := True
+      else if StrVal = 'svg' then WantSvg := True
+      else if StrVal = 'csv' then WantCsv := True;
+    end;
+  end;
+
+  OutDir := ParseOptionalWritePath(AParams, 'out_dir', AWorkDir);
+  if OutDir = '' then
+    OutDir := NewStampFolder(AWorkDir.OutputsDir, 'design_mask', StampId);
+  EffectiveSeed := WorkProj.Simulation.Seed;
+  if EffectiveSeed = 0 then EffectiveSeed := 42;
+
+  ReqClone := TJSONObject(AParams.Clone);
+  try
+    Job := AJobs.Submit(jkOptimizeProcess, EffectiveSeed,
+      procedure(AJob: TJob)
+      var
+        Res: TMaskDesignResult;
+        ResObj, OutObj, FilesObj: TJSONObject;
+        OutArr, WarnArr: TJSONArray;
+        K: Integer;
+        BaseName, ProjOutPath, PPath: string;
+        CadSum: TMaskExportSummary;
+      begin
+        if not TDirectory.Exists(OutDir) then
+          TDirectory.CreateDirectory(OutDir);
+        Res := RunMaskDesign(WorkProj, Settings, ProjDir,
+          procedure(const AInfo: TMaskOptProgressInfo)
+          begin
+            AJob.Progress(AInfo.Iteration, AInfo.BestCost, AInfo.Stage);
+          end,
+          AJob.CancelFlagPtr);
+        ProjOutPath := TPath.Combine(OutDir, 'project_with_mask.pvdx');
+        SaveProjectToFile(Res.UpdatedProject, ProjOutPath);
+
+        FilesObj := TJSONObject.Create;
+        FilesObj.AddPair('project_with_mask', AWorkDir.RelativePath(ProjOutPath));
+        for K := 0 to High(Res.DesignedMasks) do
+        begin
+          BaseName := Format('mask_%d_%s', [K, StringReplace(Res.DesignedMasks[K].Id, ' ', '_', [rfReplaceAll])]);
+          CadSum := Default(TMaskExportSummary);
+          CadSum.MaskName := Res.DesignedMasks[K].Name;
+          CadSum.MountLabel := MaskMountToStr(Res.DesignedMasks[K].Mount);
+          if WantDxf then
+          begin
+            PPath := TPath.Combine(OutDir, BaseName + '.dxf');
+            ExportMaskToDxf(Res.DesignedMasks[K], PPath);
+            FilesObj.AddPair(BaseName + '_dxf', AWorkDir.RelativePath(PPath));
+          end;
+          if WantSvg then
+          begin
+            PPath := TPath.Combine(OutDir, BaseName + '.svg');
+            ExportMaskToSvg(Res.DesignedMasks[K], PPath, CadSum);
+            FilesObj.AddPair(BaseName + '_svg', AWorkDir.RelativePath(PPath));
+          end;
+          if WantCsv then
+          begin
+            PPath := TPath.Combine(OutDir, BaseName + '.csv');
+            ExportMaskToCsv(Res.DesignedMasks[K], PPath);
+            FilesObj.AddPair(BaseName + '_csv', AWorkDir.RelativePath(PPath));
+          end;
+        end;
+
+        OutArr := TJSONArray.Create;
+        for K := 0 to High(Res.SourceOutcomes) do
+        begin
+          OutObj := TJSONObject.Create;
+          OutObj.AddPair('source_index', TJSONNumber.Create(Res.SourceOutcomes[K].SourceIndex));
+          OutObj.AddPair('source_name', Res.SourceOutcomes[K].SourceName);
+          OutObj.AddPair('unmasked_pv_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[K].UnmaskedMetrics.PvPct)));
+          OutObj.AddPair('replay_pv_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[K].ReplayMetrics.PvPct)));
+          OutObj.AddPair('replay_rms_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[K].ReplayMetrics.RmsPct)));
+          OutObj.AddPair('verified_pv_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[K].VerifiedMetrics.PvPct)));
+          OutObj.AddPair('verified_rms_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[K].VerifiedMetrics.RmsPct)));
+          OutObj.AddPair('transmission_pct', TJSONNumber.Create(SafeFinite(
+            Res.SourceOutcomes[K].ReplayMetrics.TransmissionPct)));
+          OutArr.AddElement(OutObj);
+        end;
+
+        WarnArr := TJSONArray.Create;
+        for K := 0 to High(Res.Warnings) do
+          WarnArr.Add(Res.Warnings[K]);
+
+        ResObj := TJSONObject.Create;
+        ResObj.AddPair('device_used', Res.DeviceUsed);
+        ResObj.AddPair('mask_count', TJSONNumber.Create(Length(Res.DesignedMasks)));
+        ResObj.AddPair('packet_count', TJSONNumber.Create(Res.PacketCount));
+        ResObj.AddPair('verified_full_mc', TJSONBool.Create(Res.VerifiedFullMc));
+        ResObj.AddPair('infeasible_absolute_target', TJSONBool.Create(Res.InfeasibleAbsoluteTarget));
+        ResObj.AddPair('outcomes', OutArr);
+        ResObj.AddPair('warnings', WarnArr);
+        ResObj.AddPair('files', FilesObj);
+        AJob.ResultObj := ResObj;
+      end,
+      ReqClone);
+    Result := Job.StatusJSON;
+  finally
+    ReqClone.Free;
+  end;
+end;
+
 procedure RegisterPvdMcpTools(ARegistry: TToolRegistry; AWorkDir: TWorkDir; AJobs: TJobManager);
 var
   Schema: TJSONObject;
@@ -2698,6 +2931,50 @@ begin
     function(const AParams: TJSONObject): TJSONObject
     begin
       Result := AJobs.Cancel(ReqJobId(AParams));
+    end);
+
+  Schema := SchemaObject([]);
+  AddProp(Schema, 'project', 'object', 'Inline .pvdx project object.');
+  AddProp(Schema, 'project_path', 'string', 'Path to .pvdx project file.');
+  AddEnumProp(Schema, 'mount', 'Mask mounting plane.', ['shutter', 'chimney', 'standalone']);
+  AddEnumProp(Schema, 'multi_source_mode', 'Multi-source mode.', ['single', 'per_chimney', 'shared_shutter']);
+  AddProp(Schema, 'source_indices', 'array', 'Optional list of 0-based source indices to include.');
+  AddEnumProp(Schema, 'shape', 'Mask shape family.', ['auto', 'slit', 'polar', 'contour', 'grid2d']);
+  AddEnumProp(Schema, 'polarity', 'Mask polarity.', ['aperture', 'blocker']);
+  AddEnumProp(Schema, 'target_kind', 'Target thickness profile.', ['uniform', 'linear', 'poly', 'table1d', 'map2d']);
+  AddEnumProp(Schema, 'axis', '1D target axis.', ['x', 'y', 'r']);
+  AddProp(Schema, 'linear_slope', 'number', 'Linear target slope (relative per mm).');
+  AddProp(Schema, 'roi_margin_mm', 'number', 'Clear-aperture rectangular edge margin (mm).');
+  AddProp(Schema, 'roi_radius_mm', 'number', 'Clear-aperture circular ROI radius (mm).');
+  AddProp(Schema, 'min_feature_mm', 'number', 'Minimum machinable feature width (mm).');
+  AddProp(Schema, 'min_transmission', 'number', 'Minimum ROI flux transmission fraction (0..1).');
+  AddProp(Schema, 'particles', 'integer', 'Monte Carlo particles per source for trajectory recording.');
+  AddEnumProp(Schema, 'device', 'Compute device selection.', ['auto', 'cpu', 'gpu']);
+  AddProp(Schema, 'verify', 'boolean', 'Run independent-seed full-MC verification.');
+  AddRefProp(Schema, 'export_formats', 'Optional list of CAD export formats: dxf, svg, csv.', StringArraySchema);
+  AddProp(Schema, 'out_dir', 'string', 'Optional output directory relative to --workdir.');
+  ARegistry.Register(
+    'design_mask',
+    'Submit an asynchronous universal planar mask design job using exact recorded-trajectory replay.',
+    Schema,
+    function(const AParams: TJSONObject): TJSONObject
+    begin
+      Result := ExecuteDesignMask(AParams, AWorkDir, AJobs);
+    end);
+
+  Schema := SchemaObject([]);
+  AddProp(Schema, 'project', 'object', 'Inline .pvdx project object.');
+  AddProp(Schema, 'project_path', 'string', 'Path to .pvdx project file.');
+  AddProp(Schema, 'mask_index', 'integer', 'Index into project.masks (default 0).');
+  AddRefProp(Schema, 'formats', 'Optional list of CAD export formats: dxf, svg, csv.', StringArraySchema);
+  AddProp(Schema, 'out_dir', 'string', 'Optional output directory relative to --workdir.');
+  ARegistry.Register(
+    'export_mask',
+    'Export a project mask to DXF (R12 mm), SVG (1:1 mm), and CSV files inside --workdir.',
+    Schema,
+    function(const AParams: TJSONObject): TJSONObject
+    begin
+      Result := ExecuteExportMask(AParams, AWorkDir);
     end);
 end;
 

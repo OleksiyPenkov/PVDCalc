@@ -397,7 +397,7 @@ begin
         RespObj := TJSONObject.ParseJSONValue(RespLine) as TJSONObject;
         try
           ToolsArr := RespObj.GetValue<TJSONObject>('result').GetValue<TJSONArray>('tools');
-          Assert.AreEqual(13, ToolsArr.Count, 'Expected exactly 13 MCP tools registered');
+          Assert.AreEqual(15, ToolsArr.Count, 'Expected exactly 15 MCP tools registered');
         finally
           RespObj.Free;
         end;
@@ -415,7 +415,7 @@ begin
           SetCtrlArr := DescObj.GetValue<TJSONArray>('setpoint_controls');
           Assert.AreEqual(7, SetCtrlArr.Count);
           ToolsArr := DescObj.GetValue<TJSONArray>('tools');
-          Assert.AreEqual(13, ToolsArr.Count);
+          Assert.AreEqual(15, ToolsArr.Count);
           if not (ServerObj.Values['gpu'] is TJSONNull) then
           begin
             Assert.IsTrue(ServerObj.GetValue<string>('gpu_shader', '') <> '');
@@ -1555,7 +1555,7 @@ begin
     ListResp := SendRpc('tools/list', nil);
     try
       ToolsArr := ListResp.GetValue<TJSONObject>('result').GetValue<TJSONArray>('tools');
-      Assert.AreEqual(13, ToolsArr.Count, 'Expected 13 tools from PVDCalcMCP.exe');
+      Assert.AreEqual(15, ToolsArr.Count, 'Expected 15 tools from PVDCalcMCP.exe');
     finally
       ListResp.Free;
     end;

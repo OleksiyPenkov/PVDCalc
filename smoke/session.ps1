@@ -236,7 +236,8 @@ function New-FastWFitProject($CalRelPath, [int] $Pop = 6, [int] $Iters = 3, [int
 $EXPECTED_TOOLS = @(
     'describe_server', 'load_project', 'save_project', 'list_materials',
     'calc_flux', 'calc_reactive_curve', 'fit_chamber', 'optimize_process',
-    'export_lammps', 'job_status', 'job_wait', 'job_result', 'cancel_job'
+    'export_lammps', 'design_mask', 'export_mask',
+    'job_status', 'job_wait', 'job_result', 'cancel_job'
 )
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
