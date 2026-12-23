@@ -14,6 +14,8 @@ uses
   System.IOUtils, System.Math, System.JSON, System.Diagnostics, System.StrUtils,
   PVDCalc.Types,
   PVDCalc.Mask,
+  PVDCalc.MaskCAD,
+  PVDCalc.MaskOpt,
   PVDCalc.Materials,
   PVDCalc.BergReactive,
   PVDCalc.TargetBCA,
@@ -138,6 +140,7 @@ begin
   WriteStreamLine(AOutStream, '  PVDCalcCLI calc <project.pvdx> [--particles <N>] [--gpu] --out <dir>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI fit <project.pvdx> [--pop <N>] [--iters <N>] [--particles <N>] [--seed <S>] [--gpu] --out <dir>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI optimize <project.pvdx> --mode <blade_ramp|process_setpoints> [options] --out <dir>');
+  WriteStreamLine(AOutStream, '  PVDCalcCLI mask-design <project.pvdx> [--mount shutter|chimney|standalone] [--mode single|per_chimney|shared_shutter] [--shape auto|slit|polar|contour|grid] [--polarity aperture|blocker] [--target uniform|linear|poly|csv] [--export-dxf] [--export-svg] [--export-csv] --out <dir>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI export-lammps <project.pvdx> [--probe <idx>] [--impacts <N>] [--particles <N>] [--seed <S>] --out <dir>');
   WriteStreamLine(AOutStream, '  PVDCalcCLI gui [<project.pvdx>] [--dry-run]');
   WriteStreamLine(AOutStream, '  PVDCalcCLI --help');
@@ -793,6 +796,7 @@ begin
     Root.AddPair('truncated_particle_fraction', TJSONNumber.Create(SafeFinite(Pipe.Transport.TruncatedParticleFraction)));
     Root.AddPair('mc_rel_std_err_pct', TJSONNumber.Create(SafeFinite(Pipe.Transport.McRelStdErrPct)));
     Root.AddPair('thickness_units', 'A');
+    Root.AddPair('mask_count', TJSONNumber.Create(Length(Pipe.Project.Masks)));
     Root.AddPair('min_thickness_A', TJSONNumber.Create(SafeFinite(MinThick)));
     Root.AddPair('mean_thickness_A', TJSONNumber.Create(SafeFinite(MeanThick)));
     Root.AddPair('max_thickness_A', TJSONNumber.Create(SafeFinite(MaxThick)));
@@ -1948,6 +1952,288 @@ begin
   Result := 0;
 end;
 
+function CmdMaskDesign(const AArgs: TArray<string>; AOutStream, AErrStream: TStream): Integer;
+var
+  ProjectPath, OutDir, Arg, Val, BaseName: string;
+  Proj: TPvdProject;
+  Settings: TMaskDesignSettings;
+  Res: TMaskDesignResult;
+  I, Ix, Iy, Idx: Integer;
+  ExportDxf, ExportSvg, ExportCsv: Boolean;
+  SummaryObj, OutcomeObj: TJSONObject;
+  MasksArr, OutcomesArr, WarnArr: TJSONArray;
+  SB: TStringBuilder;
+  CadSum: TMaskExportSummary;
+  InvFS: TFormatSettings;
+  HalfWx, HalfWy, Dx, Dy, Xc, Yc, VerVal: Double;
+begin
+  InvFS := TFormatSettings.Invariant;
+  if Length(AArgs) < 2 then
+  begin
+    WriteStreamLine(AErrStream, 'mask-design requires <project.pvdx> and --out <dir>');
+    Exit(1);
+  end;
+  ProjectPath := AArgs[1];
+  if not TFile.Exists(ProjectPath) then
+  begin
+    WriteStreamLine(AErrStream, 'Project file not found: ' + ProjectPath);
+    Exit(1);
+  end;
+
+  Proj := LoadProjectFromFile(ProjectPath);
+  Settings := CloneMaskDesignSettings(Proj.MaskDesign);
+  Settings.UseGPU := False;
+  OutDir := '';
+  ExportDxf := False;
+  ExportSvg := False;
+  ExportCsv := False;
+
+  I := 2;
+  while I < Length(AArgs) do
+  begin
+    Arg := LowerCase(Trim(AArgs[I]));
+    if (Arg = '--out') and (I + 1 < Length(AArgs)) then
+    begin
+      OutDir := AArgs[I + 1];
+      Inc(I, 2);
+    end
+    else if (Arg = '--mount') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.Mount := StrToMaskMount(AArgs[I + 1]);
+      Inc(I, 2);
+    end
+    else if (Arg = '--mode') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.MultiSourceMode := StrToMaskMultiSourceMode(AArgs[I + 1]);
+      Inc(I, 2);
+    end
+    else if (Arg = '--source') and (I + 1 < Length(AArgs)) then
+    begin
+      Val := LowerCase(Trim(AArgs[I + 1]));
+      if Val = 'all' then
+        SetLength(Settings.SelectedSources, 0)
+      else
+        Settings.SelectedSources := [StrToIntDef(Val, 0)];
+      Inc(I, 2);
+    end
+    else if (Arg = '--shape') and (I + 1 < Length(AArgs)) then
+    begin
+      Val := LowerCase(Trim(AArgs[I + 1]));
+      if Val = 'auto' then
+        Settings.AutoSelectShape := True
+      else
+      begin
+        Settings.AutoSelectShape := False;
+        Settings.ShapeKind := StrToMaskShape(Val);
+      end;
+      Inc(I, 2);
+    end
+    else if (Arg = '--polarity') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.Polarity := StrToMaskPolarity(AArgs[I + 1]);
+      Inc(I, 2);
+    end
+    else if (Arg = '--target') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.Target.TargetKind := StrToMaskTargetKind(AArgs[I + 1]);
+      Inc(I, 2);
+    end
+    else if (Arg = '--slope') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.Target.LinearSlopePerMm := StrToFloatDef(AArgs[I + 1], 0.0, InvFS);
+      Inc(I, 2);
+    end
+    else if (Arg = '--axis') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.Target.Axis1D := StrToMaskAxis1D(AArgs[I + 1]);
+      Inc(I, 2);
+    end
+    else if (Arg = '--roi-margin-mm') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.Target.UseCircularRoi := False;
+      Settings.Target.RoiEdgeMarginMm := StrToFloatDef(AArgs[I + 1], 2.0, InvFS);
+      Inc(I, 2);
+    end
+    else if (Arg = '--roi-radius-mm') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.Target.UseCircularRoi := True;
+      Settings.Target.RoiRadiusMm := StrToFloatDef(AArgs[I + 1], 20.0, InvFS);
+      Inc(I, 2);
+    end
+    else if (Arg = '--min-feature-mm') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.MinFeatureWidthMm := StrToFloatDef(AArgs[I + 1], 1.0, InvFS);
+      Inc(I, 2);
+    end
+    else if (Arg = '--min-trans') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.MinTransmission := StrToFloatDef(AArgs[I + 1], 0.25, InvFS);
+      Inc(I, 2);
+    end
+    else if (Arg = '--z-mm') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.ZMm := StrToFloatDef(AArgs[I + 1], 45.0, InvFS);
+      Inc(I, 2);
+    end
+    else if (Arg = '--z-offset-mm') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.ZOffsetMm := StrToFloatDef(AArgs[I + 1], 0.0, InvFS);
+      Inc(I, 2);
+    end
+    else if (Arg = '--particles') and (I + 1 < Length(AArgs)) then
+    begin
+      Settings.Particles := StrToInt64Def(AArgs[I + 1], Settings.Particles);
+      Inc(I, 2);
+    end
+    else if Arg = '--gpu' then
+    begin
+      Settings.UseGPU := True;
+      Inc(I);
+    end
+    else if Arg = '--no-verify' then
+    begin
+      Settings.VerifyFullMc := False;
+      Inc(I);
+    end
+    else if Arg = '--export-dxf' then
+    begin
+      ExportDxf := True;
+      Inc(I);
+    end
+    else if Arg = '--export-svg' then
+    begin
+      ExportSvg := True;
+      Inc(I);
+    end
+    else if Arg = '--export-csv' then
+    begin
+      ExportCsv := True;
+      Inc(I);
+    end
+    else
+      Inc(I);
+  end;
+
+  if OutDir = '' then
+  begin
+    WriteStreamLine(AErrStream, 'mask-design requires --out <dir>');
+    Exit(1);
+  end;
+  if not TDirectory.Exists(OutDir) then
+    TDirectory.CreateDirectory(OutDir);
+
+  Res := RunMaskDesign(Proj, Settings, ExtractFileDir(ProjectPath));
+  SaveProjectToFile(Res.UpdatedProject, TPath.Combine(OutDir, 'project_with_mask.pvdx'));
+
+  for I := 0 to High(Res.DesignedMasks) do
+  begin
+    BaseName := Format('mask_%d_%s', [I, StringReplace(Res.DesignedMasks[I].Id, ' ', '_', [rfReplaceAll])]);
+    CadSum := Default(TMaskExportSummary);
+    CadSum.MaskName := Res.DesignedMasks[I].Name;
+    CadSum.MountLabel := MaskMountToStr(Res.DesignedMasks[I].Mount);
+    if I <= High(Res.SourceOutcomes) then
+    begin
+      CadSum.UnmaskedPvPct := Res.SourceOutcomes[I].UnmaskedMetrics.PvPct;
+      if Res.VerifiedFullMc then
+      begin
+        CadSum.VerifiedPvPct := Res.SourceOutcomes[I].VerifiedMetrics.PvPct;
+        CadSum.TransmissionPct := Res.SourceOutcomes[I].VerifiedMetrics.TransmissionPct;
+      end
+      else
+      begin
+        CadSum.VerifiedPvPct := Res.SourceOutcomes[I].ReplayMetrics.PvPct;
+        CadSum.TransmissionPct := Res.SourceOutcomes[I].ReplayMetrics.TransmissionPct;
+      end;
+    end;
+    if ExportDxf then
+      ExportMaskToDxf(Res.DesignedMasks[I], TPath.Combine(OutDir, BaseName + '.dxf'));
+    if ExportSvg then
+      ExportMaskToSvg(Res.DesignedMasks[I], TPath.Combine(OutDir, BaseName + '.svg'), CadSum);
+    if ExportCsv then
+      ExportMaskToCsv(Res.DesignedMasks[I], TPath.Combine(OutDir, BaseName + '.csv'));
+  end;
+
+  if Length(Res.SourceOutcomes) > 0 then
+  begin
+    SB := TStringBuilder.Create(8192);
+    try
+      SB.AppendLine('x_mm,y_mm,roi,target_A,unmasked_A,replay_A,verified_A');
+      HalfWx := 0.5 * Res.WidthXMm;
+      HalfWy := 0.5 * Res.WidthYMm;
+      Dx := Res.WidthXMm / Max(1, Res.GridNx);
+      Dy := Res.WidthYMm / Max(1, Res.GridNy);
+      for Iy := 0 to Res.GridNy - 1 do
+      begin
+        Yc := -HalfWy + (Iy + 0.5) * Dy;
+        for Ix := 0 to Res.GridNx - 1 do
+        begin
+          Xc := -HalfWx + (Ix + 0.5) * Dx;
+          Idx := Iy * Res.GridNx + Ix;
+          if Idx <= High(Res.SourceOutcomes[0].VerifiedMapA) then
+            VerVal := Res.SourceOutcomes[0].VerifiedMapA[Idx]
+          else
+            VerVal := 0.0;
+          SB.Append(Format('%.4f,%.4f,%d,%.6f,%.6f,%.6f,%.6f',
+            [Xc, Yc, Res.SourceOutcomes[0].RoiMask[Idx],
+             Res.SourceOutcomes[0].TargetMapA[Idx],
+             Res.SourceOutcomes[0].UnmaskedMapA[Idx],
+             Res.SourceOutcomes[0].ReplayMapA[Idx],
+             VerVal], InvFS));
+          SB.AppendLine;
+        end;
+      end;
+      WriteUtf8NoBom(TPath.Combine(OutDir, 'profile_comparison.csv'), SB.ToString);
+    finally
+      SB.Free;
+    end;
+  end;
+
+  SummaryObj := TJSONObject.Create;
+  try
+    SummaryObj.AddPair('device_used', Res.DeviceUsed);
+    SummaryObj.AddPair('packet_count', TJSONNumber.Create(Res.PacketCount));
+    SummaryObj.AddPair('overflow_count', TJSONNumber.Create(Res.OverflowCount));
+    SummaryObj.AddPair('verified_full_mc', TJSONBool.Create(Res.VerifiedFullMc));
+    SummaryObj.AddPair('infeasible_absolute_target', TJSONBool.Create(Res.InfeasibleAbsoluteTarget));
+    SummaryObj.AddPair('suggested_min_dep_time_sec', TJSONNumber.Create(SafeFinite(Res.SuggestedMinDepTimeSec)));
+    SummaryObj.AddPair('elapsed_ms', TJSONNumber.Create(SafeFinite(Res.ElapsedMs)));
+
+    MasksArr := TJSONArray.Create;
+    for I := 0 to High(Res.DesignedMasks) do
+      MasksArr.Add(Res.DesignedMasks[I].Name);
+    SummaryObj.AddPair('masks', MasksArr);
+
+    OutcomesArr := TJSONArray.Create;
+    for I := 0 to High(Res.SourceOutcomes) do
+    begin
+      OutcomeObj := TJSONObject.Create;
+      OutcomeObj.AddPair('source_index', TJSONNumber.Create(Res.SourceOutcomes[I].SourceIndex));
+      OutcomeObj.AddPair('source_name', Res.SourceOutcomes[I].SourceName);
+      OutcomeObj.AddPair('unmasked_pv_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[I].UnmaskedMetrics.PvPct)));
+      OutcomeObj.AddPair('replay_pv_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[I].ReplayMetrics.PvPct)));
+      OutcomeObj.AddPair('replay_rms_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[I].ReplayMetrics.RmsPct)));
+      OutcomeObj.AddPair('replay_transmission_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[I].ReplayMetrics.TransmissionPct)));
+      OutcomeObj.AddPair('verified_pv_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[I].VerifiedMetrics.PvPct)));
+      OutcomeObj.AddPair('verified_rms_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[I].VerifiedMetrics.RmsPct)));
+      OutcomeObj.AddPair('verified_transmission_pct', TJSONNumber.Create(SafeFinite(Res.SourceOutcomes[I].VerifiedMetrics.TransmissionPct)));
+      OutcomesArr.AddElement(OutcomeObj);
+    end;
+    SummaryObj.AddPair('outcomes', OutcomesArr);
+
+    WarnArr := TJSONArray.Create;
+    for I := 0 to High(Res.Warnings) do
+      WarnArr.Add(Res.Warnings[I]);
+    SummaryObj.AddPair('warnings', WarnArr);
+
+    WriteUtf8NoBom(TPath.Combine(OutDir, 'mask_summary.json'), SummaryObj.ToJSON);
+    WriteStreamLine(AOutStream, Format('Mask design complete: %d mask(s), %d packets, %.1f ms -> %s',
+      [Length(Res.DesignedMasks), Res.PacketCount, Res.ElapsedMs, OutDir]));
+  finally
+    SummaryObj.Free;
+  end;
+  Result := 0;
+end;
+
 function RunCli(const AArgs: TArray<string>; AOutStream, AErrStream: TStream): Integer;
 var
   Cmd: string;
@@ -1976,6 +2262,8 @@ begin
       Result := CmdFit(AArgs, AOutStream, AErrStream)
     else if Cmd = 'optimize' then
       Result := CmdOptimize(AArgs, AOutStream, AErrStream)
+    else if Cmd = 'mask-design' then
+      Result := CmdMaskDesign(AArgs, AOutStream, AErrStream)
     else if Cmd = 'export-lammps' then
       Result := CmdExportLammps(AArgs, AOutStream, AErrStream)
     else if Cmd = 'gui' then

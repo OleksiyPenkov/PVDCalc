@@ -3,7 +3,7 @@ unit Test.MaskDesign;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.IOUtils, System.Math,
+  System.SysUtils, System.Classes, System.IOUtils, System.Math, System.StrUtils,
   DUnitX.TestFramework,
   PVDCalc.Types,
   PVDCalc.Mask,
@@ -16,6 +16,7 @@ uses
   PVDCalc.GpuTransport,
   PVDCalc.ProjectIO,
   PVDCalc.MaskOpt,
+  PVDCalc.CliRunner,
   System.JSON;
 
 type
@@ -61,6 +62,8 @@ type
     procedure TestMaskOptCarouselMultiSourcePerChimneyAndSharedShutter;
     [Test]
     procedure TestMaskOptAbsoluteInfeasibleWarning;
+    [Test]
+    procedure TestCliMaskDesignAndMaskedCalc;
   end;
 
 implementation
@@ -1200,6 +1203,53 @@ begin
   Assert.IsTrue(Res.SuggestedMinDepTimeSec > OrigTime, 'Expected SuggestedMinDepTimeSec > DepositionTimeSec');
   Assert.AreEqual(OrigTime, Res.UpdatedProject.Simulation.DepositionTimeSec, 1.0e-9,
     'mpmAbsolute must NOT mutate DepositionTimeSec');
+end;
+
+procedure TMaskDesignTests.TestCliMaskDesignAndMaskedCalc;
+var
+  TempDir, ProjPath, OutMask, OutCalc, MaskedProjPath: string;
+  Proj: TPvdProject;
+  OutS, ErrS: TMemoryStream;
+  Code: Integer;
+begin
+  TempDir := TPath.Combine(TPath.GetTempPath, 'pvdcalc_climask_' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempDir);
+  OutS := TMemoryStream.Create;
+  ErrS := TMemoryStream.Create;
+  try
+    Proj := CreateDefaultAdsProject;
+    Proj.Chamber.BladeEnabled := False;
+    Proj.Simulation.GridNx := 12;
+    Proj.Simulation.GridNy := 12;
+    Proj.Simulation.NumParticles := 20000;
+    Proj.Gas.RarefactionAlpha := 0.0;
+    ProjPath := TPath.Combine(TempDir, 'in.pvdx');
+    SaveProjectToFile(Proj, ProjPath);
+
+    OutMask := TPath.Combine(TempDir, 'mask_out');
+    Code := RunCli(['mask-design', ProjPath, '--mount', 'shutter', '--shape', 'slit',
+      '--particles', '20000', '--no-verify', '--export-dxf', '--export-svg', '--export-csv',
+      '--out', OutMask], OutS, ErrS);
+    Assert.AreEqual(0, Code, 'CLI mask-design must succeed');
+    Assert.IsTrue(TFile.Exists(TPath.Combine(OutMask, 'mask_summary.json')));
+    Assert.IsTrue(TFile.Exists(TPath.Combine(OutMask, 'project_with_mask.pvdx')));
+    Assert.IsTrue(TFile.Exists(TPath.Combine(OutMask, 'profile_comparison.csv')));
+    Assert.IsTrue(TFile.Exists(TPath.Combine(OutMask, 'mask_0_mask_0.dxf')));
+    Assert.IsTrue(TFile.Exists(TPath.Combine(OutMask, 'mask_0_mask_0.svg')));
+    Assert.IsTrue(TFile.Exists(TPath.Combine(OutMask, 'mask_0_mask_0.csv')));
+
+    OutS.Clear; ErrS.Clear;
+    MaskedProjPath := TPath.Combine(OutMask, 'project_with_mask.pvdx');
+    OutCalc := TPath.Combine(TempDir, 'calc_out');
+    Code := RunCli(['calc', MaskedProjPath, '--particles', '15000', '--out', OutCalc], OutS, ErrS);
+    Assert.AreEqual(0, Code, 'CLI calc on masked project must succeed');
+    Assert.IsTrue(ContainsText(TFile.ReadAllText(TPath.Combine(OutCalc, 'summary.json'), TEncoding.UTF8), '"mask_count"'));
+  finally
+    ErrS.Free;
+    OutS.Free;
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
 end;
 
 initialization
