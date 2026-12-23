@@ -15,6 +15,7 @@ uses
   DUnitX.Loggers.Xml.NUnit,
   DUnitX.TestFramework,
   PVDCalc.Types in '..\src\core\PVDCalc.Types.pas',
+  PVDCalc.Mask in '..\src\core\PVDCalc.Mask.pas',
   PVDCalc.Materials in '..\src\core\PVDCalc.Materials.pas',
   PVDCalc.BergReactive in '..\src\core\PVDCalc.BergReactive.pas',
   PVDCalc.TargetBCA in '..\src\core\PVDCalc.TargetBCA.pas',
@@ -61,7 +62,8 @@ uses
   Test.GuiWorkerPlots in 'Test.GuiWorkerPlots.pas',
   Test.GuiFrames in 'Test.GuiFrames.pas',
   Test.GuiMainForm in 'Test.GuiMainForm.pas',
-  Test.GuiCliHelp in 'Test.GuiCliHelp.pas';
+  Test.GuiCliHelp in 'Test.GuiCliHelp.pas',
+  Test.MaskDesign in 'Test.MaskDesign.pas';
 
 type
   THeadlessAppExceptionHandler = class
