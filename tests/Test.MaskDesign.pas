@@ -12,7 +12,8 @@ uses
   PVDCalc.BergReactive,
   PVDCalc.TargetBCA,
   PVDCalc.Geometry,
-  PVDCalc.TransportMC;
+  PVDCalc.TransportMC,
+  PVDCalc.GpuTransport;
 
 type
   [TestFixture]
@@ -43,6 +44,8 @@ type
     procedure TestCpuStaticMaskDisablesAxisymmetricAndSmoothing;
     [Test]
     procedure TestCpuMaskCrossingReplayIdentityInGas;
+    [Test]
+    procedure TestGpuMaskForwardAndRecordingParity;
   end;
 
 implementation
@@ -763,6 +766,85 @@ begin
   Assert.IsTrue(RelRmse < 8.0,
     Format('Expected coarse 4x4 recorded-trajectory replay to match direct forward MC in 2 mTorr Ar (RelRMSE=%.2f%%, multi=%d, zero=%d)',
       [RelRmse, MultiCrossCount, ZeroCrossCount]));
+end;
+
+procedure TMaskDesignTests.TestGpuMaskForwardAndRecordingParity;
+var
+  Adapter, Err: string;
+  Gpu: TGpuTransportEvaluator;
+  SiMat: TMaterialEntry;
+  CfgBlock, CfgRec: TTransportConfig;
+  Mask: TMaskSpec;
+  CpuRes, GpuRes, CpuRec, GpuRec: TTransportResult;
+  I: Integer;
+  SumCpu, SumGpu, SumCpuRec, SumGpuRec: Double;
+begin
+  if not TGpuTransportEvaluator.Available(Adapter, Err) then
+    Exit;
+
+  SiMat := LoadMat('Si');
+  CfgBlock := Default(TTransportConfig);
+  CfgBlock.Geometry.ChamberRadiusMm := 225.0;
+  CfgBlock.Geometry.ChamberHeightMm := 350.0;
+  CfgBlock.Geometry.ShutterOpen := True;
+  CfgBlock.Geometry.ShutterZMm := 40.0;
+  CfgBlock.Geometry.SubstrateWidthXMm := 50.0;
+  CfgBlock.Geometry.SubstrateWidthYMm := 50.0;
+  CfgBlock.SourceMode := srmSequential;
+  CfgBlock.Sources := [MakeTestSource(SiMat, 0.0, 0.0, 100.0)];
+  CfgBlock.SubstrateMotion := smStatic;
+  CfgBlock.StaticFilterMode := sfmOff;
+  CfgBlock.PressureArPa := MTorrToPa(2.0);
+  CfgBlock.GasTempK := 300.0;
+  CfgBlock.RarefactionAlpha := 0.0;
+  CfgBlock.GridNx := 16;
+  CfgBlock.GridNy := 16;
+  CfgBlock.NumParticles := 200000;
+  CfgBlock.DepositionTimeSec := 10.0;
+  CfgBlock.Seed := 999;
+  CfgBlock.NumThreads := 4;
+
+  Mask := CreateDefaultMaskSpec(mmShutter, 48.0);
+  Mask.BlockOutsideOuterRadius := True;
+  Mask.ShapeKind := mskSlitProfile;
+  SetLength(Mask.SlitKnots, 3);
+  Mask.SlitKnots[0].U := -35.0; Mask.SlitKnots[0].VMin := -10.0; Mask.SlitKnots[0].VMax := 10.0;
+  Mask.SlitKnots[1].U := 0.0;   Mask.SlitKnots[1].VMin := -20.0; Mask.SlitKnots[1].VMax := 20.0;
+  Mask.SlitKnots[2].U := 35.0;  Mask.SlitKnots[2].VMin := -10.0; Mask.SlitKnots[2].VMax := 10.0;
+
+  CfgRec := CfgBlock;
+  CfgBlock.Geometry.Masks := CompileMasksForGeometry(CfgBlock.Geometry, [CfgBlock.Sources[0].Pose], [Mask]);
+  CfgRec.Geometry.Masks := CompileMasksForGeometry(CfgRec.Geometry, [CfgRec.Sources[0].Pose], [Mask], [0]);
+  CfgRec.RecordMaskPackets := True;
+
+  Gpu := TGpuTransportEvaluator.Create;
+  try
+    CpuRes := RunTransportMC(CfgBlock);
+    GpuRes := Gpu.RunTransport(CfgBlock);
+    SumCpu := 0.0; SumGpu := 0.0;
+    for I := 0 to High(CpuRes.ThicknessAngstrom) do
+    begin
+      SumCpu := SumCpu + CpuRes.ThicknessAngstrom[I];
+      SumGpu := SumGpu + GpuRes.ThicknessAngstrom[I];
+    end;
+    Assert.IsTrue(SumCpu > 0.0);
+    Assert.IsTrue(Abs(SumGpu - SumCpu) / SumCpu < 0.05,
+      Format('GPU vs CPU forward masked total mismatch: cpu=%.2f gpu=%.2f', [SumCpu, SumGpu]));
+
+    CpuRec := RunTransportMC(CfgRec);
+    GpuRec := Gpu.RunTransport(CfgRec);
+    Assert.IsTrue(Length(GpuRec.MaskPackets) > 1000, 'Expected GPU MaskPackets recorded');
+    SumCpuRec := 0.0; SumGpuRec := 0.0;
+    for I := 0 to High(CpuRec.MaskPackets) do
+      SumCpuRec := SumCpuRec + CpuRec.MaskPackets[I].WeightA;
+    for I := 0 to High(GpuRec.MaskPackets) do
+      SumGpuRec := SumGpuRec + GpuRec.MaskPackets[I].WeightA;
+    Assert.IsTrue(SumCpuRec > 0.0);
+    Assert.IsTrue(Abs(SumGpuRec - SumCpuRec) / SumCpuRec < 0.05,
+      Format('GPU vs CPU recorded MaskPackets total weight mismatch: cpu=%.2f gpu=%.2f', [SumCpuRec, SumGpuRec]));
+  finally
+    Gpu.Free;
+  end;
 end;
 
 initialization

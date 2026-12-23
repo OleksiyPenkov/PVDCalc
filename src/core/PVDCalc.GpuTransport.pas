@@ -5,7 +5,7 @@ interface
 uses
   System.SysUtils, System.SyncObjs, System.Math, System.Diagnostics,
   Winapi.Windows, Winapi.DXGI, Winapi.D3DCommon, Winapi.D3D11, Winapi.D3DCompiler,
-  PVDCalc.Types, PVDCalc.Materials, PVDCalc.BergReactive,
+  PVDCalc.Types, PVDCalc.Mask, PVDCalc.Materials, PVDCalc.BergReactive,
   PVDCalc.TargetBCA, PVDCalc.ScatteringZBL, PVDCalc.Geometry, PVDCalc.TransportMC;
 
 type
@@ -113,6 +113,38 @@ type
       SubstrateHitCounterIdx: UINT;
       SubstrateMotion: UINT;
       NumProbes: UINT;
+
+      NumMasks: UINT;
+      SequentialSourceFilter: UINT;
+      RecordMaskPackets: UINT;
+      MaxMaskPacketsPerSrc: UINT;
+
+      MaskPacketBaseOffset: UINT;
+      MaskCounterBaseWord: UINT;
+      GlobalSrcIdx: UINT;
+      MaskPad: UINT;
+    end;
+
+    TGpuMaskMetaRec = packed record
+      Mount: UINT;
+      SourceIndex: Integer;
+      Flags: UINT; // bit0=BlockOutside, bit1=TrackShutter, bit2=TrackHolder, bit3=RecordOnly, bit4=HasStaticPlane, bit5=ShutterOpenFlag
+      GridRes: UINT;
+      SdfOffset: UINT;
+      ZMm, ZOffsetMm, CenterXMm: Single;
+      CenterYMm, OuterRadiusMm, RotSin, RotCos: Single;
+      HalfExtentMm, InvCellSize, OriginX, OriginY: Single;
+      OriginZ, AxisUX, AxisUY, AxisUZ: Single;
+      AxisVX, AxisVY, AxisVZ, NormX: Single;
+      NormY, NormZ, Pad0, Pad1: Single;
+    end;
+
+    TGpuMaskPacketRec = packed record
+      SubX, SubY, WeightA: Single;
+      Meta: UINT;
+      PackedMaskIdx: UINT;
+      U0, U1, U2, U3: Single;
+      V0, V1, V2, V3: Single;
     end;
 
     TGpuProbeRec = packed record
@@ -376,6 +408,40 @@ const
         uint SubstrateHitCounterIdx;
         uint SubstrateMotion;
         uint NumProbes;
+
+        uint NumMasks;
+        uint SequentialSourceFilter;
+        uint RecordMaskPackets;
+        uint MaxMaskPacketsPerSrc;
+
+        uint MaskPacketBaseOffset;
+        uint MaskCounterBaseWord;
+        uint GlobalSrcIdx;
+        uint MaskPad;
+    };
+
+    struct TGpuMaskMeta
+    {
+        uint Mount;
+        int SourceIndex;
+        uint Flags;
+        uint GridRes;
+        uint SdfOffset;
+        float ZMm, ZOffsetMm, CenterXMm;
+        float CenterYMm, OuterRadiusMm, RotSin, RotCos;
+        float HalfExtentMm, InvCellSize, OriginX, OriginY;
+        float OriginZ, AxisUX, AxisUY, AxisUZ;
+        float AxisVX, AxisVY, AxisVZ, NormX;
+        float NormY, NormZ, Pad0, Pad1;
+    };
+
+    struct TGpuMaskPacket
+    {
+        float SubX, SubY, WeightA;
+        uint Meta;
+        uint PackedMaskIdx;
+        float U0, U1, U2, U3;
+        float V0, V1, V2, V3;
     };
 
     struct TGpuProbe
@@ -476,10 +542,13 @@ const
     StructuredBuffer<TGpuAngleKey>  ShutterTraj   : register(t9);
     StructuredBuffer<TGpuAngleKey>  HolderTraj    : register(t10);
     StructuredBuffer<TGpuProbe>     Probes        : register(t11);
+    StructuredBuffer<TGpuMaskMeta>  Masks         : register(t12);
+    StructuredBuffer<float>         MaskSdf       : register(t13);
 
     RWStructuredBuffer<uint>            GridAccum    : register(u0);
     RWStructuredBuffer<TGpuBladePacket> BladePackets : register(u1);
     RWStructuredBuffer<uint>            ProbeAccum   : register(u2);
+    RWStructuredBuffer<TGpuMaskPacket>  MaskPackets  : register(u3);
 
     static const float PI_F = 3.1415926535897932f;
     static const float TWO_PI_F = 6.2831853071795865f;
@@ -743,10 +812,36 @@ const
 
     struct TRayHit
     {
-        uint Kind; // 0=none, 1=substrate, 2=blade, 3=bladePlaneOpen, 4=other
+        uint Kind; // 0=none, 1=substrate, 2=blade, 3=bladePlaneOpen, 4=other, 5=mask, 6=maskPlaneRecord
         float Distance;
         float3 Pos;
+        int MaskIdx;
+        float MaskU;
+        float MaskV;
     };
+
+    bool SampleMaskOpen(TGpuMaskMeta mm, float u, float v)
+    {
+        if (u * u + v * v > mm.OuterRadiusMm * mm.OuterRadiusMm)
+            return ((mm.Flags & 1u) == 0u);
+        if (mm.GridRes == 0u)
+            return true;
+        float fx = clamp((u + mm.HalfExtentMm) * mm.InvCellSize - 0.5f, 0.0f, (float)(mm.GridRes - 1u));
+        float fy = clamp((v + mm.HalfExtentMm) * mm.InvCellSize - 0.5f, 0.0f, (float)(mm.GridRes - 1u));
+        uint ix0 = (uint)floor(fx);
+        uint iy0 = (uint)floor(fy);
+        uint ix1 = min(mm.GridRes - 1u, ix0 + 1u);
+        uint iy1 = min(mm.GridRes - 1u, iy0 + 1u);
+        float tx = fx - (float)ix0;
+        float ty = fy - (float)iy0;
+        float v00 = MaskSdf[mm.SdfOffset + iy0 * mm.GridRes + ix0];
+        float v10 = MaskSdf[mm.SdfOffset + iy0 * mm.GridRes + ix1];
+        float v01 = MaskSdf[mm.SdfOffset + iy1 * mm.GridRes + ix0];
+        float v11 = MaskSdf[mm.SdfOffset + iy1 * mm.GridRes + ix1];
+        float top = v00 + tx * (v10 - v00);
+        float bot = v01 + tx * (v11 - v01);
+        return (top + ty * (bot - top)) >= 0.0f;
+    }
 
     float2 WorldToSubLocal(float wx, float wy, float holderAngleRad)
     {
@@ -808,15 +903,21 @@ const
     }
 
     TRayHit TraceChamber(TGpuSource src, float3 orig, float3 dir, float bladeEdgeX, bool recordBladePlane,
-        float shutterAngleRad, float holderAngleRad)
+        float shutterAngleRad, float holderAngleRad, int ignoreMaskIdx)
     {
         TRayHit res;
         res.Kind = 0u;
         res.Distance = 1.0e30f;
         res.Pos = float3(0.0f, 0.0f, 0.0f);
+        res.MaskIdx = -1;
+        res.MaskU = 0.0f;
+        res.MaskV = 0.0f;
 
         float bestT = 1.0e30f;
         uint bestKind = 0u;
+        int bestMaskIdx = -1;
+        float bestMaskU = 0.0f;
+        float bestMaskV = 0.0f;
 
         if (dir.z < -DIR_EPS)
         {
@@ -893,6 +994,83 @@ const
                 {
                     bestT = t;
                     bestKind = 4u;
+                }
+            }
+        }
+
+        if (NumMasks > 0u)
+        {
+            [loop]
+            for (uint mi = 0u; mi < NumMasks; ++mi)
+            {
+                if ((int)mi == ignoreMaskIdx)
+                    continue;
+                TGpuMaskMeta mm = Masks[mi];
+                if (mm.Mount == 1u && SequentialSourceFilter != 0u && mm.SourceIndex != (int)GlobalSrcIdx)
+                    continue;
+                if (mm.Mount == 0u && ShutterModel == 0u && ShutterOpen == 0u)
+                    continue;
+
+                float3 mOrig = float3(mm.OriginX, mm.OriginY, mm.OriginZ);
+                float3 mAxU = float3(mm.AxisUX, mm.AxisUY, mm.AxisUZ);
+                float3 mAxV = float3(mm.AxisVX, mm.AxisVY, mm.AxisVZ);
+                float3 mNorm = float3(mm.NormX, mm.NormY, mm.NormZ);
+
+                if ((mm.Flags & 16u) == 0u)
+                {
+                    float ang = (mm.Mount == 0u) ? shutterAngleRad : holderAngleRad;
+                    float sA, cA;
+                    sincos(ang, sA, cA);
+                    if (mm.Mount == 0u)
+                    {
+                        mOrig = float3(CarouselOrbitRadiusMm * cA, CarouselOrbitRadiusMm * sA, ShutterZMm + mm.ZOffsetMm);
+                    }
+                    else
+                    {
+                        mOrig = float3(
+                            (CarouselOrbitRadiusMm + mm.CenterXMm) * cA - mm.CenterYMm * sA,
+                            (CarouselOrbitRadiusMm + mm.CenterXMm) * sA + mm.CenterYMm * cA,
+                            mm.ZMm);
+                    }
+                    float3 baseU = float3(cA, sA, 0.0f);
+                    float3 baseV = float3(-sA, cA, 0.0f);
+                    mAxU = baseU * mm.RotCos + baseV * mm.RotSin;
+                    mAxV = baseU * (-mm.RotSin) + baseV * mm.RotCos;
+                    mNorm = float3(0.0f, 0.0f, 1.0f);
+                }
+
+                float denom = dot(dir, mNorm);
+                if (abs(denom) <= DIR_EPS)
+                    continue;
+                float t = dot(mOrig - orig, mNorm) / denom;
+                if (t <= RAY_EPS_MM || t >= bestT)
+                    continue;
+                float3 mPt = (orig + t * dir) - mOrig;
+                float mu = dot(mPt, mAxU);
+                float mv = dot(mPt, mAxV);
+                bool recordOnly = ((mm.Flags & 8u) != 0u);
+                if (recordOnly)
+                {
+                    float r2 = mu * mu + mv * mv;
+                    if (r2 <= mm.OuterRadiusMm * mm.OuterRadiusMm || ((mm.Flags & 1u) != 0u))
+                    {
+                        bestT = t;
+                        bestKind = 6u;
+                        bestMaskIdx = (int)mi;
+                        bestMaskU = mu;
+                        bestMaskV = mv;
+                    }
+                }
+                else
+                {
+                    if (!SampleMaskOpen(mm, mu, mv))
+                    {
+                        bestT = t;
+                        bestKind = 5u;
+                        bestMaskIdx = (int)mi;
+                        bestMaskU = mu;
+                        bestMaskV = mv;
+                    }
                 }
             }
         }
@@ -1059,6 +1237,9 @@ const
             res.Kind = bestKind;
             res.Distance = bestT;
             res.Pos = orig + bestT * dir;
+            res.MaskIdx = bestMaskIdx;
+            res.MaskU = bestMaskU;
+            res.MaskV = bestMaskV;
         }
         return res;
     }
@@ -1222,6 +1403,11 @@ const
         bool recordedBlade = false;
         bool hitSubstrate = false;
         uint localCollisions = 0u;
+        uint crossCount = 0u;
+        uint packedMaskIdx = 0u;
+        int lastPassedMaskIdx = -1;
+        float crossU0 = 0.0f, crossU1 = 0.0f, crossU2 = 0.0f, crossU3 = 0.0f;
+        float crossV0 = 0.0f, crossV1 = 0.0f, crossV2 = 0.0f, crossV3 = 0.0f;
 
         float shutterAngleRad = ShutterAngleRad;
         float holderAngleRad = HolderAngleRad;
@@ -1241,12 +1427,32 @@ const
         if (HasGas == 0u)
         {
             [loop]
-            for (uint bounce = 0u; bounce < 4u; ++bounce)
+            for (uint bounce = 0u; bounce < 12u; ++bounce)
             {
                 bool recordBladeNow = (IsPass1 == 0u) && (RecordBladePackets != 0u) && (BladeEnabled != 0u) && (!recordedBlade);
                 float traceBladeX = recordBladeNow ? -1.0e30f : BladeEdgeXMm;
-                TRayHit hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow, shutterAngleRad, holderAngleRad);
-                if (hit.Kind == 3u)
+                TRayHit hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow, shutterAngleRad, holderAngleRad, lastPassedMaskIdx);
+                if (hit.Kind == 6u)
+                {
+                    if (crossCount < 4u)
+                    {
+                        uint shiftBits = crossCount * 8u;
+                        packedMaskIdx |= ((uint)(hit.MaskIdx & 0xFF) << shiftBits);
+                        if (crossCount == 0u) { crossU0 = hit.MaskU; crossV0 = hit.MaskV; }
+                        else if (crossCount == 1u) { crossU1 = hit.MaskU; crossV1 = hit.MaskV; }
+                        else if (crossCount == 2u) { crossU2 = hit.MaskU; crossV2 = hit.MaskV; }
+                        else { crossU3 = hit.MaskU; crossV3 = hit.MaskV; }
+                        crossCount += 1u;
+                    }
+                    else if (IsPass1 == 0u && RecordMaskPackets != 0u)
+                    {
+                        uint dummyOv = 0u;
+                        InterlockedAdd(GridAccum[MaskCounterBaseWord + SrcIdx * 3u + 2u], 1u, dummyOv);
+                    }
+                    pos = hit.Pos;
+                    lastPassedMaskIdx = hit.MaskIdx;
+                }
+                else if (hit.Kind == 3u)
                 {
                     recordedBlade = true;
                     if (ch.IsDepositingMetal != 0u &&
@@ -1312,7 +1518,7 @@ const
                 {
                     bool recordBladeNow = (IsPass1 == 0u) && (RecordBladePackets != 0u) && (BladeEnabled != 0u) && (!recordedBlade);
                     float traceBladeX = recordBladeNow ? -1.0e30f : BladeEdgeXMm;
-                    hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow, shutterAngleRad, holderAngleRad);
+                    hit = TraceChamber(src, pos, dir, traceBladeX, recordBladeNow, shutterAngleRad, holderAngleRad, lastPassedMaskIdx);
                     if (hit.Kind == 0u) { particleAlive = false; break; }
                     distToBound = hit.Distance;
                     needTrace = false;
@@ -1392,7 +1598,28 @@ const
 
                 if (stepDist >= distToBound)
                 {
-                    if (hit.Kind == 3u)
+                    if (hit.Kind == 6u)
+                    {
+                        if (crossCount < 4u)
+                        {
+                            uint shiftBits = crossCount * 8u;
+                            packedMaskIdx |= ((uint)(hit.MaskIdx & 0xFF) << shiftBits);
+                            if (crossCount == 0u) { crossU0 = hit.MaskU; crossV0 = hit.MaskV; }
+                            else if (crossCount == 1u) { crossU1 = hit.MaskU; crossV1 = hit.MaskV; }
+                            else if (crossCount == 2u) { crossU2 = hit.MaskU; crossV2 = hit.MaskV; }
+                            else { crossU3 = hit.MaskU; crossV3 = hit.MaskV; }
+                            crossCount += 1u;
+                        }
+                        else if (IsPass1 == 0u && RecordMaskPackets != 0u)
+                        {
+                            uint dummyOv = 0u;
+                            InterlockedAdd(GridAccum[MaskCounterBaseWord + SrcIdx * 3u + 2u], 1u, dummyOv);
+                        }
+                        pos = hit.Pos;
+                        lastPassedMaskIdx = hit.MaskIdx;
+                        needTrace = true;
+                    }
+                    else if (hit.Kind == 3u)
                     {
                         recordedBlade = true;
                         if (ch.IsDepositingMetal != 0u &&
@@ -1528,6 +1755,7 @@ const
                                 dir = vProj / vp;
                                 collisions += 1u;
                                 localCollisions += 1u;
+                                lastPassedMaskIdx = -1;
                                 needTrace = true;
                                 needRateUpdate = true;
                             }
@@ -1548,6 +1776,8 @@ const
         if (hitSubstrate)
         {
             float2 subLoc = WorldToSubLocal(pos.x, pos.y, holderAngleRad);
+            float preRotX = subLoc.x;
+            float preRotY = subLoc.y;
             float rotAngle = 0.0f;
             if (SubstrateMotion == 1u)
             {
@@ -1584,12 +1814,50 @@ const
                 AtomicAddScaledFloat(sumBase + 2u, w * polarRad, RngNextFloat(rng));
                 AtomicAddScaledFloat(sumBase + 3u, w * momFactor, RngNextFloat(rng));
 
+                float resputY = 0.0f;
                 if (IncludeResputtering != 0u)
                 {
-                    float resputY = ComputeYamamuraResputter(sp.AtomicNumberZ, massAmu,
+                    resputY = ComputeYamamuraResputter(sp.AtomicNumberZ, massAmu,
                         FilmZRef, FilmMassRef, FilmUsRef, energyEv, cosPol);
                     if (resputY > 0.0f)
                         AtomicAddScaledFloat(sumBase + 4u, w * resputY, RngNextFloat(rng));
+                }
+
+                if (RecordMaskPackets != 0u)
+                {
+                    float rawW = 0.0f;
+                    uint flagNonMetal = 0u;
+                    if (ch.IsDepositingMetal != 0u)
+                    {
+                        float factor = (IncludeResputtering != 0u) ? (1.0f - resputY) : 1.0f;
+                        rawW = factor * ch.BladeWeightBase;
+                    }
+                    else if (IncludeResputtering != 0u && resputY > 0.0f)
+                    {
+                        rawW = -resputY * w;
+                        flagNonMetal = 1u;
+                    }
+
+                    if (ch.IsDepositingMetal != 0u || rawW != 0.0f)
+                    {
+                        uint cntBase = MaskCounterBaseWord + SrcIdx * 3u;
+                        uint dummyHit = 0u;
+                        InterlockedAdd(GridAccum[cntBase + 1u], 1u, dummyHit);
+                        uint slotIdx = 0u;
+                        InterlockedAdd(GridAccum[cntBase + 0u], 1u, slotIdx);
+                        if (slotIdx < MaxMaskPacketsPerSrc)
+                        {
+                            TGpuMaskPacket mp;
+                            mp.SubX = preRotX;
+                            mp.SubY = preRotY;
+                            mp.WeightA = rawW;
+                            mp.Meta = (GlobalSrcIdx & 0xFFFFu) | ((crossCount & 0xFFu) << 16u) | (flagNonMetal << 24u);
+                            mp.PackedMaskIdx = packedMaskIdx;
+                            mp.U0 = crossU0; mp.U1 = crossU1; mp.U2 = crossU2; mp.U3 = crossU3;
+                            mp.V0 = crossV0; mp.V1 = crossV1; mp.V2 = crossV2; mp.V3 = crossV3;
+                            MaskPackets[MaskPacketBaseOffset + slotIdx] = mp;
+                        }
+                    }
                 }
 
                 if (NumProbes > 0u)
@@ -2689,11 +2957,21 @@ var
   ZeroAccum: TArray<UInt32>;
   GridAccumBuf, GridAccumStage, BladePacketsBuf, BladePacketsStage: ID3D11Buffer;
   GridAccumUAV, BladePacketsUAV: ID3D11UnorderedAccessView;
+  MasksBuf, MaskSdfBuf, MaskPacketsBuf, MaskPacketsStage: ID3D11Buffer;
+  MasksSRV, MaskSdfSRV: ID3D11ShaderResourceView;
+  MaskPacketsUAV: ID3D11UnorderedAccessView;
+  MaskMetaRecs: TArray<TGpuMaskMetaRec>;
+  MaskSdfFlat: TArray<Single>;
+  MaskPktHost: TArray<TGpuMaskPacketRec>;
+  NumMasksCompiled, MaskCounterBaseWord, MaxMaskPacketsPerSrc, TotalMaskPacketsCap: Integer;
+  SdfCursor, MaskFlags, MaskSrcCnt, MaskRecCnt, MaskHitTot, MaskOvTot, MaskOutOffset: Integer;
+  MaskWeightScale, NonMetalVolMm2, MaskRescale: Double;
+  MaskPktOut: TMaskHitPacket;
 
   ParamsCB: TParamsCB;
   CBDesc: TD3D11_BUFFER_DESC;
-  SRVs: array[0..11] of ID3D11ShaderResourceView;
-  UAVs: array[0..2] of ID3D11UnorderedAccessView;
+  SRVs: array[0..13] of ID3D11ShaderResourceView;
+  UAVs: array[0..3] of ID3D11UnorderedAccessView;
   NoCI: ID3D11ClassInstance;
   MaxBladePackets: Int64;
   SeedBatch: UInt64;
@@ -2751,6 +3029,8 @@ var
         Continue;
       end;
       ParamsCB.SrcIdx := UINT(SrcI);
+      ParamsCB.GlobalSrcIdx := UINT(BatchStart + SrcI);
+      ParamsCB.MaskPacketBaseOffset := UINT(SrcI * MaxMaskPacketsPerSrc);
       POff := 0;
       while POff < AParticleCount do
       begin
@@ -2934,7 +3214,7 @@ begin
   SetLength(AccThetaOWeighted, NumCells);
   SetLength(AccThetaNWeighted, NumCells);
 
-  if AConfig.RecordBladePackets then
+  if AConfig.RecordBladePackets or AConfig.RecordMaskPackets then
   begin
     SetLength(CellHasFactor, NumCells);
     SetLength(CellThetaM, NumCells);
@@ -3304,6 +3584,8 @@ begin
     TruncatedSlot64 := SubstrateHitSlot64 + 2;
     EnergyLossSlotBase64 := Int64(NumCells) * GridStride64 + 4;
     GridAccumWordCount64 := (EnergyLossSlotBase64 + Int64(2 * NUM_Z_SLICES)) * 2;
+    MaskCounterBaseWord := Integer(GridAccumWordCount64);
+    GridAccumWordCount64 := GridAccumWordCount64 + Int64(NumBatchSrc) * 3;
     GridAccumBytes64 := GridAccumWordCount64 * SizeOf(UInt32);
     if (GridAccumWordCount64 <= 0) or (GridAccumWordCount64 > High(Integer)) or
        (GridAccumBytes64 > MAX_BUFFER_BYTES) then
@@ -3322,6 +3604,106 @@ begin
       D3D11_BIND_UNORDERED_ACCESS, @ZeroAccum[0]);
     GridAccumStage := CreateStagingBuffer(UINT(GridAccumBytes64));
     Check(FDev.CreateUnorderedAccessView(GridAccumBuf, nil, GridAccumUAV), 'UAV(gridaccum)');
+
+    if AConfig.RecordMaskPackets and (NumMasksCompiled > 0) and (MaskPacketsStage <> nil) then
+    begin
+      for J := 0 to NumBatchSrc - 1 do
+      begin
+        MaskSrcCnt := Integer(AccumHost[MaskCounterBaseWord + J * 3 + 0]);
+        MaskHitTot := Integer(AccumHost[MaskCounterBaseWord + J * 3 + 1]);
+        MaskOvTot := Integer(AccumHost[MaskCounterBaseWord + J * 3 + 2]);
+        Result.MaskPacketTotalDepositHits := Result.MaskPacketTotalDepositHits + MaskHitTot;
+        Result.MaskCrossingOverflowCount := Result.MaskCrossingOverflowCount + MaskOvTot;
+        MaskRecCnt := Min(MaskSrcCnt, MaxMaskPacketsPerSrc);
+        if MaskRecCnt <= 0 then
+          Continue;
+        if MaskHitTot > MaskRecCnt then
+          MaskRescale := Double(MaskHitTot) / Double(MaskRecCnt)
+        else
+          MaskRescale := 1.0;
+
+        FillChar(Box, SizeOf(Box), 0);
+        Box.left := UINT(J * MaxMaskPacketsPerSrc * SizeOf(TGpuMaskPacketRec));
+        Box.right := UINT((J * MaxMaskPacketsPerSrc + MaskRecCnt) * SizeOf(TGpuMaskPacketRec));
+        Box.bottom := 1;
+        Box.back := 1;
+        FCtx.CopySubresourceRegion(MaskPacketsStage, 0, 0, 0, 0, MaskPacketsBuf, 0, @Box);
+        Check(FCtx.Map(MaskPacketsStage, 0, D3D11_MAP_READ, 0, Mapped), 'Map(maskpackets)');
+        try
+          SetLength(MaskPktHost, MaskRecCnt);
+          Move(Mapped.pData^, MaskPktHost[0], MaskRecCnt * SizeOf(TGpuMaskPacketRec));
+        finally
+          FCtx.Unmap(MaskPacketsStage, 0);
+        end;
+
+        if SumFactorWeight > 0.0 then
+        begin
+          MeanThetaM := SumThetaM / SumFactorWeight;
+          MeanThetaO := SumThetaO / SumFactorWeight;
+          MeanThetaN := SumThetaN / SumFactorWeight;
+        end
+        else
+        begin
+          MeanThetaM := 1.0;
+          MeanThetaO := 0.0;
+          MeanThetaN := 0.0;
+        end;
+
+        NonMetalVolMm2 := (MaxBatchRate / AConfig.NumParticles) * DepTimeSec *
+          (BatchSources[J].VmMetalCm3Mol / AVOGADRO) * 1.0e10;
+        MaskOutOffset := Length(Result.MaskPackets);
+        SetLength(Result.MaskPackets, MaskOutOffset + MaskRecCnt);
+        for K := 0 to MaskRecCnt - 1 do
+        begin
+          MaskPktOut := Default(TMaskHitPacket);
+          MaskPktOut.SubX := MaskPktHost[K].SubX;
+          MaskPktOut.SubY := MaskPktHost[K].SubY;
+          MaskPktOut.Meta := MaskPktHost[K].Meta;
+          MaskPktOut.PackedMaskIdx := MaskPktHost[K].PackedMaskIdx;
+          MaskPktOut.U[0] := MaskPktHost[K].U0; MaskPktOut.U[1] := MaskPktHost[K].U1;
+          MaskPktOut.U[2] := MaskPktHost[K].U2; MaskPktOut.U[3] := MaskPktHost[K].U3;
+          MaskPktOut.V[0] := MaskPktHost[K].V0; MaskPktOut.V[1] := MaskPktHost[K].V1;
+          MaskPktOut.V[2] := MaskPktHost[K].V2; MaskPktOut.V[3] := MaskPktHost[K].V3;
+
+          if ((MaskPktHost[K].Meta shr 24) and $FF) = 0 then
+          begin
+            XSub := Double(MaskPktHost[K].SubX);
+            YSub := Double(MaskPktHost[K].SubY);
+            LocThetaM := MeanThetaM;
+            LocThetaO := MeanThetaO;
+            LocThetaN := MeanThetaN;
+            if (XSub >= -HalfWx) and (XSub <= HalfWx) and (YSub >= -HalfWy) and (YSub <= HalfWy) then
+            begin
+              Ix := Floor((XSub + HalfWx) * InvDx);
+              Iy := Floor((YSub + HalfWy) * InvDy);
+              if Ix >= GridNx then Ix := GridNx - 1;
+              if Iy >= GridNy then Iy := GridNy - 1;
+              if (Ix >= 0) and (Iy >= 0) and CellHasFactor[Iy * GridNx + Ix] then
+              begin
+                LocThetaM := CellThetaM[Iy * GridNx + Ix];
+                LocThetaO := CellThetaO[Iy * GridNx + Ix];
+                LocThetaN := CellThetaN[Iy * GridNx + Ix];
+              end;
+            end;
+            if BatchSources[J].VmMetalCm3Mol > 0.0 then
+            begin
+              VmEff := LocThetaM * BatchSources[J].VmMetalCm3Mol +
+                LocThetaO * BatchSources[J].VmOxideCm3Mol +
+                LocThetaN * BatchSources[J].VmNitrideCm3Mol;
+              PacketFactor := VmEff / BatchSources[J].VmMetalCm3Mol;
+            end
+            else
+              PacketFactor := 1.0;
+            MaskWeightScale := PacketFactor * InvCellArea * MaskRescale;
+          end
+          else
+            MaskWeightScale := NonMetalVolMm2 * InvCellArea * MaskRescale;
+
+          MaskPktOut.WeightA := Single(Double(MaskPktHost[K].WeightA) * MaskWeightScale);
+          Result.MaskPackets[MaskOutOffset + K] := MaskPktOut;
+        end;
+      end;
+    end;
 
     if AConfig.RecordBladePackets and AConfig.Geometry.BladeEnabled then
     begin
@@ -3343,6 +3725,102 @@ begin
       BladePacketsStage := nil;
     end;
     Check(FDev.CreateUnorderedAccessView(BladePacketsBuf, nil, BladePacketsUAV), 'UAV(bladepackets)');
+
+    NumMasksCompiled := Length(AConfig.Geometry.Masks);
+    if NumMasksCompiled > MAX_COMPILED_MASKS then
+      NumMasksCompiled := MAX_COMPILED_MASKS;
+    SetLength(MaskMetaRecs, Max(1, NumMasksCompiled));
+    if NumMasksCompiled = 0 then
+    begin
+      MaskMetaRecs[0] := Default(TGpuMaskMetaRec);
+      SetLength(MaskSdfFlat, 1);
+      MaskSdfFlat[0] := 1.0;
+    end
+    else
+    begin
+      SdfCursor := 0;
+      for I := 0 to NumMasksCompiled - 1 do
+        SdfCursor := SdfCursor + Max(0, Length(AConfig.Geometry.Masks[I].Sdf));
+      SetLength(MaskSdfFlat, Max(1, SdfCursor));
+      SdfCursor := 0;
+      for I := 0 to NumMasksCompiled - 1 do
+      begin
+        MaskMetaRecs[I] := Default(TGpuMaskMetaRec);
+        MaskMetaRecs[I].Mount := UINT(Ord(AConfig.Geometry.Masks[I].Mount));
+        MaskMetaRecs[I].SourceIndex := AConfig.Geometry.Masks[I].SourceIndex;
+        MaskFlags := 0;
+        if AConfig.Geometry.Masks[I].BlockOutsideOuterRadius then MaskFlags := MaskFlags or 1;
+        if AConfig.Geometry.Masks[I].TrackShutterAngle then MaskFlags := MaskFlags or 2;
+        if AConfig.Geometry.Masks[I].TrackHolderOrbit then MaskFlags := MaskFlags or 4;
+        if AConfig.Geometry.Masks[I].RecordOnly then MaskFlags := MaskFlags or 8;
+        if AConfig.Geometry.Masks[I].HasStaticPlane then MaskFlags := MaskFlags or 16;
+        if AConfig.Geometry.ShutterOpen then MaskFlags := MaskFlags or 32;
+        MaskMetaRecs[I].Flags := UINT(MaskFlags);
+        MaskMetaRecs[I].GridRes := UINT(AConfig.Geometry.Masks[I].GridRes);
+        MaskMetaRecs[I].SdfOffset := UINT(SdfCursor);
+        MaskMetaRecs[I].ZMm := Single(AConfig.Geometry.Masks[I].ZMm);
+        MaskMetaRecs[I].ZOffsetMm := Single(AConfig.Geometry.Masks[I].ZOffsetMm);
+        MaskMetaRecs[I].CenterXMm := Single(AConfig.Geometry.Masks[I].CenterXMm);
+        MaskMetaRecs[I].CenterYMm := Single(AConfig.Geometry.Masks[I].CenterYMm);
+        MaskMetaRecs[I].OuterRadiusMm := Single(AConfig.Geometry.Masks[I].OuterRadiusMm);
+        MaskMetaRecs[I].RotSin := Single(Sin(AConfig.Geometry.Masks[I].RotationRad));
+        MaskMetaRecs[I].RotCos := Single(Cos(AConfig.Geometry.Masks[I].RotationRad));
+        MaskMetaRecs[I].HalfExtentMm := Single(AConfig.Geometry.Masks[I].HalfExtentMm);
+        MaskMetaRecs[I].InvCellSize := Single(AConfig.Geometry.Masks[I].InvCellSize);
+        MaskMetaRecs[I].OriginX := Single(AConfig.Geometry.Masks[I].PlaneOrigin.X);
+        MaskMetaRecs[I].OriginY := Single(AConfig.Geometry.Masks[I].PlaneOrigin.Y);
+        MaskMetaRecs[I].OriginZ := Single(AConfig.Geometry.Masks[I].PlaneOrigin.Z);
+        MaskMetaRecs[I].AxisUX := Single(AConfig.Geometry.Masks[I].AxisU.X);
+        MaskMetaRecs[I].AxisUY := Single(AConfig.Geometry.Masks[I].AxisU.Y);
+        MaskMetaRecs[I].AxisUZ := Single(AConfig.Geometry.Masks[I].AxisU.Z);
+        MaskMetaRecs[I].AxisVX := Single(AConfig.Geometry.Masks[I].AxisV.X);
+        MaskMetaRecs[I].AxisVY := Single(AConfig.Geometry.Masks[I].AxisV.Y);
+        MaskMetaRecs[I].AxisVZ := Single(AConfig.Geometry.Masks[I].AxisV.Z);
+        MaskMetaRecs[I].NormX := Single(AConfig.Geometry.Masks[I].PlaneNormal.X);
+        MaskMetaRecs[I].NormY := Single(AConfig.Geometry.Masks[I].PlaneNormal.Y);
+        MaskMetaRecs[I].NormZ := Single(AConfig.Geometry.Masks[I].PlaneNormal.Z);
+        if Length(AConfig.Geometry.Masks[I].Sdf) > 0 then
+        begin
+          Move(AConfig.Geometry.Masks[I].Sdf[0], MaskSdfFlat[SdfCursor],
+            Length(AConfig.Geometry.Masks[I].Sdf) * SizeOf(Single));
+          Inc(SdfCursor, Length(AConfig.Geometry.Masks[I].Sdf));
+        end;
+      end;
+    end;
+    MasksBuf := CreateStructuredBuffer(SizeOf(TGpuMaskMetaRec), UINT(Length(MaskMetaRecs)),
+      D3D11_BIND_SHADER_RESOURCE, @MaskMetaRecs[0]);
+    Check(FDev.CreateShaderResourceView(MasksBuf, nil, MasksSRV), 'SRV(masks)');
+    MaskSdfBuf := CreateStructuredBuffer(SizeOf(Single), UINT(Length(MaskSdfFlat)),
+      D3D11_BIND_SHADER_RESOURCE, @MaskSdfFlat[0]);
+    Check(FDev.CreateShaderResourceView(MaskSdfBuf, nil, MaskSdfSRV), 'SRV(masksdf)');
+
+    if AConfig.RecordMaskPackets and (NumMasksCompiled > 0) then
+    begin
+      if AConfig.MaxMaskPackets > 0 then
+        TotalMaskPacketsCap := AConfig.MaxMaskPackets
+      else
+        TotalMaskPacketsCap := DEFAULT_MAX_MASK_PACKETS;
+      MaxMaskPacketsPerSrc := Max(1024, TotalMaskPacketsCap div Max(1, NumBatchSrc));
+      TotalMaskPacketsCap := MaxMaskPacketsPerSrc * NumBatchSrc;
+      if Int64(TotalMaskPacketsCap) * SizeOf(TGpuMaskPacketRec) > MAX_BUFFER_BYTES then
+      begin
+        MaxMaskPacketsPerSrc := Integer((MAX_BUFFER_BYTES div SizeOf(TGpuMaskPacketRec)) div Max(1, NumBatchSrc));
+        TotalMaskPacketsCap := MaxMaskPacketsPerSrc * NumBatchSrc;
+      end;
+      MaskPacketsBuf := CreateStructuredBuffer(SizeOf(TGpuMaskPacketRec), UINT(TotalMaskPacketsCap),
+        D3D11_BIND_UNORDERED_ACCESS, nil);
+      MaskPacketsStage := CreateStagingBuffer(UINT(TotalMaskPacketsCap * SizeOf(TGpuMaskPacketRec)),
+        SizeOf(TGpuMaskPacketRec));
+    end
+    else
+    begin
+      MaxMaskPacketsPerSrc := 0;
+      TotalMaskPacketsCap := 0;
+      MaskPacketsBuf := CreateStructuredBuffer(SizeOf(TGpuMaskPacketRec), 0,
+        D3D11_BIND_UNORDERED_ACCESS, nil);
+      MaskPacketsStage := nil;
+    end;
+    Check(FDev.CreateUnorderedAccessView(MaskPacketsBuf, nil, MaskPacketsUAV), 'UAV(maskpackets)');
 
     TopZMm := AConfig.Geometry.ChamberHeightMm;
     if TopZMm <= 0.0 then
@@ -3517,6 +3995,14 @@ begin
     ParamsCB.SubstrateHitCounterIdx := UINT(SubstrateHitSlot);
     ParamsCB.SubstrateMotion := UINT(Ord(AConfig.SubstrateMotion));
     ParamsCB.NumProbes := UINT(NumProbes);
+    ParamsCB.NumMasks := UINT(NumMasksCompiled);
+    ParamsCB.SequentialSourceFilter := UINT(Ord(AConfig.SourceMode = srmSequential));
+    ParamsCB.RecordMaskPackets := UINT(Ord(AConfig.RecordMaskPackets and (NumMasksCompiled > 0)));
+    ParamsCB.MaxMaskPacketsPerSrc := UINT(MaxMaskPacketsPerSrc);
+    ParamsCB.MaskPacketBaseOffset := 0;
+    ParamsCB.MaskCounterBaseWord := UINT(MaskCounterBaseWord);
+    ParamsCB.GlobalSrcIdx := UINT(BatchStart);
+    ParamsCB.MaskPad := 0;
 
     if (NumProbes > 0) and (BatchIdx > 0) then
       FCtx.UpdateSubresource(ProbeAccumBuf, 0, nil, @ZeroProbeAccum[0], 0, 0);
@@ -3533,9 +4019,12 @@ begin
     SRVs[9] := ShutterTrajSRV;
     SRVs[10] := HolderTrajSRV;
     SRVs[11] := ProbesSRV;
+    SRVs[12] := MasksSRV;
+    SRVs[13] := MaskSdfSRV;
     UAVs[0] := GridAccumUAV;
     UAVs[1] := BladePacketsUAV;
     UAVs[2] := ProbeAccumUAV;
+    UAVs[3] := MaskPacketsUAV;
     try
 
     NoCI := nil;
@@ -3731,7 +4220,7 @@ begin
       UseAzimuthal := True;
       StaticTargetHits := 0.0;
     end
-    else if AConfig.Geometry.BladeEnabled or (EstBatchHits <= 0.0) then
+    else if AConfig.Geometry.BladeEnabled or (Length(AConfig.Geometry.Masks) > 0) or (EstBatchHits <= 0.0) then
     begin
       UseAzimuthal := False;
       StaticTargetHits := 0.0;
@@ -3830,7 +4319,7 @@ begin
 
     for I := 0 to NumCells - 1 do
     begin
-      if AConfig.RecordBladePackets then
+      if AConfig.RecordBladePackets or AConfig.RecordMaskPackets then
         CellHasFactor[I] := False;
       SumFluxAll[I] := SumFluxAll[I] + BatchSumFlux[I];
       SumEnergyFlux[I] := SumEnergyFlux[I] + BatchSumEnergy[I];
@@ -3916,7 +4405,7 @@ begin
         AccThetaOWeighted[I] := AccThetaOWeighted[I] + ThetaO * BatchMetalTot;
         AccThetaNWeighted[I] := AccThetaNWeighted[I] + ThetaN * BatchMetalTot;
 
-        if AConfig.RecordBladePackets then
+        if AConfig.RecordBladePackets or AConfig.RecordMaskPackets then
         begin
           CellHasFactor[I] := True;
           CellThetaM[I] := ThetaM;
@@ -3928,6 +4417,106 @@ begin
           SumThetaO := SumThetaO + ThetaO * BatchMetalTot;
           SumThetaN := SumThetaN + ThetaN * BatchMetalTot;
           SumScaleNet := SumScaleNet + ScaleNet * BatchMetalTot;
+        end;
+      end;
+    end;
+
+    if AConfig.RecordMaskPackets and (NumMasksCompiled > 0) and (MaskPacketsStage <> nil) then
+    begin
+      for J := 0 to NumBatchSrc - 1 do
+      begin
+        MaskSrcCnt := Integer(AccumHost[MaskCounterBaseWord + J * 3 + 0]);
+        MaskHitTot := Integer(AccumHost[MaskCounterBaseWord + J * 3 + 1]);
+        MaskOvTot := Integer(AccumHost[MaskCounterBaseWord + J * 3 + 2]);
+        Result.MaskPacketTotalDepositHits := Result.MaskPacketTotalDepositHits + MaskHitTot;
+        Result.MaskCrossingOverflowCount := Result.MaskCrossingOverflowCount + MaskOvTot;
+        MaskRecCnt := Min(MaskSrcCnt, MaxMaskPacketsPerSrc);
+        if MaskRecCnt <= 0 then
+          Continue;
+        if MaskHitTot > MaskRecCnt then
+          MaskRescale := Double(MaskHitTot) / Double(MaskRecCnt)
+        else
+          MaskRescale := 1.0;
+
+        FillChar(Box, SizeOf(Box), 0);
+        Box.left := UINT(J * MaxMaskPacketsPerSrc * SizeOf(TGpuMaskPacketRec));
+        Box.right := UINT((J * MaxMaskPacketsPerSrc + MaskRecCnt) * SizeOf(TGpuMaskPacketRec));
+        Box.bottom := 1;
+        Box.back := 1;
+        FCtx.CopySubresourceRegion(MaskPacketsStage, 0, 0, 0, 0, MaskPacketsBuf, 0, @Box);
+        Check(FCtx.Map(MaskPacketsStage, 0, D3D11_MAP_READ, 0, Mapped), 'Map(maskpackets)');
+        try
+          SetLength(MaskPktHost, MaskRecCnt);
+          Move(Mapped.pData^, MaskPktHost[0], MaskRecCnt * SizeOf(TGpuMaskPacketRec));
+        finally
+          FCtx.Unmap(MaskPacketsStage, 0);
+        end;
+
+        if SumFactorWeight > 0.0 then
+        begin
+          MeanThetaM := SumThetaM / SumFactorWeight;
+          MeanThetaO := SumThetaO / SumFactorWeight;
+          MeanThetaN := SumThetaN / SumFactorWeight;
+        end
+        else
+        begin
+          MeanThetaM := 1.0;
+          MeanThetaO := 0.0;
+          MeanThetaN := 0.0;
+        end;
+
+        NonMetalVolMm2 := (MaxBatchRate / AConfig.NumParticles) * DepTimeSec *
+          (BatchSources[J].VmMetalCm3Mol / AVOGADRO) * 1.0e10;
+        MaskOutOffset := Length(Result.MaskPackets);
+        SetLength(Result.MaskPackets, MaskOutOffset + MaskRecCnt);
+        for K := 0 to MaskRecCnt - 1 do
+        begin
+          MaskPktOut := Default(TMaskHitPacket);
+          MaskPktOut.SubX := MaskPktHost[K].SubX;
+          MaskPktOut.SubY := MaskPktHost[K].SubY;
+          MaskPktOut.Meta := MaskPktHost[K].Meta;
+          MaskPktOut.PackedMaskIdx := MaskPktHost[K].PackedMaskIdx;
+          MaskPktOut.U[0] := MaskPktHost[K].U0; MaskPktOut.U[1] := MaskPktHost[K].U1;
+          MaskPktOut.U[2] := MaskPktHost[K].U2; MaskPktOut.U[3] := MaskPktHost[K].U3;
+          MaskPktOut.V[0] := MaskPktHost[K].V0; MaskPktOut.V[1] := MaskPktHost[K].V1;
+          MaskPktOut.V[2] := MaskPktHost[K].V2; MaskPktOut.V[3] := MaskPktHost[K].V3;
+
+          if ((MaskPktHost[K].Meta shr 24) and $FF) = 0 then
+          begin
+            XSub := Double(MaskPktHost[K].SubX);
+            YSub := Double(MaskPktHost[K].SubY);
+            LocThetaM := MeanThetaM;
+            LocThetaO := MeanThetaO;
+            LocThetaN := MeanThetaN;
+            if (XSub >= -HalfWx) and (XSub <= HalfWx) and (YSub >= -HalfWy) and (YSub <= HalfWy) then
+            begin
+              Ix := Floor((XSub + HalfWx) * InvDx);
+              Iy := Floor((YSub + HalfWy) * InvDy);
+              if Ix >= GridNx then Ix := GridNx - 1;
+              if Iy >= GridNy then Iy := GridNy - 1;
+              if (Ix >= 0) and (Iy >= 0) and CellHasFactor[Iy * GridNx + Ix] then
+              begin
+                LocThetaM := CellThetaM[Iy * GridNx + Ix];
+                LocThetaO := CellThetaO[Iy * GridNx + Ix];
+                LocThetaN := CellThetaN[Iy * GridNx + Ix];
+              end;
+            end;
+            if BatchSources[J].VmMetalCm3Mol > 0.0 then
+            begin
+              VmEff := LocThetaM * BatchSources[J].VmMetalCm3Mol +
+                LocThetaO * BatchSources[J].VmOxideCm3Mol +
+                LocThetaN * BatchSources[J].VmNitrideCm3Mol;
+              PacketFactor := VmEff / BatchSources[J].VmMetalCm3Mol;
+            end
+            else
+              PacketFactor := 1.0;
+            MaskWeightScale := PacketFactor * InvCellArea * MaskRescale;
+          end
+          else
+            MaskWeightScale := NonMetalVolMm2 * InvCellArea * MaskRescale;
+
+          MaskPktOut.WeightA := Single(Double(MaskPktHost[K].WeightA) * MaskWeightScale);
+          Result.MaskPackets[MaskOutOffset + K] := MaskPktOut;
         end;
       end;
     end;
@@ -4075,6 +4664,13 @@ begin
       GridAccumStage := nil;
       BladePacketsBuf := nil;
       BladePacketsStage := nil;
+      MasksSRV := nil;
+      MaskSdfSRV := nil;
+      MaskPacketsUAV := nil;
+      MasksBuf := nil;
+      MaskSdfBuf := nil;
+      MaskPacketsBuf := nil;
+      MaskPacketsStage := nil;
     end;
   end;
 
