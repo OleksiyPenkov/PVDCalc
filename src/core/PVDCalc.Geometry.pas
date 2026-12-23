@@ -4,7 +4,8 @@ interface
 
 uses
   System.SysUtils, System.Math,
-  PVDCalc.Types;
+  PVDCalc.Types,
+  PVDCalc.Mask;
 
 type
   TSourcePose = record
@@ -46,6 +47,8 @@ type
     BladeEnabled: Boolean;
     BladeGapZMm: Double;
     BladeEdgeXMm: Double;
+    Masks: TArray<TCompiledMask>;
+    SequentialSourceFilter: Boolean;
   end;
 
   TBladeTrajectory = record
@@ -59,12 +62,16 @@ type
   end;
 
   TGeometryHitKind = (ghNone, ghSubstrate, ghBlade, ghBladePlaneOpen,
-    ghChimney, ghShutter, ghChamberWall, ghChamberTop);
+    ghChimney, ghShutter, ghChamberWall, ghChamberTop,
+    ghMask, ghMaskPlaneRecord);
 
   TGeometryHit = record
     Kind: TGeometryHitKind;
     DistanceMm: Double;
     PosMm: TVec3;
+    MaskIndex: Integer;
+    MaskU: Double;
+    MaskV: Double;
   end;
 
 function TransformLocalToWorldPos(const APose: TSourcePose; const ALocalPos: TVec3): TVec3;
@@ -75,11 +82,20 @@ procedure ResolveSourceChimney(const AGeom: TChamberGeometry; const APose: TSour
   out AEnabled: Boolean; out ARadiusMm, AHeightMm, ABottomZMm: Double);
 procedure WorldToSubstrateLocalXY(const AGeom: TChamberGeometry;
   AWorldX, AWorldY, AHolderAngleRad: Double; out ALocalX, ALocalY: Double);
+function ResolveCompiledMaskPlane(const AGeom: TChamberGeometry;
+  const AAllSources: TArray<TSourcePose>; const AMask: TCompiledMask;
+  AShutterAngleRad, AHolderAngleRad: Double;
+  out AOrigin, AAxisU, AAxisV, ANormal: TVec3): Boolean;
+function CompileMasksForGeometry(const AGeom: TChamberGeometry;
+  const AAllSources: TArray<TSourcePose>; const AMasks: TArray<TMaskSpec>;
+  const ARecordOnlyIndices: TArray<Integer> = nil): TArray<TCompiledMask>;
 function TraceRayChamberEx(const AGeom: TChamberGeometry; const ASourcePose: TSourcePose;
   const AAllSources: TArray<TSourcePose>; const AOriginMm, ADirUnit: TVec3;
   ABladeEdgeXMm: Double; ARecordBladePlane: Boolean;
   AShutterAngleRad, AHolderAngleRad: Double;
-  ARotateSubstrate: Boolean = False): TGeometryHit;
+  ARotateSubstrate: Boolean = False;
+  AActiveSourceIdx: Integer = -1;
+  AIgnoreMaskIdx: Integer = -1): TGeometryHit;
 function TraceRayChamber(const AGeom: TChamberGeometry; const ASourcePose: TSourcePose;
   const AOriginMm, ADirUnit: TVec3; ABladeEdgeXMm: Double; ARecordBladePlane: Boolean): TGeometryHit;
 
@@ -242,23 +258,193 @@ begin
   end;
 end;
 
+function ResolveCompiledMaskPlane(const AGeom: TChamberGeometry;
+  const AAllSources: TArray<TSourcePose>; const AMask: TCompiledMask;
+  AShutterAngleRad, AHolderAngleRad: Double;
+  out AOrigin, AAxisU, AAxisV, ANormal: TVec3): Boolean;
+var
+  Ex, Ey, Ez, RotU, RotV: TVec3;
+  CosR, SinR, Phi, ChimR, ChimH, ChimBotZ, ZVal, ZLoc: Double;
+  SrcPose: TSourcePose;
+  ChimEn: Boolean;
+begin
+  Result := False;
+  AOrigin := TVec3.Create(0.0, 0.0, 0.0);
+  AAxisU := TVec3.Create(1.0, 0.0, 0.0);
+  AAxisV := TVec3.Create(0.0, 1.0, 0.0);
+  ANormal := TVec3.Create(0.0, 0.0, 1.0);
+
+  case AMask.Mount of
+    mmShutter:
+      begin
+        if AGeom.ShutterZMm <= 0.0 then
+          Exit(False);
+        ZVal := AGeom.ShutterZMm + AMask.ZOffsetMm;
+        ANormal := TVec3.Create(0.0, 0.0, 1.0);
+        if AGeom.ShutterModel = shmRotaryAperture then
+        begin
+          CosR := Cos(AShutterAngleRad);
+          SinR := Sin(AShutterAngleRad);
+          AOrigin := TVec3.Create(
+            AGeom.CarouselOrbitRadiusMm * CosR,
+            AGeom.CarouselOrbitRadiusMm * SinR,
+            ZVal);
+          AAxisU := TVec3.Create(CosR, SinR, 0.0);
+          AAxisV := TVec3.Create(-SinR, CosR, 0.0);
+        end
+        else
+        begin
+          AOrigin := TVec3.Create(AMask.CenterXMm, AMask.CenterYMm, ZVal);
+          AAxisU := TVec3.Create(1.0, 0.0, 0.0);
+          AAxisV := TVec3.Create(0.0, 1.0, 0.0);
+        end;
+        Result := True;
+      end;
+
+    mmSourceChimney:
+      begin
+        if (AMask.SourceIndex < 0) or (AMask.SourceIndex > High(AAllSources)) then
+          Exit(False);
+        SrcPose := AAllSources[AMask.SourceIndex];
+        ResolveSourceChimney(AGeom, SrcPose, ChimEn, ChimR, ChimH, ChimBotZ);
+        if ChimBotZ > 0.0 then
+        begin
+          ZVal := ChimBotZ + AMask.ZOffsetMm;
+          AOrigin := TVec3.Create(SrcPose.CenterXMm, SrcPose.CenterYMm, ZVal);
+          ANormal := TVec3.Create(0.0, 0.0, 1.0);
+          if AGeom.CarouselEnabled and (Hypot(SrcPose.CenterXMm, SrcPose.CenterYMm) > 1.0e-6) then
+          begin
+            Phi := ArcTan2(SrcPose.CenterYMm, SrcPose.CenterXMm);
+            AAxisU := TVec3.Create(Cos(Phi), Sin(Phi), 0.0);
+            AAxisV := TVec3.Create(-Sin(Phi), Cos(Phi), 0.0);
+          end
+          else
+          begin
+            AAxisU := TVec3.Create(1.0, 0.0, 0.0);
+            AAxisV := TVec3.Create(0.0, 1.0, 0.0);
+          end;
+        end
+        else
+        begin
+          BuildSourceBasis(SrcPose, Ex, Ey, Ez);
+          // Ez points downward and Ey points -Y at zero tilt; negate so +ZOffsetMm moves toward target and +v aligns with +Y
+          ZLoc := ChimH - AMask.ZOffsetMm;
+          AOrigin := TransformLocalToWorldPos(SrcPose, TVec3.Create(0.0, 0.0, ZLoc));
+          AAxisU := Ex;
+          AAxisV := Ey.Scale(-1.0);
+          ANormal := Ez.Scale(-1.0);
+        end;
+        Result := True;
+      end;
+
+    mmStandaloneZ:
+      begin
+        if AMask.ZMm <= 0.0 then
+          Exit(False);
+        ANormal := TVec3.Create(0.0, 0.0, 1.0);
+        if AMask.TrackHolderOrbit and AGeom.CarouselEnabled then
+        begin
+          CosR := Cos(AHolderAngleRad);
+          SinR := Sin(AHolderAngleRad);
+          AOrigin := TVec3.Create(
+            (AGeom.CarouselOrbitRadiusMm + AMask.CenterXMm) * CosR - AMask.CenterYMm * SinR,
+            (AGeom.CarouselOrbitRadiusMm + AMask.CenterXMm) * SinR + AMask.CenterYMm * CosR,
+            AMask.ZMm);
+          AAxisU := TVec3.Create(CosR, SinR, 0.0);
+          AAxisV := TVec3.Create(-SinR, CosR, 0.0);
+        end
+        else
+        begin
+          AOrigin := TVec3.Create(AMask.CenterXMm, AMask.CenterYMm, AMask.ZMm);
+          AAxisU := TVec3.Create(1.0, 0.0, 0.0);
+          AAxisV := TVec3.Create(0.0, 1.0, 0.0);
+        end;
+        Result := True;
+      end;
+  end;
+
+  if Result and (Abs(AMask.RotationRad) > 1.0e-12) then
+  begin
+    CosR := Cos(AMask.RotationRad);
+    SinR := Sin(AMask.RotationRad);
+    RotU := TVec3.Create(
+      AAxisU.X * CosR + AAxisV.X * SinR,
+      AAxisU.Y * CosR + AAxisV.Y * SinR,
+      AAxisU.Z * CosR + AAxisV.Z * SinR);
+    RotV := TVec3.Create(
+      -AAxisU.X * SinR + AAxisV.X * CosR,
+      -AAxisU.Y * SinR + AAxisV.Y * CosR,
+      -AAxisU.Z * SinR + AAxisV.Z * CosR);
+    AAxisU := RotU;
+    AAxisV := RotV;
+  end;
+end;
+
+function CompileMasksForGeometry(const AGeom: TChamberGeometry;
+  const AAllSources: TArray<TSourcePose>; const AMasks: TArray<TMaskSpec>;
+  const ARecordOnlyIndices: TArray<Integer>): TArray<TCompiledMask>;
+var
+  I, J, Count: Integer;
+  IsRec: Boolean;
+  Orig, AxU, AxV, Norm: TVec3;
+begin
+  SetLength(Result, Length(AMasks));
+  Count := 0;
+  for I := 0 to High(AMasks) do
+  begin
+    if not AMasks[I].Enabled then
+      Continue;
+    IsRec := False;
+    for J := 0 to High(ARecordOnlyIndices) do
+      if ARecordOnlyIndices[J] = I then
+      begin
+        IsRec := True;
+        Break;
+      end;
+    Result[Count] := CompileMaskToSdf(AMasks[I], I, IsRec, MASK_SDF_RES);
+    Result[Count].HasStaticPlane :=
+      (not ((Result[Count].Mount = mmShutter) and (AGeom.ShutterModel = shmRotaryAperture))) and
+      (not (Result[Count].TrackHolderOrbit and AGeom.CarouselEnabled)) and
+      ResolveCompiledMaskPlane(AGeom, AAllSources, Result[Count], 0.0, 0.0, Orig, AxU, AxV, Norm);
+    if Result[Count].HasStaticPlane then
+    begin
+      Result[Count].PlaneOrigin := Orig;
+      Result[Count].AxisU := AxU;
+      Result[Count].AxisV := AxV;
+      Result[Count].PlaneNormal := Norm;
+    end;
+    Inc(Count);
+  end;
+  SetLength(Result, Count);
+end;
+
 function TraceRayChamberEx(const AGeom: TChamberGeometry; const ASourcePose: TSourcePose;
   const AAllSources: TArray<TSourcePose>; const AOriginMm, ADirUnit: TVec3;
   ABladeEdgeXMm: Double; ARecordBladePlane: Boolean;
   AShutterAngleRad, AHolderAngleRad: Double;
-  ARotateSubstrate: Boolean = False): TGeometryHit;
+  ARotateSubstrate: Boolean = False;
+  AActiveSourceIdx: Integer = -1;
+  AIgnoreMaskIdx: Integer = -1): TGeometryHit;
 var
   BestT, T, Hx, Hy, Hz, Lx, Ly, TopZ, ApX, ApY: Double;
   BestKind: TGeometryHitKind;
+  BestMaskIdx: Integer;
+  BestMaskU, BestMaskV: Double;
   A, B, C, Disc, SqrtDisc, T1, T2, ZLoc, DLocZ, ChimR, ChimH, ChimBotZ, ChimTopZ: Double;
   Ex, Ey, Ez, RelO, OLoc, DLoc: TVec3;
-  K: Integer;
+  MOrig, MAxU, MAxV, MNorm, MRel, MPt: TVec3;
+  Denom, MU, MV, MR2: Double;
+  K, M: Integer;
   ChimEn: Boolean;
   SrcPoseK: TSourcePose;
 begin
   Result := Default(TGeometryHit);
+  Result.MaskIndex := -1;
   BestT := 1.0e300;
   BestKind := ghNone;
+  BestMaskIdx := -1;
+  BestMaskU := 0.0;
+  BestMaskV := 0.0;
 
   TopZ := AGeom.ChamberHeightMm;
   if TopZ <= 0.0 then
@@ -352,6 +538,68 @@ begin
       begin
         BestT := T;
         BestKind := ghShutter;
+      end;
+    end;
+  end;
+
+  for M := 0 to High(AGeom.Masks) do
+  begin
+    if M = AIgnoreMaskIdx then
+      Continue;
+    if (AGeom.Masks[M].Mount = mmSourceChimney) and AGeom.SequentialSourceFilter and
+       (AActiveSourceIdx >= 0) and (AGeom.Masks[M].SourceIndex <> AActiveSourceIdx) then
+      Continue;
+    if (AGeom.Masks[M].Mount = mmShutter) and (AGeom.ShutterModel = shmStandard) and
+       (not AGeom.ShutterOpen) then
+      Continue;
+
+    if AGeom.Masks[M].HasStaticPlane then
+    begin
+      MOrig := AGeom.Masks[M].PlaneOrigin;
+      MAxU := AGeom.Masks[M].AxisU;
+      MAxV := AGeom.Masks[M].AxisV;
+      MNorm := AGeom.Masks[M].PlaneNormal;
+    end
+    else if not ResolveCompiledMaskPlane(AGeom, AAllSources, AGeom.Masks[M],
+      AShutterAngleRad, AHolderAngleRad, MOrig, MAxU, MAxV, MNorm) then
+      Continue;
+
+    Denom := ADirUnit.Dot(MNorm);
+    if Abs(Denom) <= DIR_EPS then
+      Continue;
+    MRel := TVec3.Create(MOrig.X - AOriginMm.X, MOrig.Y - AOriginMm.Y, MOrig.Z - AOriginMm.Z);
+    T := MRel.Dot(MNorm) / Denom;
+    if (T <= RAY_EPS_MM) or (T >= BestT) then
+      Continue;
+
+    MPt := TVec3.Create(
+      AOriginMm.X + T * ADirUnit.X - MOrig.X,
+      AOriginMm.Y + T * ADirUnit.Y - MOrig.Y,
+      AOriginMm.Z + T * ADirUnit.Z - MOrig.Z);
+    MU := MPt.Dot(MAxU);
+    MV := MPt.Dot(MAxV);
+    MR2 := MU * MU + MV * MV;
+
+    if AGeom.Masks[M].RecordOnly then
+    begin
+      if (MR2 <= Sqr(AGeom.Masks[M].OuterRadiusMm)) or AGeom.Masks[M].BlockOutsideOuterRadius then
+      begin
+        BestT := T;
+        BestKind := ghMaskPlaneRecord;
+        BestMaskIdx := M;
+        BestMaskU := MU;
+        BestMaskV := MV;
+      end;
+    end
+    else
+    begin
+      if not IsCompiledMaskOpen(AGeom.Masks[M], MU, MV) then
+      begin
+        BestT := T;
+        BestKind := ghMask;
+        BestMaskIdx := M;
+        BestMaskU := MU;
+        BestMaskV := MV;
       end;
     end;
   end;
@@ -516,6 +764,9 @@ begin
   begin
     Result.Kind := BestKind;
     Result.DistanceMm := BestT;
+    Result.MaskIndex := BestMaskIdx;
+    Result.MaskU := BestMaskU;
+    Result.MaskV := BestMaskV;
     Result.PosMm := TVec3.Create(
       AOriginMm.X + BestT * ADirUnit.X,
       AOriginMm.Y + BestT * ADirUnit.Y,

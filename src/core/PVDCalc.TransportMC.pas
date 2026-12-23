@@ -4,7 +4,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.Math, System.Diagnostics, System.SyncObjs,
-  PVDCalc.Types, PVDCalc.Materials, PVDCalc.BergReactive,
+  PVDCalc.Types, PVDCalc.Mask, PVDCalc.Materials, PVDCalc.BergReactive,
   PVDCalc.TargetBCA, PVDCalc.ScatteringZBL, PVDCalc.Geometry;
 
 type
@@ -51,6 +51,8 @@ type
     DepositionTimeSec: Double;
     IncludeResputtering: Boolean;
     RecordBladePackets: Boolean;
+    RecordMaskPackets: Boolean;
+    MaxMaskPackets: Integer;
     UseTimeSlicedBlade: Boolean;
     BladeTrajectory: TBladeTrajectory;
     ShutterTrajectory: TAngleTrajectory;
@@ -81,6 +83,9 @@ type
     SubstrateThetaN: TArray<Double>;
     Probe3DEad: TArray<TProbeEad3D>;
     BladePackets: TArray<TBladePlanePacket>;
+    MaskPackets: TArray<TMaskHitPacket>;
+    MaskCrossingOverflowCount: Int64;
+    MaskPacketTotalDepositHits: Int64;
     GasTempProfileK: TArray<Double>;
     TotalGasCollisions: Int64;
     TotalSubstrateHits: Int64;
@@ -174,6 +179,7 @@ type
 
   TPreparedSource = record
     BatchIdx: Integer;
+    GlobalSrcIdx: Integer;
     Config: TSourceConfig;
     Rates: TTargetEmissionRates;
     Channels: TArray<TSourceChannel>;
@@ -213,6 +219,8 @@ type
     StaticFilterMode: TStaticFilterMode;
     IncludeResputtering: Boolean;
     RecordBladePackets: Boolean;
+    RecordMaskPackets: Boolean;
+    MaxMaskPacketsPerSrc: Integer;
     UseTimeSlicedBlade: Boolean;
     BladeTrajectory: TBladeTrajectory;
     ShutterTrajectory: TAngleTrajectory;
@@ -271,6 +279,10 @@ type
     ProbeCounts: TArray<TArray<TArray<Double>>>;
     BladePackets: TArray<TBladePlanePacket>;
     BladePacketCount: Integer;
+    MaskPackets: TArray<TMaskHitPacket>;
+    MaskPacketCount: Integer;
+    MaskCrossingOverflow: Int64;
+    MaskDepositHits: Int64;
     TotalCollisions: Int64;
     SubstrateHits: Int64;
     TruncatedParticles: Int64;
@@ -547,6 +559,26 @@ begin
     SetLength(ATally.BladePackets, 16384);
     ATally.BladePacketCount := 0;
   end;
+  if AShared.RecordMaskPackets then
+  begin
+    SetLength(ATally.MaskPackets, 16384);
+    ATally.MaskPacketCount := 0;
+  end;
+end;
+
+procedure AppendMaskPacket(var ATally: TWorkerTally; const APacket: TMaskHitPacket); inline;
+var
+  NewCap: Integer;
+begin
+  if ATally.MaskPacketCount >= Length(ATally.MaskPackets) then
+  begin
+    NewCap := Length(ATally.MaskPackets) * 2;
+    if NewCap < 16384 then
+      NewCap := 16384;
+    SetLength(ATally.MaskPackets, NewCap);
+  end;
+  ATally.MaskPackets[ATally.MaskPacketCount] := APacket;
+  Inc(ATally.MaskPacketCount);
 end;
 
 procedure AppendBladePacket(var ATally: TWorkerTally; const APacket: TBladePlanePacket); inline;
@@ -619,17 +651,22 @@ end;
 procedure TallySubstrateAndProbeHit(AShared: PTransportShared; ATally: PWorkerTally;
   const AHitPosMm, ADir: TVec3; ASpeciesIdx, ASrcIdx: Integer;
   AIsDepositingMetal: Boolean; AMassAmu, AEnergyEv, AParticleWeightPerS,
-  AInvFilmMassRef, AHolderAngleRad: Double; var ARng: TXoshiro256);
+  AInvFilmMassRef, AHolderAngleRad: Double; var ARng: TXoshiro256;
+  const ACrossCount: Integer; const ACrossMaskIdx: array of Byte;
+  const ACrossU, ACrossV: array of Single; AAtomVolMm2: Double);
 var
-  Ix, Iy, CellIdx, PrIdx, IE, ITheta, IPhi, BinIdx: Integer;
-  CosPol, PolarRad, AzimRad, ResputY, MomFactor: Double;
-  RotAngle, CosA, SinA, LocalX, LocalY, ProbeX, ProbeY, DxProbe, DyProbe: Double;
+  Ix, Iy, CellIdx, PrIdx, IE, ITheta, IPhi, BinIdx, C: Integer;
+  CosPol, PolarRad, AzimRad, ResputY, MomFactor, RawW: Double;
+  RotAngle, CosA, SinA, LocalX, LocalY, PreRotX, PreRotY, ProbeX, ProbeY, DxProbe, DyProbe: Double;
+  MaskPkt: TMaskHitPacket;
 begin
   if AShared^.IsPass1 then
     Exit;
 
   WorldToSubstrateLocalXY(AShared^.Geometry, AHitPosMm.X, AHitPosMm.Y,
-    AHolderAngleRad, LocalX, LocalY);
+    AHolderAngleRad, PreRotX, PreRotY);
+  LocalX := PreRotX;
+  LocalY := PreRotY;
   if AShared^.SubstrateMotion = smRotate then
   begin
     RotAngle := ARng.NextDouble * (2.0 * Pi);
@@ -674,6 +711,7 @@ begin
   ATally^.SumMomentumFlux[CellIdx] := ATally^.SumMomentumFlux[CellIdx] +
     AParticleWeightPerS * MomFactor;
 
+  ResputY := 0.0;
   if AShared^.IncludeResputtering then
   begin
     ResputY := ComputeYamamuraResputterYield(
@@ -683,6 +721,40 @@ begin
     if ResputY > 0.0 then
       ATally^.ResputterFlux[CellIdx] := ATally^.ResputterFlux[CellIdx] +
         AParticleWeightPerS * ResputY;
+  end;
+
+  if AShared^.RecordMaskPackets then
+  begin
+    RawW := 0.0;
+    if AIsDepositingMetal then
+    begin
+      if AShared^.IncludeResputtering then
+        RawW := (1.0 - ResputY) * AParticleWeightPerS * AShared^.DepositionTimeSec * AAtomVolMm2
+      else
+        RawW := AParticleWeightPerS * AShared^.DepositionTimeSec * AAtomVolMm2;
+    end
+    else if AShared^.IncludeResputtering and (ResputY > 0.0) then
+      RawW := -ResputY * AParticleWeightPerS * AShared^.DepositionTimeSec *
+        (AShared^.BatchSources[ASrcIdx].VmMetalCm3Mol / AVOGADRO) * 1.0e10;
+
+    if AIsDepositingMetal or (RawW <> 0.0) then
+    begin
+      Inc(ATally^.MaskDepositHits);
+      MaskPkt := Default(TMaskHitPacket);
+      MaskPkt.SubX := Single(PreRotX);
+      MaskPkt.SubY := Single(PreRotY);
+      MaskPkt.WeightA := Single(RawW);
+      MaskPkt.Meta := PackMaskHitPacketMeta(AShared^.BatchSources[ASrcIdx].GlobalSrcIdx,
+        Min(MAX_MASK_CROSSINGS, ACrossCount),
+        Ord(not AIsDepositingMetal));
+      MaskPkt.PackedMaskIdx := PackMaskIndices(ACrossMaskIdx);
+      for C := 0 to Min(MAX_MASK_CROSSINGS - 1, ACrossCount - 1) do
+      begin
+        MaskPkt.U[C] := ACrossU[C];
+        MaskPkt.V[C] := ACrossV[C];
+      end;
+      AppendMaskPacket(ATally^, MaskPkt);
+    end;
   end;
 
   if Length(AShared^.MdProbes) > 0 then
@@ -773,6 +845,9 @@ var
   InvFilmMassRef: Double;
   DoneNow: Int64;
   Pct, LastDirectPct: Integer;
+  CrossCount, LastPassedMaskIdx, GlobalSrcIdx: Integer;
+  CrossMaskIdx: array[0..3] of Byte;
+  CrossU, CrossV: array[0..3] of Single;
 begin
   InvFilmMassRef := 1.0 / Max(1.0, AShared^.FilmMassRef);
   RotateSub := AShared^.SubstrateMotion = smRotate;
@@ -789,6 +864,7 @@ begin
     LocalMat := CloneMaterialForThread(AShared^.BatchSources[SrcIdx].Config.Material);
     LocalRates := CloneRatesForThread(AShared^.BatchSources[SrcIdx].Rates);
     LocalChannels := CloneChannelsForThread(AShared^.BatchSources[SrcIdx].Channels);
+    GlobalSrcIdx := AShared^.BatchSources[SrcIdx].GlobalSrcIdx;
     ParticleWeightPerS := (AShared^.BatchSources[SrcIdx].TotalRatePerS / ATotalParticlesPerSource) *
       AWeightScale;
 
@@ -882,6 +958,11 @@ begin
         BladeX := AShared^.Geometry.BladeEdgeXMm;
 
       RecordedBlade := False;
+      CrossCount := 0;
+      LastPassedMaskIdx := -1;
+      CrossMaskIdx[0] := 0; CrossMaskIdx[1] := 0; CrossMaskIdx[2] := 0; CrossMaskIdx[3] := 0;
+      CrossU[0] := 0; CrossU[1] := 0; CrossU[2] := 0; CrossU[3] := 0;
+      CrossV[0] := 0; CrossV[1] := 0; CrossV[2] := 0; CrossV[3] := 0;
 
       ShutterAngleRad := DegToRad(AShared^.Geometry.ShutterAngleDeg);
       HolderAngleRad := DegToRad(AShared^.Geometry.HolderAngleDeg);
@@ -916,9 +997,24 @@ begin
             TraceBladeX := BladeX;
 
           Hit := TraceRayChamberEx(AShared^.Geometry, Pose, AShared^.AllSourcePoses,
-            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad, RotateSub);
+            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad,
+            RotateSub, GlobalSrcIdx, LastPassedMaskIdx);
 
-          if Hit.Kind = ghBladePlaneOpen then
+          if Hit.Kind = ghMaskPlaneRecord then
+          begin
+            if CrossCount < MAX_MASK_CROSSINGS then
+            begin
+              CrossMaskIdx[CrossCount] := Byte(Hit.MaskIndex and $FF);
+              CrossU[CrossCount] := Single(Hit.MaskU);
+              CrossV[CrossCount] := Single(Hit.MaskV);
+              Inc(CrossCount);
+            end
+            else
+              Inc(ATally^.MaskCrossingOverflow);
+            Pos := Hit.PosMm;
+            LastPassedMaskIdx := Hit.MaskIndex;
+          end
+          else if Hit.Kind = ghBladePlaneOpen then
           begin
             RecordedBlade := True;
             if LocalChannels[ChIdx].IsDepositingMetal and
@@ -947,7 +1043,8 @@ begin
           begin
             TallySubstrateAndProbeHit(AShared, ATally, Hit.PosMm, Dir,
               SpeciesIdx, SrcIdx, LocalChannels[ChIdx].IsDepositingMetal,
-              MassAmu, EnergyEv, ParticleWeightPerS, InvFilmMassRef, HolderAngleRad, ARng);
+              MassAmu, EnergyEv, ParticleWeightPerS, InvFilmMassRef, HolderAngleRad, ARng,
+              CrossCount, CrossMaskIdx, CrossU, CrossV, LocalChannels[ChIdx].AtomVolAngstromMm2);
             Alive := False;
           end
           else
@@ -981,7 +1078,8 @@ begin
             TraceBladeX := BladeX;
 
           Hit := TraceRayChamberEx(AShared^.Geometry, Pose, AShared^.AllSourcePoses,
-            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad, RotateSub);
+            Pos, Dir, TraceBladeX, RecordBladeNow, ShutterAngleRad, HolderAngleRad,
+            RotateSub, GlobalSrcIdx, LastPassedMaskIdx);
           if Hit.Kind = ghNone then
             Break;
           DistToBound := Hit.DistanceMm;
@@ -1054,7 +1152,22 @@ begin
 
         if StepDist >= DistToBound then
         begin
-          if Hit.Kind = ghBladePlaneOpen then
+          if Hit.Kind = ghMaskPlaneRecord then
+          begin
+            if CrossCount < MAX_MASK_CROSSINGS then
+            begin
+              CrossMaskIdx[CrossCount] := Byte(Hit.MaskIndex and $FF);
+              CrossU[CrossCount] := Single(Hit.MaskU);
+              CrossV[CrossCount] := Single(Hit.MaskV);
+              Inc(CrossCount);
+            end
+            else
+              Inc(ATally^.MaskCrossingOverflow);
+            Pos := Hit.PosMm;
+            LastPassedMaskIdx := Hit.MaskIndex;
+            NeedTrace := True;
+          end
+          else if Hit.Kind = ghBladePlaneOpen then
           begin
             RecordedBlade := True;
             if LocalChannels[ChIdx].IsDepositingMetal and
@@ -1086,7 +1199,8 @@ begin
           begin
             TallySubstrateAndProbeHit(AShared, ATally, Hit.PosMm, Dir,
               SpeciesIdx, SrcIdx, LocalChannels[ChIdx].IsDepositingMetal,
-              MassAmu, EnergyEv, ParticleWeightPerS, InvFilmMassRef, HolderAngleRad, ARng);
+              MassAmu, EnergyEv, ParticleWeightPerS, InvFilmMassRef, HolderAngleRad, ARng,
+              CrossCount, CrossMaskIdx, CrossU, CrossV, LocalChannels[ChIdx].AtomVolAngstromMm2);
             Alive := False;
           end
           else
@@ -1168,6 +1282,7 @@ begin
                 Dir.Z := VProj.Z / Vp;
                 Inc(Collisions);
                 Inc(ATally^.TotalCollisions);
+                LastPassedMaskIdx := -1;
                 NeedTrace := True;
                 NeedRateUpdate := True;
               end;
@@ -1259,6 +1374,8 @@ begin
         AOnProgress(AEndPct, AStage);
       if (not AShared.IsPass1) and AShared.RecordBladePackets then
         SetLength(AMerged.BladePackets, AMerged.BladePacketCount);
+      if (not AShared.IsPass1) and AShared.RecordMaskPackets then
+        SetLength(AMerged.MaskPackets, AMerged.MaskPacketCount);
     finally
       AShared.DirectProgress := nil;
       AShared.CompletedParticles := nil;
@@ -1419,6 +1536,31 @@ begin
         Move(Tallies[W].BladePackets[0], AMerged.BladePackets[Offset],
           Tallies[W].BladePacketCount * SizeOf(TBladePlanePacket));
         Offset := Offset + Tallies[W].BladePacketCount;
+      end;
+    end;
+  end;
+
+  if AShared.RecordMaskPackets then
+  begin
+    TotalPackets := 0;
+    AMerged.MaskCrossingOverflow := 0;
+    AMerged.MaskDepositHits := 0;
+    for W := 0 to WorkerCount - 1 do
+    begin
+      TotalPackets := TotalPackets + Tallies[W].MaskPacketCount;
+      AMerged.MaskCrossingOverflow := AMerged.MaskCrossingOverflow + Tallies[W].MaskCrossingOverflow;
+      AMerged.MaskDepositHits := AMerged.MaskDepositHits + Tallies[W].MaskDepositHits;
+    end;
+    SetLength(AMerged.MaskPackets, TotalPackets);
+    AMerged.MaskPacketCount := TotalPackets;
+    Offset := 0;
+    for W := 0 to WorkerCount - 1 do
+    begin
+      if Tallies[W].MaskPacketCount > 0 then
+      begin
+        Move(Tallies[W].MaskPackets[0], AMerged.MaskPackets[Offset],
+          Tallies[W].MaskPacketCount * SizeOf(TMaskHitPacket));
+        Offset := Offset + Tallies[W].MaskPacketCount;
       end;
     end;
   end;
@@ -1817,6 +1959,7 @@ var
   I: Integer;
 begin
   if AGeometry.BladeEnabled or AGeometry.CarouselEnabled or
+     (Length(AGeometry.Masks) > 0) or
      (AGeometry.ShutterModel = shmRotaryAperture) or (Length(APoses) = 0) then
     Exit(False);
   for I := 0 to High(APoses) do
@@ -2285,7 +2428,7 @@ begin
   SetLength(AccDepFlux, NumCells);
   SetLength(AccThetaOWeighted, NumCells);
   SetLength(AccThetaNWeighted, NumCells);
-  if AConfig.RecordBladePackets then
+  if AConfig.RecordBladePackets or AConfig.RecordMaskPackets then
   begin
     SetLength(CellHasFactor, NumCells);
     SetLength(CellThetaM, NumCells);
@@ -2357,6 +2500,7 @@ begin
 
     Shared := Default(TTransportShared);
     Shared.Geometry := AConfig.Geometry;
+    Shared.Geometry.SequentialSourceFilter := (AConfig.SourceMode = srmSequential);
     Shared.GridNx := GridNx;
     Shared.GridNy := GridNy;
     Shared.NumCells := NumCells;
@@ -2369,6 +2513,11 @@ begin
     Shared.SubstrateMotion := AConfig.SubstrateMotion;
     Shared.IncludeResputtering := AConfig.IncludeResputtering;
     Shared.RecordBladePackets := AConfig.RecordBladePackets;
+    Shared.RecordMaskPackets := AConfig.RecordMaskPackets;
+    if AConfig.MaxMaskPackets > 0 then
+      Shared.MaxMaskPacketsPerSrc := Max(1024, AConfig.MaxMaskPackets div Max(1, Length(AConfig.Sources)))
+    else
+      Shared.MaxMaskPacketsPerSrc := Max(1024, DEFAULT_MAX_MASK_PACKETS div Max(1, Length(AConfig.Sources)));
     Shared.UseTimeSlicedBlade := AConfig.UseTimeSlicedBlade;
     Shared.BladeTrajectory := AConfig.BladeTrajectory;
     Shared.ShutterTrajectory := AConfig.ShutterTrajectory;
@@ -2418,6 +2567,7 @@ begin
     begin
       Shared.BatchSources[I - BatchStart] := AllPrepared[I];
       Shared.BatchSources[I - BatchStart].BatchIdx := I - BatchStart;
+      Shared.BatchSources[I - BatchStart].GlobalSrcIdx := I;
       if AllPrepared[I].Config.Pose.LiftZMm > MaxLiftZ then
         MaxLiftZ := AllPrepared[I].Config.Pose.LiftZMm;
       WeightedZ := WeightedZ + AllPrepared[I].FilmZ * Max(1.0, AllPrepared[I].TotalRatePerS);
@@ -2502,7 +2652,7 @@ begin
         UseAzimuthal := True;
         StaticTargetHits := 0.0;
       end
-      else if AConfig.Geometry.BladeEnabled or (EstBatchHits <= 0.0) then
+      else if AConfig.Geometry.BladeEnabled or (Length(AConfig.Geometry.Masks) > 0) or (EstBatchHits <= 0.0) then
       begin
         UseAzimuthal := False;
         StaticTargetHits := 0.0;
@@ -2598,7 +2748,7 @@ begin
 
       for I := 0 to NumCells - 1 do
       begin
-        if AConfig.RecordBladePackets then
+        if AConfig.RecordBladePackets or AConfig.RecordMaskPackets then
           CellHasFactor[I] := False;
         SumFluxAll[I] := SumFluxAll[I] + BatchTally.SumFluxAll[I];
         SumEnergyFlux[I] := SumEnergyFlux[I] + BatchTally.SumEnergyFlux[I];
@@ -2684,7 +2834,7 @@ begin
           AccThetaOWeighted[I] := AccThetaOWeighted[I] + ThetaO * BatchMetalTot;
           AccThetaNWeighted[I] := AccThetaNWeighted[I] + ThetaN * BatchMetalTot;
 
-          if AConfig.RecordBladePackets then
+          if AConfig.RecordBladePackets or AConfig.RecordMaskPackets then
           begin
             CellHasFactor[I] := True;
             CellThetaM[I] := ThetaM;
@@ -2804,6 +2954,71 @@ begin
         Offset := PacketCount;
         Move(BatchTally.BladePackets[0], Result.BladePackets[Offset],
           BatchTally.BladePacketCount * SizeOf(TBladePlanePacket));
+      end;
+
+      if AConfig.RecordMaskPackets and (BatchTally.MaskPacketCount > 0) then
+      begin
+        Result.MaskCrossingOverflowCount := Result.MaskCrossingOverflowCount + BatchTally.MaskCrossingOverflow;
+        Result.MaskPacketTotalDepositHits := Result.MaskPacketTotalDepositHits + BatchTally.MaskDepositHits;
+        if SumFactorWeight > 0.0 then
+        begin
+          MeanThetaM := SumThetaM / SumFactorWeight;
+          MeanThetaO := SumThetaO / SumFactorWeight;
+          MeanThetaN := SumThetaN / SumFactorWeight;
+          MeanScaleNet := SumScaleNet / SumFactorWeight;
+        end
+        else
+        begin
+          MeanThetaM := 1.0;
+          MeanThetaO := 0.0;
+          MeanThetaN := 0.0;
+          MeanScaleNet := 1.0;
+        end;
+        for K := 0 to BatchTally.MaskPacketCount - 1 do
+        begin
+          XSub := Double(BatchTally.MaskPackets[K].SubX);
+          YSub := Double(BatchTally.MaskPackets[K].SubY);
+          LocThetaM := MeanThetaM;
+          LocThetaO := MeanThetaO;
+          LocThetaN := MeanThetaN;
+          if (XSub >= -Shared.HalfWx) and (XSub <= Shared.HalfWx) and
+             (YSub >= -Shared.HalfWy) and (YSub <= Shared.HalfWy) then
+          begin
+            Ix := Floor((XSub + Shared.HalfWx) * Shared.InvDx);
+            Iy := Floor((YSub + Shared.HalfWy) * Shared.InvDy);
+            if Ix >= GridNx then Ix := GridNx - 1;
+            if Iy >= GridNy then Iy := GridNy - 1;
+            if (Ix >= 0) and (Iy >= 0) then
+            begin
+              CellIdx := Iy * GridNx + Ix;
+              if CellHasFactor[CellIdx] then
+              begin
+                LocThetaM := CellThetaM[CellIdx];
+                LocThetaO := CellThetaO[CellIdx];
+                LocThetaN := CellThetaN[CellIdx];
+              end;
+            end;
+          end;
+          if (BatchTally.MaskPackets[K].WeightA > 0.0) and (Length(Shared.BatchSources) > 0) and
+             (Shared.BatchSources[0].VmMetalCm3Mol > 0.0) then
+          begin
+            VmEff := LocThetaM * Shared.BatchSources[0].VmMetalCm3Mol +
+              LocThetaO * Shared.BatchSources[0].VmOxideCm3Mol +
+              LocThetaN * Shared.BatchSources[0].VmNitrideCm3Mol;
+            PacketFactor := VmEff / Shared.BatchSources[0].VmMetalCm3Mol;
+          end
+          else
+            PacketFactor := 1.0;
+          BatchTally.MaskPackets[K].WeightA :=
+            Single(Double(BatchTally.MaskPackets[K].WeightA) * PacketFactor * InvCellArea);
+        end;
+
+        PacketCount := Length(Result.MaskPackets);
+        NewPacketCount := PacketCount + BatchTally.MaskPacketCount;
+        SetLength(Result.MaskPackets, NewPacketCount);
+        Offset := PacketCount;
+        Move(BatchTally.MaskPackets[0], Result.MaskPackets[Offset],
+          BatchTally.MaskPacketCount * SizeOf(TMaskHitPacket));
       end;
     end;
   end;

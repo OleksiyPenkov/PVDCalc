@@ -7,12 +7,26 @@ uses
   DUnitX.TestFramework,
   PVDCalc.Types,
   PVDCalc.Mask,
-  PVDCalc.MaskCAD;
+  PVDCalc.MaskCAD,
+  PVDCalc.Materials,
+  PVDCalc.BergReactive,
+  PVDCalc.TargetBCA,
+  PVDCalc.Geometry,
+  PVDCalc.TransportMC;
 
 type
   [TestFixture]
   TMaskDesignTests = class
+  private
+    FLib: TMaterialLibrary;
+    function LoadMat(const ASymbol: string): TMaterialEntry;
+    function MakeTestSource(const AMat: TMaterialEntry; ACx, ACy, ALiftZ: Double): TSourceConfig;
   public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+
     [Test]
     procedure TestMaskAnalyticAndSdfAccuracyAllShapes;
     [Test]
@@ -21,9 +35,56 @@ type
     procedure TestMaskCadDxfSvgCsvExportAndImportRoundTrip;
     [Test]
     procedure TestMaskCadMalformedImportsFailGracefully;
+    [Test]
+    procedure TestCpuMaskRayTracingMountsAndSignConventions;
+    [Test]
+    procedure TestCpuSequentialColocatedChimneyIsolation;
+    [Test]
+    procedure TestCpuStaticMaskDisablesAxisymmetricAndSmoothing;
+    [Test]
+    procedure TestCpuMaskCrossingReplayIdentityInGas;
   end;
 
 implementation
+
+procedure TMaskDesignTests.Setup;
+begin
+  FLib := TMaterialLibrary.Create;
+  FLib.LoadFromFile(ResolveDataFilePath('materials.json'));
+end;
+
+procedure TMaskDesignTests.TearDown;
+begin
+  FLib.Free;
+  FLib := nil;
+end;
+
+function TMaskDesignTests.LoadMat(const ASymbol: string): TMaterialEntry;
+begin
+  if not FLib.FindBySymbol(ASymbol, Result) then
+    raise Exception.CreateFmt('Material not found: %s', [ASymbol]);
+end;
+
+function TMaskDesignTests.MakeTestSource(const AMat: TMaterialEntry;
+  ACx, ACy, ALiftZ: Double): TSourceConfig;
+begin
+  Result := Default(TSourceConfig);
+  Result.Pose.Kind := pskMagnetron;
+  Result.Pose.CenterXMm := ACx;
+  Result.Pose.CenterYMm := ACy;
+  Result.Pose.LiftZMm := ALiftZ;
+  Result.Pose.TiltThetaRad := 0.0;
+  Result.Pose.TiltPhiRad := 0.0;
+  Result.Pose.TargetRadiusMm := 50.8;
+  Result.Material := AMat;
+  Result.Racetrack := CreateGaussianRacetrack(50.8, 28.0, 6.0);
+  Result.IonCurrentA := 0.5;
+  Result.BergState := Default(TBergState);
+  Result.BergState.DischargeVoltageV := 450.0;
+  Result.BergState.EffectiveGammaSEE := AMat.GammaSEE;
+  Result.BergState.EffectiveMetalYield := AMat.MetallicYieldAt500eV;
+  Result.NegIonYieldOverride := -1.0;
+end;
 
 procedure TMaskDesignTests.TestMaskAnalyticAndSdfAccuracyAllShapes;
 var
@@ -367,6 +428,341 @@ begin
     if TDirectory.Exists(TempDir) then
       TDirectory.Delete(TempDir, True);
   end;
+end;
+
+procedure TMaskDesignTests.TestCpuMaskRayTracingMountsAndSignConventions;
+var
+  Geom: TChamberGeometry;
+  Src: TSourcePose;
+  Mask: TMaskSpec;
+  Compiled: TCompiledMask;
+  Orig, AxU, AxV, Norm: TVec3;
+  Hit: TGeometryHit;
+begin
+  Geom := Default(TChamberGeometry);
+  Geom.ChamberRadiusMm := 300.0;
+  Geom.ChamberHeightMm := 350.0;
+  Geom.ShutterOpen := True;
+  Geom.ShutterZMm := 40.0;
+  Geom.ShutterModel := shmRotaryAperture;
+  Geom.ShutterDiskRadiusMm := 300.0;
+  Geom.ShutterApertureRadiusMm := 60.0;
+  Geom.CarouselEnabled := True;
+  Geom.CarouselOrbitRadiusMm := 200.0;
+  Geom.ChimneyEnabled := True;
+  Geom.ChimneyRadiusMm := 60.0;
+  Geom.ChimneyHeightMm := 50.0;
+  Geom.SubstrateWidthXMm := 50.0;
+  Geom.SubstrateWidthYMm := 50.0;
+
+  Src := Default(TSourcePose);
+  Src.CenterXMm := 0.0;
+  Src.CenterYMm := 0.0;
+  Src.LiftZMm := 120.0;
+  Src.TargetRadiusMm := 50.8;
+
+  // Tilted/source-local chimney mask: +ZOffsetMm moves toward target (Z=120), +v aligns with +Y
+  Mask := CreateDefaultMaskSpec(mmSourceChimney, 55.0);
+  Mask.ZOffsetMm := 10.0;
+  Compiled := CompileMaskToSdf(Mask, 0, False, 64);
+  Assert.IsTrue(ResolveCompiledMaskPlane(Geom, [Src], Compiled, 0.0, 0.0, Orig, AxU, AxV, Norm));
+  Assert.AreEqual(80.0, Orig.Z, 1.0e-6, '+ZOffsetMm must move mask 10 mm closer to target from z=70 to z=80');
+  Assert.AreEqual(1.0, AxU.X, 1.0e-6);
+  Assert.AreEqual(1.0, AxV.Y, 1.0e-6, '+v must align with +Y at zero tilt');
+
+  // Vertical movable chimney mask: +ZOffsetMm moves upward toward target
+  Src.HasChimneyOverride := True;
+  Src.ChimneyEnabled := True;
+  Src.ChimneyRadiusMm := 60.0;
+  Src.ChimneyHeightMm := 200.0;
+  Src.ChimneyBottomZMm := 55.0;
+  Mask.ZOffsetMm := 10.0;
+  Compiled := CompileMaskToSdf(Mask, 0, False, 64);
+  Assert.IsTrue(ResolveCompiledMaskPlane(Geom, [Src], Compiled, 0.0, 0.0, Orig, AxU, AxV, Norm));
+  Assert.AreEqual(65.0, Orig.Z, 1.0e-6, 'Vertical chimney +ZOffsetMm must move upward from z=55 to z=65');
+
+  // Rotary shutter mask follows ShutterAngleRad
+  Mask := CreateDefaultMaskSpec(mmShutter, 55.0);
+  Mask.ZOffsetMm := 5.0;
+  Compiled := CompileMaskToSdf(Mask, 0, False, 64);
+  Assert.IsTrue(ResolveCompiledMaskPlane(Geom, [Src], Compiled, 0.5 * Pi, 0.0, Orig, AxU, AxV, Norm));
+  Assert.AreEqual(0.0, Orig.X, 1.0e-6);
+  Assert.AreEqual(200.0, Orig.Y, 1.0e-6);
+  Assert.AreEqual(45.0, Orig.Z, 1.0e-6);
+
+  // Standalone Z with TrackHolderOrbit=True rotates origin & axes with HolderAngleRad
+  Mask := CreateDefaultMaskSpec(mmStandaloneZ, 50.0);
+  Mask.ZMm := 35.0;
+  Mask.TrackHolderOrbit := True;
+  Compiled := CompileMaskToSdf(Mask, 0, False, 64);
+  Assert.IsTrue(ResolveCompiledMaskPlane(Geom, [Src], Compiled, 0.0, 0.5 * Pi, Orig, AxU, AxV, Norm));
+  Assert.AreEqual(0.0, Orig.X, 1.0e-6);
+  Assert.AreEqual(200.0, Orig.Y, 1.0e-6);
+  Assert.AreEqual(35.0, Orig.Z, 1.0e-6);
+  Assert.AreEqual(1.0, AxU.Y, 1.0e-6, 'TrackHolderOrbit +u must rotate radially');
+
+  // Ray blocking test on standard shutter mask blocking u < 0
+  Geom.CarouselEnabled := False;
+  Geom.ShutterModel := shmStandard;
+  Geom.ShutterOpen := True;
+  Src.HasChimneyOverride := False;
+  Mask := CreateDefaultMaskSpec(mmShutter, 60.0);
+  Mask.ShapeKind := mskSlitProfile;
+  Mask.Polarity := mpApertureCutout;
+  SetLength(Mask.SlitKnots, 2);
+  Mask.SlitKnots[0].U := 0.0;  Mask.SlitKnots[0].VMin := -50.0; Mask.SlitKnots[0].VMax := 50.0;
+  Mask.SlitKnots[1].U := 55.0; Mask.SlitKnots[1].VMin := -50.0; Mask.SlitKnots[1].VMax := 50.0;
+  Geom.Masks := CompileMasksForGeometry(Geom, [Src], [Mask]);
+
+  Hit := TraceRayChamberEx(Geom, Src, [Src], TVec3.Create(-10.0, 0.0, 100.0),
+    TVec3.Create(0.0, 0.0, -1.0), 0.0, False, 0.0, 0.0);
+  Assert.AreEqual(Ord(ghMask), Ord(Hit.Kind), 'Ray at u=-10 must hit opaque mask');
+
+  Hit := TraceRayChamberEx(Geom, Src, [Src], TVec3.Create(10.0, 0.0, 100.0),
+    TVec3.Create(0.0, 0.0, -1.0), 0.0, False, 0.0, 0.0);
+  Assert.AreEqual(Ord(ghSubstrate), Ord(Hit.Kind), 'Ray at u=+10 must pass open mask to substrate');
+end;
+
+procedure TMaskDesignTests.TestCpuSequentialColocatedChimneyIsolation;
+var
+  Cfg: TTransportConfig;
+  WMat, B4CMat: TMaterialEntry;
+  Mask0: TMaskSpec;
+  Res: TTransportResult;
+  Ix, Iy: Integer;
+  SumWLeft, SumWRight, SumBLeft, SumBRight: Double;
+begin
+  WMat := LoadMat('W');
+  B4CMat := LoadMat('B4C');
+  Cfg := Default(TTransportConfig);
+  Cfg.Geometry.ChamberRadiusMm := 225.0;
+  Cfg.Geometry.ChamberHeightMm := 350.0;
+  Cfg.Geometry.ShutterOpen := True;
+  Cfg.Geometry.ShutterZMm := 55.0;
+  Cfg.Geometry.ChimneyEnabled := True;
+  Cfg.Geometry.ChimneyRadiusMm := 62.0;
+  Cfg.Geometry.ChimneyHeightMm := 70.0;
+  Cfg.Geometry.SubstrateWidthXMm := 40.0;
+  Cfg.Geometry.SubstrateWidthYMm := 40.0;
+  Cfg.SourceMode := srmSequential;
+  Cfg.Sources := [MakeTestSource(WMat, 0.0, 0.0, 100.0), MakeTestSource(B4CMat, 0.0, 0.0, 100.0)];
+  Cfg.SubstrateMotion := smStatic;
+  Cfg.StaticFilterMode := sfmOff;
+  Cfg.PressureArPa := 0.0;
+  Cfg.GasTempK := 300.0;
+  Cfg.GridNx := 20;
+  Cfg.GridNy := 20;
+  Cfg.NumParticles := 40000;
+  Cfg.DepositionTimeSec := 10.0;
+  Cfg.Seed := 42;
+  Cfg.NumThreads := 2;
+
+  Mask0 := CreateDefaultMaskSpec(mmSourceChimney, 62.0);
+  Mask0.SourceIndex := 0;
+  Mask0.ShapeKind := mskSlitProfile;
+  Mask0.Polarity := mpApertureCutout;
+  SetLength(Mask0.SlitKnots, 2);
+  Mask0.SlitKnots[0].U := 5.0;  Mask0.SlitKnots[0].VMin := -55.0; Mask0.SlitKnots[0].VMax := 55.0;
+  Mask0.SlitKnots[1].U := 55.0; Mask0.SlitKnots[1].VMin := -55.0; Mask0.SlitKnots[1].VMax := 55.0;
+  Cfg.Geometry.Masks := CompileMasksForGeometry(Cfg.Geometry, [Cfg.Sources[0].Pose, Cfg.Sources[1].Pose], [Mask0]);
+
+  Res := RunTransportMC(Cfg);
+  SumWLeft := 0.0; SumWRight := 0.0;
+  SumBLeft := 0.0; SumBRight := 0.0;
+  for Iy := 0 to 19 do
+    for Ix := 0 to 19 do
+    begin
+      if Ix < 8 then
+      begin
+        SumWLeft := SumWLeft + Res.SourceThicknessAngstrom[0][Iy * 20 + Ix];
+        SumBLeft := SumBLeft + Res.SourceThicknessAngstrom[1][Iy * 20 + Ix];
+      end
+      else if Ix >= 12 then
+      begin
+        SumWRight := SumWRight + Res.SourceThicknessAngstrom[0][Iy * 20 + Ix];
+        SumBRight := SumBRight + Res.SourceThicknessAngstrom[1][Iy * 20 + Ix];
+      end;
+    end;
+  Assert.IsTrue(SumWRight > 0.0);
+  Assert.IsTrue(SumWLeft < SumWRight * 0.25, 'Source 0 chimney mask must block left side of Source 0');
+  Assert.IsTrue((SumBLeft > 0.0) and (Abs(SumBLeft - SumBRight) / SumBRight < 0.15),
+    'Source 0 chimney mask must NOT block colocated Source 1 in srmSequential');
+end;
+
+procedure TMaskDesignTests.TestCpuStaticMaskDisablesAxisymmetricAndSmoothing;
+var
+  Cfg: TTransportConfig;
+  SiMat: TMaterialEntry;
+  Mask: TMaskSpec;
+  Res: TTransportResult;
+  Ix, Iy: Integer;
+  SumLeft, SumRight: Double;
+begin
+  SiMat := LoadMat('Si');
+  Cfg := Default(TTransportConfig);
+  Cfg.Geometry.ChamberRadiusMm := 225.0;
+  Cfg.Geometry.ChamberHeightMm := 350.0;
+  Cfg.Geometry.ShutterOpen := True;
+  Cfg.Geometry.ShutterZMm := 30.0;
+  Cfg.Geometry.SubstrateWidthXMm := 40.0;
+  Cfg.Geometry.SubstrateWidthYMm := 40.0;
+  Cfg.SourceMode := srmSequential;
+  Cfg.Sources := [MakeTestSource(SiMat, 0.0, 0.0, 100.0)];
+  Cfg.SubstrateMotion := smStatic;
+  Cfg.StaticFilterMode := sfmBoth;
+  Cfg.PressureArPa := 0.0;
+  Cfg.GasTempK := 300.0;
+  Cfg.GridNx := 20;
+  Cfg.GridNy := 20;
+  Cfg.NumParticles := 40000;
+  Cfg.DepositionTimeSec := 10.0;
+  Cfg.Seed := 77;
+  Cfg.NumThreads := 2;
+
+  Mask := CreateDefaultMaskSpec(mmShutter, 60.0);
+  Mask.BlockOutsideOuterRadius := True;
+  Mask.ShapeKind := mskSlitProfile;
+  SetLength(Mask.SlitKnots, 2);
+  Mask.SlitKnots[0].U := 4.0;  Mask.SlitKnots[0].VMin := -55.0; Mask.SlitKnots[0].VMax := 55.0;
+  Mask.SlitKnots[1].U := 55.0; Mask.SlitKnots[1].VMin := -55.0; Mask.SlitKnots[1].VMax := 55.0;
+  Cfg.Geometry.Masks := CompileMasksForGeometry(Cfg.Geometry, [Cfg.Sources[0].Pose], [Mask]);
+
+  Assert.IsFalse(IsAxisymmetricStaticBatch(Cfg.Geometry, [Cfg.Sources[0].Pose]),
+    'Enabled mask must disable IsAxisymmetricStaticBatch');
+
+  Res := RunTransportMC(Cfg);
+  SumLeft := 0.0; SumRight := 0.0;
+  for Iy := 0 to 19 do
+    for Ix := 0 to 19 do
+    begin
+      if Ix < 6 then
+        SumLeft := SumLeft + Res.ThicknessAngstrom[Iy * 20 + Ix]
+      else if Ix >= 14 then
+        SumRight := SumRight + Res.ThicknessAngstrom[Iy * 20 + Ix];
+    end;
+  Assert.IsTrue(SumRight > 0.0);
+  Assert.IsTrue(SumLeft < SumRight * 0.05,
+    'Static mask under sfmBoth must stay sharply blocked on left side without azimuthal averaging');
+end;
+
+procedure TMaskDesignTests.TestCpuMaskCrossingReplayIdentityInGas;
+var
+  CfgBlock, CfgRec: TTransportConfig;
+  SiMat: TMaterialEntry;
+  Mask: TMaskSpec;
+  Compiled: TCompiledMask;
+  ResBlock, ResRec: TTransportResult;
+  ReplayGrid: TArray<Double>;
+  I, C, Ix, Iy, MultiCrossCount, ZeroCrossCount, CrossCnt, SrcIdx, Flags, MIdx: Integer;
+  Survive: Boolean;
+  Px, Py, SumSq, SumRef, RelRmse: Double;
+begin
+  SiMat := LoadMat('Si');
+  CfgBlock := Default(TTransportConfig);
+  CfgBlock.Geometry.ChamberRadiusMm := 225.0;
+  CfgBlock.Geometry.ChamberHeightMm := 350.0;
+  CfgBlock.Geometry.ShutterOpen := True;
+  CfgBlock.Geometry.ShutterZMm := 40.0;
+  CfgBlock.Geometry.SubstrateWidthXMm := 50.0;
+  CfgBlock.Geometry.SubstrateWidthYMm := 50.0;
+  CfgBlock.SourceMode := srmSequential;
+  CfgBlock.Sources := [MakeTestSource(SiMat, 0.0, 0.0, 100.0)];
+  CfgBlock.SubstrateMotion := smStatic;
+  CfgBlock.StaticFilterMode := sfmOff;
+  CfgBlock.PressureArPa := MTorrToPa(2.0);
+  CfgBlock.GasTempK := 300.0;
+  CfgBlock.RarefactionAlpha := 0.0;
+  CfgBlock.GridNx := 16;
+  CfgBlock.GridNy := 16;
+  CfgBlock.NumParticles := 120000;
+  CfgBlock.DepositionTimeSec := 10.0;
+  CfgBlock.Seed := 12345;
+  CfgBlock.NumThreads := 2;
+
+  Mask := CreateDefaultMaskSpec(mmShutter, 45.0);
+  Mask.BlockOutsideOuterRadius := False;
+  Mask.ShapeKind := mskSlitProfile;
+  Mask.Polarity := mpApertureCutout;
+  SetLength(Mask.SlitKnots, 3);
+  Mask.SlitKnots[0].U := -35.0; Mask.SlitKnots[0].VMin := -12.0; Mask.SlitKnots[0].VMax := 12.0;
+  Mask.SlitKnots[1].U := 0.0;   Mask.SlitKnots[1].VMin := -22.0; Mask.SlitKnots[1].VMax := 22.0;
+  Mask.SlitKnots[2].U := 35.0;  Mask.SlitKnots[2].VMin := -12.0; Mask.SlitKnots[2].VMax := 12.0;
+
+  CfgRec := CfgBlock;
+  CfgBlock.Geometry.Masks := CompileMasksForGeometry(CfgBlock.Geometry, [CfgBlock.Sources[0].Pose], [Mask]);
+  CfgRec.Geometry.Masks := CompileMasksForGeometry(CfgRec.Geometry, [CfgRec.Sources[0].Pose], [Mask], [0]);
+  CfgRec.RecordMaskPackets := True;
+
+  ResBlock := RunTransportMC(CfgBlock);
+  ResRec := RunTransportMC(CfgRec);
+  Assert.IsTrue(Length(ResRec.MaskPackets) > 1000, 'Expected substantial mask crossing packets recorded');
+
+  Compiled := CompileMaskToSdf(Mask, 0, False, MASK_SDF_RES);
+  SetLength(ReplayGrid, 16 * 16);
+  MultiCrossCount := 0;
+  ZeroCrossCount := 0;
+  for I := 0 to High(ResRec.MaskPackets) do
+  begin
+    UnpackMaskHitPacketMeta(ResRec.MaskPackets[I].Meta, SrcIdx, CrossCnt, Flags);
+    if CrossCnt = 0 then Inc(ZeroCrossCount);
+    if CrossCnt >= 2 then Inc(MultiCrossCount);
+    Survive := True;
+    for C := 0 to CrossCnt - 1 do
+    begin
+      MIdx := UnpackMaskIndex(ResRec.MaskPackets[I].PackedMaskIdx, C);
+      if (MIdx = 0) and (not IsCompiledMaskOpen(Compiled, ResRec.MaskPackets[I].U[C], ResRec.MaskPackets[I].V[C])) then
+      begin
+        Survive := False;
+        Break;
+      end;
+    end;
+    if Survive then
+    begin
+      Px := ResRec.MaskPackets[I].SubX;
+      Py := ResRec.MaskPackets[I].SubY;
+      Ix := Floor((Px + 25.0) * (16.0 / 50.0));
+      Iy := Floor((Py + 25.0) * (16.0 / 50.0));
+      if (Ix >= 0) and (Ix < 16) and (Iy >= 0) and (Iy < 16) then
+        ReplayGrid[Iy * 16 + Ix] := ReplayGrid[Iy * 16 + Ix] + ResRec.MaskPackets[I].WeightA;
+    end;
+  end;
+
+  Assert.IsTrue(ZeroCrossCount > 0, 'Expected some bypass packets with CrossCount=0 when OuterRadius=45 mm');
+  Px := 0.0;
+  Py := 0.0;
+  for I := 0 to High(ReplayGrid) do
+  begin
+    Px := Px + ReplayGrid[I];
+    Py := Py + ResBlock.ThicknessAngstrom[I];
+  end;
+  Assert.IsTrue(Py > 0.0);
+  Assert.IsTrue(Abs(Px - Py) / Py < 0.03,
+    Format('Expected total replayed thickness to match forward MC (sumReplay=%.3f, sumBlock=%.3f, diff=%.2f%%)',
+      [Px, Py, 100.0 * Abs(Px - Py) / Py]));
+
+  // Compare 4x4 coarse-binned maps so Poisson shot noise per bin is small
+  SumSq := 0.0;
+  SumRef := 0.0;
+  for Iy := 0 to 3 do
+    for Ix := 0 to 3 do
+    begin
+      Px := 0.0;
+      Py := 0.0;
+      for C := 0 to 3 do
+        for SrcIdx := 0 to 3 do
+        begin
+          I := (Iy * 4 + C) * 16 + (Ix * 4 + SrcIdx);
+          Px := Px + ReplayGrid[I];
+          Py := Py + ResBlock.ThicknessAngstrom[I];
+        end;
+      SumSq := SumSq + Sqr(Px - Py);
+      SumRef := SumRef + Sqr(Py);
+    end;
+  Assert.IsTrue(SumRef > 0.0);
+  RelRmse := 100.0 * Sqrt(SumSq / SumRef);
+  Assert.IsTrue(RelRmse < 8.0,
+    Format('Expected coarse 4x4 recorded-trajectory replay to match direct forward MC in 2 mTorr Ar (RelRMSE=%.2f%%, multi=%d, zero=%d)',
+      [RelRmse, MultiCrossCount, ZeroCrossCount]));
 end;
 
 initialization
