@@ -14,6 +14,7 @@ uses
   System.StrUtils, System.Diagnostics, System.SyncObjs, System.DateUtils,
   System.Generics.Collections,
   PVDCalc.Types,
+  PVDCalc.Mask,
   PVDCalc.Materials,
   PVDCalc.BergReactive,
   PVDCalc.TargetBCA,
@@ -77,6 +78,8 @@ begin
   Result.BladeTrajectory.BladePosXMm := Copy(ASrc.BladeTrajectory.BladePosXMm);
   Result.CalibrationDatasets := Copy(ASrc.CalibrationDatasets);
   Result.FitBounds := Copy(ASrc.FitBounds);
+  Result.Masks := CloneMaskSpecs(ASrc.Masks);
+  Result.MaskDesign := CloneMaskDesignSettings(ASrc.MaskDesign);
 end;
 
 procedure WriteUtf8NoBom(const APath, AContent: string);
@@ -627,6 +630,7 @@ begin
 
   TransportCfg := Default(TTransportConfig);
   TransportCfg.Geometry := AProj.Chamber;
+  TransportCfg.Geometry.Masks := BuildCompiledProjectMasks(AProj);
   if AProj.Substrate.WidthXMm > 0.0 then
     TransportCfg.Geometry.SubstrateWidthXMm := AProj.Substrate.WidthXMm;
   if AProj.Substrate.WidthYMm > 0.0 then

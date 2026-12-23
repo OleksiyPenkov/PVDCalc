@@ -4,7 +4,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.IOUtils, System.Math, System.JSON,
-  PVDCalc.Types, PVDCalc.Geometry, PVDCalc.TransportMC;
+  PVDCalc.Types, PVDCalc.Mask, PVDCalc.Geometry, PVDCalc.TransportMC;
 
 const
   PVDX_SCHEMA_VERSION = 1;
@@ -168,6 +168,8 @@ type
     CalibrationDatasets: TArray<TCalibrationDatasetSpec>;
     FitBounds: TArray<TFitParamBound>;
     Lfpso: TPvdLfpsoOptions;
+    Masks: TArray<TMaskSpec>;
+    MaskDesign: TMaskDesignSettings;
   end;
 
   TDemoProjectEntry = record
@@ -192,6 +194,8 @@ function LoadProjectFromJsonObject(const ARoot: TJSONObject): TPvdProject;
 function LoadProjectFromFile(const AFilePath: string): TPvdProject;
 procedure SaveProjectToFile(const AProject: TPvdProject; const AFilePath: string);
 function ValidateProject(const AProject: TPvdProject; out AErrors: TArray<string>): Boolean;
+function BuildCompiledProjectMasks(const AProject: TPvdProject;
+  const ARecordOnlyIndices: TArray<Integer> = nil): TArray<TCompiledMask>;
 function ResolveDataDemosDir: string;
 function GetUserProjectsDir: string;
 function GetUserDemosDir: string;
@@ -727,6 +731,347 @@ begin
   Result.Simulation.UseGPU := True;
   Result.Simulation.StaticFilterMode := sfmBoth;
   Result.Lfpso := DefaultLfpsoOptions;
+  Result.MaskDesign := CreateDefaultMaskDesignSettings;
+end;
+
+function CadMountToJson(const ACad: TMaskCadMountSpec): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.AddPair('flange_margin_mm', SafeJsonNum(ACad.FlangeMarginMm));
+  Result.AddPair('bolt_count', TJSONNumber.Create(ACad.BoltCount));
+  Result.AddPair('bolt_circle_radius_mm', SafeJsonNum(ACad.BoltCircleRadiusMm));
+  Result.AddPair('bolt_hole_diameter_mm', SafeJsonNum(ACad.BoltHoleDiameterMm));
+  Result.AddPair('bolt_phase_deg', SafeJsonNum(ACad.BoltPhaseDeg));
+  Result.AddPair('alignment_notch', TJSONBool.Create(ACad.AlignmentNotch));
+end;
+
+procedure ReadCadMountFromJson(AObj: TJSONObject; var ACad: TMaskCadMountSpec);
+begin
+  if AObj = nil then
+    Exit;
+  ACad.FlangeMarginMm := ReadJsonDouble(AObj, 'flange_margin_mm', ACad.FlangeMarginMm);
+  ACad.BoltCount := ReadJsonInt(AObj, 'bolt_count', ACad.BoltCount);
+  ACad.BoltCircleRadiusMm := ReadJsonDouble(AObj, 'bolt_circle_radius_mm', ACad.BoltCircleRadiusMm);
+  ACad.BoltHoleDiameterMm := ReadJsonDouble(AObj, 'bolt_hole_diameter_mm', ACad.BoltHoleDiameterMm);
+  ACad.BoltPhaseDeg := ReadJsonDouble(AObj, 'bolt_phase_deg', ACad.BoltPhaseDeg);
+  ACad.AlignmentNotch := ReadJsonBool(AObj, 'alignment_notch', ACad.AlignmentNotch);
+end;
+
+function MaskSpecToJson(const AMask: TMaskSpec): TJSONObject;
+var
+  Arr, LoopArr, PtArr: TJSONArray;
+  Obj: TJSONObject;
+  I, J: Integer;
+begin
+  Result := TJSONObject.Create;
+  Result.AddPair('id', AMask.Id);
+  Result.AddPair('name', AMask.Name);
+  Result.AddPair('enabled', TJSONBool.Create(AMask.Enabled));
+  Result.AddPair('mount', MaskMountToStr(AMask.Mount));
+  Result.AddPair('source_index', TJSONNumber.Create(AMask.SourceIndex));
+  Result.AddPair('z_mm', SafeJsonNum(AMask.ZMm));
+  Result.AddPair('z_offset_mm', SafeJsonNum(AMask.ZOffsetMm));
+  Result.AddPair('center_x_mm', SafeJsonNum(AMask.CenterXMm));
+  Result.AddPair('center_y_mm', SafeJsonNum(AMask.CenterYMm));
+  Result.AddPair('outer_radius_mm', SafeJsonNum(AMask.OuterRadiusMm));
+  Result.AddPair('rotation_deg', SafeJsonNum(AMask.RotationDeg));
+  Result.AddPair('track_holder_orbit', TJSONBool.Create(AMask.TrackHolderOrbit));
+  Result.AddPair('block_outside_outer_radius', TJSONBool.Create(AMask.BlockOutsideOuterRadius));
+  Result.AddPair('polarity', MaskPolarityToStr(AMask.Polarity));
+  Result.AddPair('num_struts', TJSONNumber.Create(AMask.NumStruts));
+  Result.AddPair('strut_width_mm', SafeJsonNum(AMask.StrutWidthMm));
+  Result.AddPair('strut_phase_deg', SafeJsonNum(AMask.StrutPhaseDeg));
+  Result.AddPair('shape_kind', MaskShapeToStr(AMask.ShapeKind));
+  Result.AddPair('symmetric_slit', TJSONBool.Create(AMask.SymmetricSlit));
+
+  if Length(AMask.SlitKnots) > 0 then
+  begin
+    Arr := TJSONArray.Create;
+    for I := 0 to High(AMask.SlitKnots) do
+    begin
+      Obj := TJSONObject.Create;
+      Obj.AddPair('u', SafeJsonNum(AMask.SlitKnots[I].U));
+      Obj.AddPair('v_min', SafeJsonNum(AMask.SlitKnots[I].VMin));
+      Obj.AddPair('v_max', SafeJsonNum(AMask.SlitKnots[I].VMax));
+      Arr.AddElement(Obj);
+    end;
+    Result.AddPair('slit_knots', Arr);
+  end;
+
+  Result.AddPair('polar_num_sectors', TJSONNumber.Create(AMask.PolarNumSectors));
+  Result.AddPair('polar_phase_deg', SafeJsonNum(AMask.PolarPhaseDeg));
+  if Length(AMask.PolarKnots) > 0 then
+  begin
+    Arr := TJSONArray.Create;
+    for I := 0 to High(AMask.PolarKnots) do
+    begin
+      Obj := TJSONObject.Create;
+      Obj.AddPair('r', SafeJsonNum(AMask.PolarKnots[I].R));
+      Obj.AddPair('open_angle_deg', SafeJsonNum(AMask.PolarKnots[I].OpenAngleDeg));
+      Arr.AddElement(Obj);
+    end;
+    Result.AddPair('polar_knots', Arr);
+  end;
+
+  Result.AddPair('contour_offset_u', SafeJsonNum(AMask.ContourOffsetU));
+  Result.AddPair('contour_offset_v', SafeJsonNum(AMask.ContourOffsetV));
+  if Length(AMask.ContourRadii) > 0 then
+  begin
+    Arr := TJSONArray.Create;
+    for I := 0 to High(AMask.ContourRadii) do
+      Arr.AddElement(SafeJsonNum(AMask.ContourRadii[I]));
+    Result.AddPair('contour_radii', Arr);
+  end;
+
+  if Length(AMask.PolygonLoops) > 0 then
+  begin
+    Arr := TJSONArray.Create;
+    for I := 0 to High(AMask.PolygonLoops) do
+    begin
+      LoopArr := TJSONArray.Create;
+      for J := 0 to High(AMask.PolygonLoops[I]) do
+      begin
+        PtArr := TJSONArray.Create;
+        PtArr.AddElement(SafeJsonNum(AMask.PolygonLoops[I][J].U));
+        PtArr.AddElement(SafeJsonNum(AMask.PolygonLoops[I][J].V));
+        LoopArr.AddElement(PtArr);
+      end;
+      Arr.AddElement(LoopArr);
+    end;
+    Result.AddPair('polygon_loops', Arr);
+  end;
+
+  Result.AddPair('grid_nu', TJSONNumber.Create(AMask.GridNu));
+  Result.AddPair('grid_nv', TJSONNumber.Create(AMask.GridNv));
+  Result.AddPair('grid_half_extent_mm', SafeJsonNum(AMask.GridHalfExtentMm));
+  if Length(AMask.GridOpen) > 0 then
+  begin
+    Arr := TJSONArray.Create;
+    for I := 0 to High(AMask.GridOpen) do
+      Arr.AddElement(TJSONNumber.Create(AMask.GridOpen[I]));
+    Result.AddPair('grid_open', Arr);
+  end;
+  Result.AddPair('cad_mount', CadMountToJson(AMask.CadMount));
+end;
+
+function LoadMaskSpecFromJson(AObj: TJSONObject): TMaskSpec;
+var
+  Arr, LoopArr, PtArr: TJSONArray;
+  Item: TJSONObject;
+  I, J: Integer;
+begin
+  Result := CreateDefaultMaskSpec(StrToMaskMount(ReadJsonString(AObj, 'mount', 'shutter')),
+    ReadJsonDouble(AObj, 'outer_radius_mm', 55.0));
+  Result.Id := ReadJsonString(AObj, 'id', Result.Id);
+  Result.Name := ReadJsonString(AObj, 'name', Result.Name);
+  Result.Enabled := ReadJsonBool(AObj, 'enabled', Result.Enabled);
+  Result.SourceIndex := ReadJsonInt(AObj, 'source_index', Result.SourceIndex);
+  Result.ZMm := ReadJsonDouble(AObj, 'z_mm', Result.ZMm);
+  Result.ZOffsetMm := ReadJsonDouble(AObj, 'z_offset_mm', Result.ZOffsetMm);
+  Result.CenterXMm := ReadJsonDouble(AObj, 'center_x_mm', Result.CenterXMm);
+  Result.CenterYMm := ReadJsonDouble(AObj, 'center_y_mm', Result.CenterYMm);
+  Result.RotationDeg := ReadJsonDouble(AObj, 'rotation_deg', Result.RotationDeg);
+  Result.TrackHolderOrbit := ReadJsonBool(AObj, 'track_holder_orbit', Result.TrackHolderOrbit);
+  Result.BlockOutsideOuterRadius := ReadJsonBool(AObj, 'block_outside_outer_radius', Result.BlockOutsideOuterRadius);
+  Result.Polarity := StrToMaskPolarity(ReadJsonString(AObj, 'polarity', 'aperture'));
+  Result.NumStruts := ReadJsonInt(AObj, 'num_struts', Result.NumStruts);
+  Result.StrutWidthMm := ReadJsonDouble(AObj, 'strut_width_mm', Result.StrutWidthMm);
+  Result.StrutPhaseDeg := ReadJsonDouble(AObj, 'strut_phase_deg', Result.StrutPhaseDeg);
+  Result.ShapeKind := StrToMaskShape(ReadJsonString(AObj, 'shape_kind', 'slit'));
+  Result.SymmetricSlit := ReadJsonBool(AObj, 'symmetric_slit', Result.SymmetricSlit);
+
+  Arr := AObj.GetValue<TJSONArray>('slit_knots', nil);
+  if Arr <> nil then
+  begin
+    SetLength(Result.SlitKnots, Arr.Count);
+    for I := 0 to Arr.Count - 1 do
+    begin
+      Item := Arr.Items[I] as TJSONObject;
+      Result.SlitKnots[I].U := ReadJsonDouble(Item, 'u', 0.0);
+      Result.SlitKnots[I].VMin := ReadJsonDouble(Item, 'v_min', 0.0);
+      Result.SlitKnots[I].VMax := ReadJsonDouble(Item, 'v_max', 0.0);
+    end;
+  end;
+
+  Result.PolarNumSectors := ReadJsonInt(AObj, 'polar_num_sectors', Result.PolarNumSectors);
+  Result.PolarPhaseDeg := ReadJsonDouble(AObj, 'polar_phase_deg', Result.PolarPhaseDeg);
+  Arr := AObj.GetValue<TJSONArray>('polar_knots', nil);
+  if Arr <> nil then
+  begin
+    SetLength(Result.PolarKnots, Arr.Count);
+    for I := 0 to Arr.Count - 1 do
+    begin
+      Item := Arr.Items[I] as TJSONObject;
+      Result.PolarKnots[I].R := ReadJsonDouble(Item, 'r', 0.0);
+      Result.PolarKnots[I].OpenAngleDeg := ReadJsonDouble(Item, 'open_angle_deg', 0.0);
+    end;
+  end;
+
+  Result.ContourOffsetU := ReadJsonDouble(AObj, 'contour_offset_u', 0.0);
+  Result.ContourOffsetV := ReadJsonDouble(AObj, 'contour_offset_v', 0.0);
+  Arr := AObj.GetValue<TJSONArray>('contour_radii', nil);
+  if Arr <> nil then
+  begin
+    SetLength(Result.ContourRadii, Arr.Count);
+    for I := 0 to Arr.Count - 1 do
+      Result.ContourRadii[I] := Arr.Items[I].AsType<Double>;
+  end;
+
+  Arr := AObj.GetValue<TJSONArray>('polygon_loops', nil);
+  if Arr <> nil then
+  begin
+    SetLength(Result.PolygonLoops, Arr.Count);
+    for I := 0 to Arr.Count - 1 do
+    begin
+      LoopArr := Arr.Items[I] as TJSONArray;
+      SetLength(Result.PolygonLoops[I], LoopArr.Count);
+      for J := 0 to LoopArr.Count - 1 do
+      begin
+        PtArr := LoopArr.Items[J] as TJSONArray;
+        if PtArr.Count >= 2 then
+        begin
+          Result.PolygonLoops[I][J].U := PtArr.Items[0].AsType<Double>;
+          Result.PolygonLoops[I][J].V := PtArr.Items[1].AsType<Double>;
+        end;
+      end;
+    end;
+  end;
+
+  Result.GridNu := ReadJsonInt(AObj, 'grid_nu', Result.GridNu);
+  Result.GridNv := ReadJsonInt(AObj, 'grid_nv', Result.GridNv);
+  Result.GridHalfExtentMm := ReadJsonDouble(AObj, 'grid_half_extent_mm', Result.OuterRadiusMm);
+  Arr := AObj.GetValue<TJSONArray>('grid_open', nil);
+  if Arr <> nil then
+  begin
+    SetLength(Result.GridOpen, Arr.Count);
+    for I := 0 to Arr.Count - 1 do
+      Result.GridOpen[I] := Byte(Arr.Items[I].AsType<Integer> and 1);
+  end;
+  ReadCadMountFromJson(AObj.GetValue<TJSONObject>('cad_mount', nil), Result.CadMount);
+end;
+
+function MaskDesignToJson(const AD: TMaskDesignSettings): TJSONObject;
+var
+  TgtObj: TJSONObject;
+  Arr: TJSONArray;
+  I: Integer;
+begin
+  Result := TJSONObject.Create;
+  Result.AddPair('multi_source_mode', MaskMultiSourceModeToStr(AD.MultiSourceMode));
+  Result.AddPair('cosputter_objective', MaskCosputterObjectiveToStr(AD.CosputterObjective));
+  Result.AddPair('mount', MaskMountToStr(AD.Mount));
+  Result.AddPair('auto_select_shape', TJSONBool.Create(AD.AutoSelectShape));
+  Result.AddPair('shape_kind', MaskShapeToStr(AD.ShapeKind));
+  Result.AddPair('polarity', MaskPolarityToStr(AD.Polarity));
+  Result.AddPair('z_mm', SafeJsonNum(AD.ZMm));
+  Result.AddPair('z_offset_mm', SafeJsonNum(AD.ZOffsetMm));
+  Result.AddPair('outer_radius_mm', SafeJsonNum(AD.OuterRadiusMm));
+  Result.AddPair('min_feature_width_mm', SafeJsonNum(AD.MinFeatureWidthMm));
+  Result.AddPair('frame_margin_mm', SafeJsonNum(AD.FrameMarginMm));
+  Result.AddPair('min_transmission', SafeJsonNum(AD.MinTransmission));
+  Result.AddPair('weight_rms', SafeJsonNum(AD.WeightRms));
+  Result.AddPair('weight_pv', SafeJsonNum(AD.WeightPv));
+  Result.AddPair('weight_trans', SafeJsonNum(AD.WeightTrans));
+  Result.AddPair('weight_flux', SafeJsonNum(AD.WeightFlux));
+  Result.AddPair('weight_smooth', SafeJsonNum(AD.WeightSmooth));
+  Result.AddPair('num_knots', TJSONNumber.Create(AD.NumKnots));
+  Result.AddPair('polar_num_sectors', TJSONNumber.Create(AD.PolarNumSectors));
+  Result.AddPair('grid_res_2d', TJSONNumber.Create(AD.GridRes2D));
+  Result.AddPair('num_struts', TJSONNumber.Create(AD.NumStruts));
+  Result.AddPair('strut_width_mm', SafeJsonNum(AD.StrutWidthMm));
+  Result.AddPair('particles', TJSONNumber.Create(AD.Particles));
+  Result.AddPair('max_mask_packets', TJSONNumber.Create(AD.MaxMaskPackets));
+  Result.AddPair('verify_full_mc', TJSONBool.Create(AD.VerifyFullMc));
+  Result.AddPair('use_gpu', TJSONBool.Create(AD.UseGPU));
+  if Length(AD.SelectedSources) > 0 then
+  begin
+    Arr := TJSONArray.Create;
+    for I := 0 to High(AD.SelectedSources) do
+      Arr.AddElement(TJSONNumber.Create(AD.SelectedSources[I]));
+    Result.AddPair('selected_sources', Arr);
+  end;
+  TgtObj := TJSONObject.Create;
+  TgtObj.AddPair('target_kind', MaskTargetKindToStr(AD.Target.TargetKind));
+  TgtObj.AddPair('axis_1d', MaskAxis1DToStr(AD.Target.Axis1D));
+  TgtObj.AddPair('profile_mode', MaskProfileModeToStr(AD.Target.ProfileMode));
+  TgtObj.AddPair('base_thickness_A', SafeJsonNum(AD.Target.BaseThicknessA));
+  TgtObj.AddPair('linear_slope_per_mm', SafeJsonNum(AD.Target.LinearSlopePerMm));
+  TgtObj.AddPair('use_circular_roi', TJSONBool.Create(AD.Target.UseCircularRoi));
+  TgtObj.AddPair('roi_radius_mm', SafeJsonNum(AD.Target.RoiRadiusMm));
+  TgtObj.AddPair('roi_edge_margin_mm', SafeJsonNum(AD.Target.RoiEdgeMarginMm));
+  Result.AddPair('target', TgtObj);
+  Result.AddPair('cad_mount', CadMountToJson(AD.CadMount));
+end;
+
+function LoadMaskDesignFromJson(AObj: TJSONObject): TMaskDesignSettings;
+var
+  TgtObj: TJSONObject;
+  Arr: TJSONArray;
+  I: Integer;
+begin
+  Result := CreateDefaultMaskDesignSettings;
+  if AObj = nil then
+    Exit;
+  Result.MultiSourceMode := StrToMaskMultiSourceMode(ReadJsonString(AObj, 'multi_source_mode', 'single'));
+  Result.CosputterObjective := StrToMaskCosputterObjective(ReadJsonString(AObj, 'cosputter_objective', 'per_source'));
+  Result.Mount := StrToMaskMount(ReadJsonString(AObj, 'mount', 'shutter'));
+  Result.AutoSelectShape := ReadJsonBool(AObj, 'auto_select_shape', Result.AutoSelectShape);
+  Result.ShapeKind := StrToMaskShape(ReadJsonString(AObj, 'shape_kind', 'slit'));
+  Result.Polarity := StrToMaskPolarity(ReadJsonString(AObj, 'polarity', 'aperture'));
+  Result.ZMm := ReadJsonDouble(AObj, 'z_mm', Result.ZMm);
+  Result.ZOffsetMm := ReadJsonDouble(AObj, 'z_offset_mm', Result.ZOffsetMm);
+  Result.OuterRadiusMm := ReadJsonDouble(AObj, 'outer_radius_mm', Result.OuterRadiusMm);
+  Result.MinFeatureWidthMm := ReadJsonDouble(AObj, 'min_feature_width_mm', Result.MinFeatureWidthMm);
+  Result.FrameMarginMm := ReadJsonDouble(AObj, 'frame_margin_mm', Result.FrameMarginMm);
+  Result.MinTransmission := ReadJsonDouble(AObj, 'min_transmission', Result.MinTransmission);
+  Result.WeightRms := ReadJsonDouble(AObj, 'weight_rms', Result.WeightRms);
+  Result.WeightPv := ReadJsonDouble(AObj, 'weight_pv', Result.WeightPv);
+  Result.WeightTrans := ReadJsonDouble(AObj, 'weight_trans', Result.WeightTrans);
+  Result.WeightFlux := ReadJsonDouble(AObj, 'weight_flux', Result.WeightFlux);
+  Result.WeightSmooth := ReadJsonDouble(AObj, 'weight_smooth', Result.WeightSmooth);
+  Result.NumKnots := ReadJsonInt(AObj, 'num_knots', Result.NumKnots);
+  Result.PolarNumSectors := ReadJsonInt(AObj, 'polar_num_sectors', Result.PolarNumSectors);
+  Result.GridRes2D := ReadJsonInt(AObj, 'grid_res_2d', Result.GridRes2D);
+  Result.NumStruts := ReadJsonInt(AObj, 'num_struts', Result.NumStruts);
+  Result.StrutWidthMm := ReadJsonDouble(AObj, 'strut_width_mm', Result.StrutWidthMm);
+  Result.Particles := ReadJsonInt64(AObj, 'particles', Result.Particles);
+  Result.MaxMaskPackets := ReadJsonInt(AObj, 'max_mask_packets', Result.MaxMaskPackets);
+  Result.VerifyFullMc := ReadJsonBool(AObj, 'verify_full_mc', Result.VerifyFullMc);
+  Result.UseGPU := ReadJsonBool(AObj, 'use_gpu', Result.UseGPU);
+  Arr := AObj.GetValue<TJSONArray>('selected_sources', nil);
+  if Arr <> nil then
+  begin
+    SetLength(Result.SelectedSources, Arr.Count);
+    for I := 0 to Arr.Count - 1 do
+      Result.SelectedSources[I] := Arr.Items[I].AsType<Integer>;
+  end;
+  TgtObj := AObj.GetValue<TJSONObject>('target', nil);
+  if TgtObj <> nil then
+  begin
+    Result.Target.TargetKind := StrToMaskTargetKind(ReadJsonString(TgtObj, 'target_kind', 'uniform'));
+    Result.Target.Axis1D := StrToMaskAxis1D(ReadJsonString(TgtObj, 'axis_1d', 'x'));
+    Result.Target.ProfileMode := StrToMaskProfileMode(ReadJsonString(TgtObj, 'profile_mode', 'relative'));
+    Result.Target.BaseThicknessA := ReadJsonDouble(TgtObj, 'base_thickness_A', Result.Target.BaseThicknessA);
+    Result.Target.LinearSlopePerMm := ReadJsonDouble(TgtObj, 'linear_slope_per_mm', Result.Target.LinearSlopePerMm);
+    Result.Target.UseCircularRoi := ReadJsonBool(TgtObj, 'use_circular_roi', Result.Target.UseCircularRoi);
+    Result.Target.RoiRadiusMm := ReadJsonDouble(TgtObj, 'roi_radius_mm', Result.Target.RoiRadiusMm);
+    Result.Target.RoiEdgeMarginMm := ReadJsonDouble(TgtObj, 'roi_edge_margin_mm', Result.Target.RoiEdgeMarginMm);
+  end;
+  ReadCadMountFromJson(AObj.GetValue<TJSONObject>('cad_mount', nil), Result.CadMount);
+end;
+
+function BuildCompiledProjectMasks(const AProject: TPvdProject;
+  const ARecordOnlyIndices: TArray<Integer>): TArray<TCompiledMask>;
+var
+  AllPoses: TArray<TSourcePose>;
+  I: Integer;
+begin
+  if Length(AProject.Masks) = 0 then
+    Exit(nil);
+  SetLength(AllPoses, Length(AProject.Sources));
+  for I := 0 to High(AProject.Sources) do
+    AllPoses[I] := AProject.Sources[I].Pose;
+  Result := CompileMasksForGeometry(AProject.Chamber, AllPoses, AProject.Masks, ARecordOnlyIndices);
 end;
 
 function ProjectToJsonObject(const AProject: TPvdProject): TJSONObject;
@@ -950,6 +1295,15 @@ begin
     LfpsoObj.AddPair('use_constriction', TJSONBool.Create(AProject.Lfpso.UseConstriction));
     LfpsoObj.AddPair('shake', TJSONBool.Create(AProject.Lfpso.Shake));
     Result.AddPair('lfpso', LfpsoObj);
+
+    if Length(AProject.Masks) > 0 then
+    begin
+      BoundsArr := TJSONArray.Create;
+      for I := 0 to High(AProject.Masks) do
+        BoundsArr.AddElement(MaskSpecToJson(AProject.Masks[I]));
+      Result.AddPair('masks', BoundsArr);
+      Result.AddPair('mask_design', MaskDesignToJson(AProject.MaskDesign));
+    end;
   except
     Result.Free;
     raise;
@@ -1269,6 +1623,15 @@ begin
     Result.Lfpso.UseConstriction := ReadJsonBool(LfpsoObj, 'use_constriction', Result.Lfpso.UseConstriction);
     Result.Lfpso.Shake := ReadJsonBool(LfpsoObj, 'shake', Result.Lfpso.Shake);
   end;
+
+  BoundsArr := ARoot.GetValue<TJSONArray>('masks', nil);
+  if BoundsArr <> nil then
+  begin
+    SetLength(Result.Masks, BoundsArr.Count);
+    for I := 0 to BoundsArr.Count - 1 do
+      Result.Masks[I] := LoadMaskSpecFromJson(BoundsArr.Items[I] as TJSONObject);
+  end;
+  Result.MaskDesign := LoadMaskDesignFromJson(ARoot.GetValue<TJSONObject>('mask_design', nil));
 end;
 
 function LoadProjectFromFile(const AFilePath: string): TPvdProject;
@@ -1573,6 +1936,25 @@ begin
             ErrList.Add(Format('fit_bounds[%d] (%s): log_scale requires max > 0', [I, ParamKey]));
         end;
       end;
+    end;
+
+    for I := 0 to High(AProject.Masks) do
+    begin
+      if not AProject.Masks[I].Enabled then
+        Continue;
+      if AProject.Masks[I].OuterRadiusMm <= 0.0 then
+        ErrList.Add(Format('masks[%d].outer_radius_mm must be > 0', [I]));
+      if AProject.Masks[I].NumStruts < 0 then
+        ErrList.Add(Format('masks[%d].num_struts must be >= 0', [I]));
+      if (AProject.Masks[I].Mount = mmStandaloneZ) and (AProject.Masks[I].ZMm <= 0.0) then
+        ErrList.Add(Format('masks[%d].z_mm must be > 0 for standalone mask', [I]));
+      if (AProject.Masks[I].Mount = mmSourceChimney) and (Length(AProject.Sources) > 0) and
+         ((AProject.Masks[I].SourceIndex < 0) or (AProject.Masks[I].SourceIndex >= Length(AProject.Sources))) then
+        ErrList.Add(Format('masks[%d].source_index out of range [0..%d]', [I, High(AProject.Sources)]));
+      if (AProject.Masks[I].ShapeKind = mskGrid2D) and
+         ((AProject.Masks[I].GridNu <= 0) or (AProject.Masks[I].GridNv <= 0) or
+          (Length(AProject.Masks[I].GridOpen) < AProject.Masks[I].GridNu * AProject.Masks[I].GridNv)) then
+        ErrList.Add(Format('masks[%d].grid_open size must match grid_nu * grid_nv', [I]));
     end;
 
     AErrors := ErrList.ToArray;

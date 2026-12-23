@@ -7,6 +7,7 @@ uses
   System.SyncObjs, System.Diagnostics, System.Generics.Collections,
   System.Generics.Defaults,
   PVDCalc.Types,
+  PVDCalc.Mask,
   PVDCalc.Materials,
   PVDCalc.BergReactive,
   PVDCalc.TargetBCA,
@@ -259,6 +260,8 @@ begin
   Result.BladeTrajectory.BladePosXMm := Copy(ASrc.BladeTrajectory.BladePosXMm);
   Result.CalibrationDatasets := Copy(ASrc.CalibrationDatasets);
   Result.FitBounds := Copy(ASrc.FitBounds);
+  Result.Masks := CloneMaskSpecs(ASrc.Masks);
+  Result.MaskDesign := CloneMaskDesignSettings(ASrc.MaskDesign);
 end;
 
 function CloneMaterialEntry(const ASrc: TMaterialEntry): TMaterialEntry;

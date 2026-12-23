@@ -13,7 +13,9 @@ uses
   PVDCalc.TargetBCA,
   PVDCalc.Geometry,
   PVDCalc.TransportMC,
-  PVDCalc.GpuTransport;
+  PVDCalc.GpuTransport,
+  PVDCalc.ProjectIO,
+  System.JSON;
 
 type
   [TestFixture]
@@ -46,6 +48,8 @@ type
     procedure TestCpuMaskCrossingReplayIdentityInGas;
     [Test]
     procedure TestGpuMaskForwardAndRecordingParity;
+    [Test]
+    procedure TestProjectIoMasksRoundTripAndBackwardCompat;
   end;
 
 implementation
@@ -845,6 +849,110 @@ begin
   finally
     Gpu.Free;
   end;
+end;
+
+procedure TMaskDesignTests.TestProjectIoMasksRoundTripAndBackwardCompat;
+var
+  DemosDir, TempPath: string;
+  DemoFiles: TArray<string>;
+  Proj, Loaded: TPvdProject;
+  Obj: TJSONObject;
+  Errs: TArray<string>;
+  M0, M1, M2: TMaskSpec;
+  F: string;
+  I: Integer;
+begin
+  // 1. All existing v1 demo files load cleanly with empty Masks
+  DemosDir := ResolveDataDemosDir;
+  DemoFiles := TDirectory.GetFiles(DemosDir, '*.pvdx');
+  Assert.IsTrue(Length(DemoFiles) >= 1, 'Expected demo .pvdx files');
+  for F in DemoFiles do
+  begin
+    Proj := LoadProjectFromFile(F);
+    Assert.AreEqual(0, Integer(Length(Proj.Masks)), 'Legacy demo must have 0 masks: ' + ExtractFileName(F));
+    Assert.IsTrue(ValidateProject(Proj, Errs), 'Legacy demo must validate: ' + ExtractFileName(F));
+  end;
+
+  // 2. Round-trip 3 masks + MaskDesign settings through JSON and file
+  Proj := CreateDefaultAdsProject;
+  M0 := CreateDefaultMaskSpec(mmShutter, 55.0);
+  M0.Id := 'sh_0';
+  M0.Name := 'Shutter Slit';
+  M0.ShapeKind := mskSlitProfile;
+  SetLength(M0.SlitKnots, 3);
+  M0.SlitKnots[0].U := -30; M0.SlitKnots[0].VMin := -8;  M0.SlitKnots[0].VMax := 8;
+  M0.SlitKnots[1].U := 0;   M0.SlitKnots[1].VMin := -18; M0.SlitKnots[1].VMax := 18;
+  M0.SlitKnots[2].U := 30;  M0.SlitKnots[2].VMin := -8;  M0.SlitKnots[2].VMax := 8;
+
+  M1 := CreateDefaultMaskSpec(mmSourceChimney, 50.0);
+  M1.Id := 'ch_0';
+  M1.Name := 'Chimney Polar Blocker';
+  M1.SourceIndex := 0;
+  M1.Polarity := mpShadowBlocker;
+  M1.NumStruts := 3;
+  M1.StrutWidthMm := 2.5;
+  M1.ShapeKind := mskPolarProfile;
+  M1.PolarNumSectors := 2;
+  SetLength(M1.PolarKnots, 2);
+  M1.PolarKnots[0].R := 5;  M1.PolarKnots[0].OpenAngleDeg := 60;
+  M1.PolarKnots[1].R := 45; M1.PolarKnots[1].OpenAngleDeg := 40;
+  M1.CadMount.BoltCount := 6;
+  M1.CadMount.BoltCircleRadiusMm := 54;
+
+  M2 := CreateDefaultMaskSpec(mmStandaloneZ, 40.0);
+  M2.Id := 'st_0';
+  M2.Name := 'Standalone Grid2D';
+  M2.ZMm := 32.0;
+  M2.ShapeKind := mskGrid2D;
+  M2.GridNu := 8;
+  M2.GridNv := 8;
+  M2.GridHalfExtentMm := 40.0;
+  SetLength(M2.GridOpen, 64);
+  for I := 0 to 63 do
+    M2.GridOpen[I] := Byte(I and 1);
+
+  Proj.Masks := [M0, M1, M2];
+  Proj.MaskDesign.Mount := mmSourceChimney;
+  Proj.MaskDesign.MinFeatureWidthMm := 1.25;
+  Proj.MaskDesign.Target.TargetKind := mtkLinear1D;
+  Proj.MaskDesign.Target.Axis1D := mtaY;
+  Proj.MaskDesign.Target.LinearSlopePerMm := 0.015;
+
+  Assert.IsTrue(ValidateProject(Proj, Errs), 'Valid masked project must pass ValidateProject');
+
+  Obj := ProjectToJsonObject(Proj);
+  try
+    Loaded := LoadProjectFromJsonObject(Obj);
+  finally
+    Obj.Free;
+  end;
+  Assert.AreEqual(3, Integer(Length(Loaded.Masks)));
+  Assert.AreEqual('Shutter Slit', Loaded.Masks[0].Name);
+  Assert.AreEqual(3, Integer(Length(Loaded.Masks[0].SlitKnots)));
+  Assert.AreEqual(Ord(mpShadowBlocker), Ord(Loaded.Masks[1].Polarity));
+  Assert.AreEqual(3, Loaded.Masks[1].NumStruts);
+  Assert.AreEqual(6, Loaded.Masks[1].CadMount.BoltCount);
+  Assert.AreEqual(64, Integer(Length(Loaded.Masks[2].GridOpen)));
+  Assert.AreEqual(Ord(mtaY), Ord(Loaded.MaskDesign.Target.Axis1D));
+  Assert.AreEqual(0.015, Loaded.MaskDesign.Target.LinearSlopePerMm, 1.0e-9);
+
+  TempPath := TPath.Combine(TPath.GetTempPath, 'pvdcalc_maskio_' + TGUID.NewGuid.ToString + '.pvdx');
+  try
+    SaveProjectToFile(Proj, TempPath);
+    Loaded := LoadProjectFromFile(TempPath);
+    Assert.AreEqual(3, Integer(Length(Loaded.Masks)));
+    Assert.IsTrue(Length(BuildCompiledProjectMasks(Loaded)) = 3);
+  finally
+    if TFile.Exists(TempPath) then
+      TFile.Delete(TempPath);
+  end;
+
+  // 3. Invalid mask bounds rejected by ValidateProject
+  Proj.Masks[0].OuterRadiusMm := -5.0;
+  Assert.IsFalse(ValidateProject(Proj, Errs), 'Negative OuterRadiusMm must fail ValidateProject');
+  Proj.Masks[0].OuterRadiusMm := 55.0;
+  Proj.Masks[1].SourceIndex := 99;
+  Assert.IsFalse(ValidateProject(Proj, Errs), 'Out-of-range SourceIndex must fail ValidateProject');
 end;
 
 initialization

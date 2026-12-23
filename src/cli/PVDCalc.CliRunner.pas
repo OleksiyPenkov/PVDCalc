@@ -13,6 +13,7 @@ uses
   Winapi.Windows,
   System.IOUtils, System.Math, System.JSON, System.Diagnostics, System.StrUtils,
   PVDCalc.Types,
+  PVDCalc.Mask,
   PVDCalc.Materials,
   PVDCalc.BergReactive,
   PVDCalc.TargetBCA,
@@ -310,6 +311,7 @@ begin
 
   TransportCfg := Default(TTransportConfig);
   TransportCfg.Geometry := Proj.Chamber;
+  TransportCfg.Geometry.Masks := BuildCompiledProjectMasks(Proj);
   if Proj.Substrate.WidthXMm > 0.0 then
     TransportCfg.Geometry.SubstrateWidthXMm := Proj.Substrate.WidthXMm;
   if Proj.Substrate.WidthYMm > 0.0 then

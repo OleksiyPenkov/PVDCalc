@@ -5,6 +5,7 @@ interface
 uses
   System.SysUtils, System.Classes, System.SyncObjs,
   PVDCalc.Types,
+  PVDCalc.Mask,
   PVDCalc.Materials,
   PVDCalc.Geometry,
   PVDCalc.BergReactive,
@@ -222,6 +223,8 @@ begin
 
   Result.BladeTrajectory.TimesSec := Copy(ASrc.BladeTrajectory.TimesSec);
   Result.BladeTrajectory.BladePosXMm := Copy(ASrc.BladeTrajectory.BladePosXMm);
+  Result.Masks := CloneMaskSpecs(ASrc.Masks);
+  Result.MaskDesign := CloneMaskDesignSettings(ASrc.MaskDesign);
 
   Result.CalibrationDatasets := Copy(ASrc.CalibrationDatasets);
   for I := 0 to High(Result.CalibrationDatasets) do
@@ -326,6 +329,7 @@ begin
 
   TransportCfg := Default(TTransportConfig);
   TransportCfg.Geometry := Proj.Chamber;
+  TransportCfg.Geometry.Masks := BuildCompiledProjectMasks(Proj);
   if Proj.Substrate.WidthXMm > 0.0 then
     TransportCfg.Geometry.SubstrateWidthXMm := Proj.Substrate.WidthXMm;
   if Proj.Substrate.WidthYMm > 0.0 then
