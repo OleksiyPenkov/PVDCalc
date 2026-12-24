@@ -685,9 +685,17 @@ begin
     else
     begin
       Ji := ACtx.BohmFluxMm2S;
-      Je := ACtx.ElectronSatFluxMm2S * Exp(EnsureRange((ARfRectShiftV - DVs) / ACtx.TeEv, -700.0, 700.0));
+      if DVs <= ARfRectShiftV then
+      begin
+        Je := ACtx.ElectronSatFluxMm2S;
+        DjeDv := 0.0;
+      end
+      else
+      begin
+        Je := ACtx.ElectronSatFluxMm2S * Exp(Max(-700.0, (ARfRectShiftV - DVs) / ACtx.TeEv));
+        DjeDv := Je / ACtx.TeEv;
+      end;
       DjiDv := 0.0;
-      DjeDv := Je / ACtx.TeEv;
     end;
     FVal := V - AVsStart - ScaleA * (Ji - Je);
     FDeriv := 1.0 - ScaleA * (DjiDv - DjeDv);

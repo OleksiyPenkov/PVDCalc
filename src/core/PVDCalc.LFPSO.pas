@@ -783,9 +783,10 @@ var
   GridNx, GridNy, NumCells, Ix, Iy, I, RIdx, K, S, SrcIdx: Integer;
   WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp: Double;
   DepTimeSec, MeanMetalFlux, VmM, VmO, VmN, UsM, UsO, UsN: Double;
+  PrevVmM, PrevVmO, PrevVmN, PrevUsM, PrevUsO, PrevUsN, PrevVmEff, PrevUsEff, PrevAtomVolEff: Double;
   ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux, ResputFluxSub, ResputFluxPrev: Double;
   OldThick, NewThick, ScaleLayer, FilmErodeCap, TFracSub: Double;
-  PriorThick, StepGross, JArrCond, PrevAtomVolA3, PrevErodeCap: Double;
+  PriorThick, StepGross, JArrCond, PrevErodeCap: Double;
   AllowSubEtch, HasPriorArr, HandledNucleation: Boolean;
   SubMat: TMaterialEntry;
   SubAtomVolA3: Double;
@@ -817,9 +818,12 @@ begin
     ResolveProjectSubstrateMaterial(AProject, SubMat, SubAtomVolA3);
   HasPriorArr := Length(APriorCoalescedThick) = NumCells;
   if AHasPriorTopMat then
-    PrevAtomVolA3 := ((Max(1.0, APriorTopMat.MassAmu) / Max(1.0e-6, APriorTopMat.DensityGCm3)) / AVOGADRO) * 1.0e10
+    ComputeFilmMolarVolumes(APriorTopMat, PrevVmM, PrevVmO, PrevVmN, PrevUsM, PrevUsO, PrevUsN)
   else
-    PrevAtomVolA3 := SubAtomVolA3;
+  begin
+    PrevVmM := 0.0; PrevVmO := 0.0; PrevVmN := 0.0;
+    PrevUsM := 0.0; PrevUsO := 0.0; PrevUsN := 0.0;
+  end;
 
   SrcIdx := EnsureRange(ASourceIdx, 0, High(AProject.Sources));
   if AProject.Substrate.Motion = smRotate then
@@ -933,17 +937,19 @@ begin
           end
           else if AHasPriorTopMat then
           begin
+            PrevVmEff := ThetaM * PrevVmM + ThetaO * PrevVmO + ThetaN * PrevVmN;
+            PrevUsEff := Max(0.5, ThetaM * PrevUsM + ThetaO * PrevUsO + ThetaN * PrevUsN);
+            PrevAtomVolEff := (PrevVmEff / AVOGADRO) * 1.0e10 *
+              (ThetaM * CompoundDepositingMetalFraction(APriorTopMat) + ThetaO + ThetaN);
             ResputFluxPrev := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
                 RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
-                Max(1, APriorTopMat.AtomicNumberZ), Max(1.0, APriorTopMat.MassAmu),
-                Max(0.5, APriorTopMat.SurfaceBindingEv)) +
+                Max(1, APriorTopMat.AtomicNumberZ), Max(1.0, APriorTopMat.MassAmu), PrevUsEff) +
               TInterp * ComputeSheathResputterFluxForFilm(
                 RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
-                Max(1, APriorTopMat.AtomicNumberZ), Max(1.0, APriorTopMat.MassAmu),
-                Max(0.5, APriorTopMat.SurfaceBindingEv));
+                Max(1, APriorTopMat.AtomicNumberZ), Max(1.0, APriorTopMat.MassAmu), PrevUsEff);
             if ResputFluxPrev > JArrCond then
             begin
-              PrevErodeCap := (ResputFluxPrev - JArrCond) * DepTimeSec * PrevAtomVolA3;
+              PrevErodeCap := (ResputFluxPrev - JArrCond) * DepTimeSec * PrevAtomVolEff;
               if PrevErodeCap <= PriorThick then
                 NewThick := PriorThick - PrevErodeCap
               else
@@ -958,7 +964,17 @@ begin
                 if ResputFluxSub > JArrCond then
                   NewThick := -(ResputFluxSub - JArrCond) * (TFracSub * DepTimeSec) * SubAtomVolA3
                 else
-                  NewThick := Max(0.0, StepGross * TFracSub);
+                begin
+                  ResputFlux := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+                      RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
+                      Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff) +
+                    TInterp * ComputeSheathResputterFluxForFilm(
+                      RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
+                      Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff);
+                  FilmErodeCap := ResputFlux * DepTimeSec * AtomVolEff *
+                    (ThetaM * CompoundDepositingMetalFraction(AMat) + ThetaO + ThetaN);
+                  NewThick := Max(0.0, (StepGross - FilmErodeCap) * TFracSub);
+                end;
               end;
               ATransport.ThicknessAngstrom[I] := NewThick;
               HandledNucleation := True;
@@ -998,7 +1014,10 @@ begin
                 TInterp * ComputeSheathResputterFluxForFilm(
                   RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
                   Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
-              NewThick := -ResputFluxSub * (TFracSub * DepTimeSec) * SubAtomVolA3;
+              if ResputFluxSub > JArrCond then
+                NewThick := -(ResputFluxSub - JArrCond) * (TFracSub * DepTimeSec) * SubAtomVolA3
+              else
+                NewThick := 0.0;
               ATransport.ThicknessAngstrom[I] := NewThick;
               if Length(ATransport.SourceThicknessAngstrom) = 1 then
               begin
@@ -1422,7 +1441,11 @@ begin
             TInterp * ComputeSheathResputterFluxForFilm(
               RingSheaths[K + 1], SheathMat, AProject.Simulation.SplitMolecularImpacts,
               Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
-          SubEtchDelta := -ResputFluxSub * (TFracSub * DepTimeSec) * SubAtomVolA3;
+          JArrCondTot := SumAtomWeight / DepTimeSec;
+          if ResputFluxSub > JArrCondTot then
+            SubEtchDelta := -(ResputFluxSub - JArrCondTot) * (TFracSub * DepTimeSec) * SubAtomVolA3
+          else
+            SubEtchDelta := 0.0;
           ATransport.ThicknessAngstrom[I] := SubEtchDelta;
           if HasSourceMaps then
             for S := 0 to NumSources - 1 do
