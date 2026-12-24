@@ -2230,10 +2230,10 @@ procedure TfrmMain.actAboutExecute(Sender: TObject);
 var
   Msg: string;
 begin
-  Msg := 'PVDCalc 1.0.1' + sLineBreak +
+  Msg := 'PVDCalc 1.1.0' + sLineBreak +
     '3D Magnetron Sputtering, Bipolar Sheath, Reactive Berg & LVF Blade Simulator' + sLineBreak +
     'Copyright (C) 2026 Oleksiy Penkov / MultilayerLab';
-  AppendLog('PVDCalc 1.0.1');
+  AppendLog('PVDCalc 1.1.0');
   if Visible then
     MessageDlg(Msg, mtInformation, [mbOK], 0);
 end;

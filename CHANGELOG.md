@@ -2,6 +2,31 @@
 
 All notable changes to `PVDCalc` are documented in this file.
 
+## [1.1.0] - 2026-12-24
+
+### Added
+- **Planar Proximity & Shadow Mask Design Subsystem:**
+  - Mask data model, signed-distance-field (SDF) compiler, and Marching Squares contour extraction (`PVDCalc.Mask.pas`), plus DXF, SVG, and CSV CAD export/import (`PVDCalc.MaskCAD.pas`).
+  - CPU and Direct3D 11 GPU planar mask SDF ray-tracing and partitioned crossing-packet recording (`PVDCalc.TransportMC.pas`, `PVDCalc.GpuTransport.pas`).
+  - Exact trajectory-replay inverse mask optimizer (`PVDCalc.MaskOpt.pas`) and backward-compatible `masks` / `mask_design` `.pvdx` schema (`PVDCalc.ProjectIO.pas`).
+  - Full front-end integration: `PVDCalcCLI.exe mask-design` and masked `calc`, MCP `design_mask` and `export_mask` tools (`15` tools total, exercised in `smoke/session.ps1`), and the desktop GUI `Mask Design` tab with 2D/profile plots and 3D chamber mask overlay.
+- **Ceramic `Si3N4` Compound Target & Gaseous-Component Molar-Volume Parity:**
+  - Added `Si3N4` to `data/materials.json` (`14` entries) and `CompoundDepositingMetalFraction` (`PVDCalc.Materials.pas`) across CPU, GPU, mask packets, and LFPSO resputtering.
+- **RF Bulk-Plasma Oscillation & Sheath CX-Neutral Resputtering:**
+  - Added `plasma.rf_Vp_amplitude_V` (`13.56 MHz` bulk-plasma rectification $\bar{V}_p = V_{p0} + T_e \ln I_0(V_{\text{rf,p}}/T_e)$, insulating dielectric capacitive divider, bimodal width, and clamped electron saturation in `PVDCalc.SheathBipolar.pas`).
+  - Added fast sheath charge-exchange neutral (`Ar`, `O2`, `N2`) resputtering in `ComputeSheathResputterFluxForFilm` (`PVDCalc.LFPSO.pas`).
+- **Two-Stage Bare-Substrate Etching & Sub-Monolayer Nucleation Barrier:**
+  - Added `substrate.allow_substrate_etching` and `substrate.substrate_material_symbol` across `ProjectIO`, CPU/GPU transport post-pass, and `LFPSO` sheath resputtering, including non-volatile nucleation-blockade physics on bare substrates and reactive stoichiometry-preserving sequential underlayer passivation.
+
+### Fixed
+- Upgraded `PVDCalc.McpTools.pas` and `PVDCalc.GuiWorker.pas` from single-source `ApplySheathIonResputteringToMap` to multi-source `ApplySheathResputteringForProject` for CLI/LFPSO parity.
+- Fixed `ComputeSmoothNonUniformityPct` (`PVDCalc.LFPSO.pas`) `MaxVal` initialization (`-1.0e30`) to handle negative etched thickness maps safely.
+
+### Verification
+- Full Win64 build (`build.cmd`): `0` project compiler warnings.
+- Automated DUnitX suite (`tests\run_tests.cmd`): `149/149` tests passed (`0` failed, `0` errored, `0` FastMM5 memory leaks).
+- MCP stdio smoke harness (`smoke\session.ps1`): `14/14` checks passed across all `15` registered tools.
+
 ## [1.0.1] - 2026-12-22
 
 ### Changed

@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
-    [string]$AppVersion = '1.0.1',
+    [string]$AppVersion = '1.1.0',
     [string]$RsVars     = 'C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat',
     [string]$Iscc       = '',
     [string]$OutputRoot = ''
