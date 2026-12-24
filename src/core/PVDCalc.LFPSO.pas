@@ -771,17 +771,22 @@ begin
   end;
 end;
 
-procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
+procedure ApplySheathIonResputteringWithUnderlayer(const AProject: TPvdProject;
   const AMat: TMaterialEntry; ATotalPowerW, APressureArPa, APressureO2Pa,
   APressureN2Pa: Double; var ATransport: TTransportResult;
-  ASourceIdx: Integer; AMetalFluxOverride: Double);
+  ASourceIdx: Integer; AMetalFluxOverride: Double;
+  const APriorCoalescedThick: TArray<Double>; AHasPriorTopMat: Boolean;
+  const APriorTopMat: TMaterialEntry);
+const
+  COALESCENCE_THICK_A = 5.0;
 var
   GridNx, GridNy, NumCells, Ix, Iy, I, RIdx, K, S, SrcIdx: Integer;
   WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp: Double;
   DepTimeSec, MeanMetalFlux, VmM, VmO, VmN, UsM, UsO, UsN: Double;
-  ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux, ResputFluxSub: Double;
+  ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux, ResputFluxSub, ResputFluxPrev: Double;
   OldThick, NewThick, ScaleLayer, FilmErodeCap, TFracSub: Double;
-  AllowSubEtch: Boolean;
+  PriorThick, StepGross, JArrCond, PrevAtomVolA3, PrevErodeCap: Double;
+  AllowSubEtch, HasPriorArr, HandledNucleation: Boolean;
   SubMat: TMaterialEntry;
   SubAtomVolA3: Double;
   SheathIn: TSheathInput;
@@ -810,6 +815,11 @@ begin
 
   AllowSubEtch := AProject.Substrate.AllowSubstrateEtching and
     ResolveProjectSubstrateMaterial(AProject, SubMat, SubAtomVolA3);
+  HasPriorArr := Length(APriorCoalescedThick) = NumCells;
+  if AHasPriorTopMat then
+    PrevAtomVolA3 := ((Max(1.0, APriorTopMat.MassAmu) / Max(1.0e-6, APriorTopMat.DensityGCm3)) / AVOGADRO) * 1.0e10
+  else
+    PrevAtomVolA3 := SubAtomVolA3;
 
   SrcIdx := EnsureRange(ASourceIdx, 0, High(AProject.Sources));
   if AProject.Substrate.Motion = smRotate then
@@ -887,47 +897,119 @@ begin
         UsEff := ThetaM * UsM + ThetaO * UsO + ThetaN * UsN;
         AtomVolEff := (VmEff / AVOGADRO) * 1.0e10;
 
-        ResputFlux := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
-            RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
-            Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff) +
-          TInterp * ComputeSheathResputterFluxForFilm(
-            RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
-            Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff);
+        if HasPriorArr then
+          PriorThick := Max(0.0, APriorCoalescedThick[I])
+        else
+          PriorThick := 0.0;
+        StepGross := Max(0.0, OldThick - PriorThick);
+        JArrCond := StepGross / (DepTimeSec * Max(1.0e-30, AtomVolEff));
 
-        if ResputFlux > 0.0 then
+        HandledNucleation := False;
+        if AllowSubEtch then
         begin
-          FilmErodeCap := ResputFlux * DepTimeSec * AtomVolEff *
-            (ThetaM * CompoundDepositingMetalFraction(AMat) + ThetaO + ThetaN);
-          if (not AllowSubEtch) or (FilmErodeCap <= OldThick) then
+          if PriorThick < COALESCENCE_THICK_A then
           begin
-            NewThick := Max(0.0, OldThick - FilmErodeCap);
-            ATransport.ThicknessAngstrom[I] := NewThick;
-            ScaleLayer := NewThick / OldThick;
-            for S := 0 to High(ATransport.SourceThicknessAngstrom) do
-              if I <= High(ATransport.SourceThicknessAngstrom[S]) then
-                ATransport.SourceThicknessAngstrom[S][I] :=
-                  ATransport.SourceThicknessAngstrom[S][I] * ScaleLayer;
-          end
-          else
-          begin
-            TFracSub := 1.0 - (OldThick / FilmErodeCap);
             ResputFluxSub := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
                 RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
                 Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv)) +
               TInterp * ComputeSheathResputterFluxForFilm(
                 RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
                 Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
-            NewThick := -ResputFluxSub * (TFracSub * DepTimeSec) * SubAtomVolA3;
-            ATransport.ThicknessAngstrom[I] := NewThick;
-            if Length(ATransport.SourceThicknessAngstrom) = 1 then
+            if ResputFluxSub > JArrCond then
             begin
-              if I <= High(ATransport.SourceThicknessAngstrom[0]) then
-                ATransport.SourceThicknessAngstrom[0][I] := NewThick;
-            end
-            else
+              NewThick := -(ResputFluxSub - JArrCond) * DepTimeSec * SubAtomVolA3;
+              ATransport.ThicknessAngstrom[I] := NewThick;
+              if Length(ATransport.SourceThicknessAngstrom) = 1 then
+              begin
+                if I <= High(ATransport.SourceThicknessAngstrom[0]) then
+                  ATransport.SourceThicknessAngstrom[0][I] := NewThick;
+              end
+              else
+                for S := 0 to High(ATransport.SourceThicknessAngstrom) do
+                  if I <= High(ATransport.SourceThicknessAngstrom[S]) then
+                    ATransport.SourceThicknessAngstrom[S][I] := 0.0;
+              HandledNucleation := True;
+            end;
+          end
+          else if AHasPriorTopMat then
+          begin
+            ResputFluxPrev := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+                RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
+                Max(1, APriorTopMat.AtomicNumberZ), Max(1.0, APriorTopMat.MassAmu),
+                Max(0.5, APriorTopMat.SurfaceBindingEv)) +
+              TInterp * ComputeSheathResputterFluxForFilm(
+                RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
+                Max(1, APriorTopMat.AtomicNumberZ), Max(1.0, APriorTopMat.MassAmu),
+                Max(0.5, APriorTopMat.SurfaceBindingEv));
+            if ResputFluxPrev > JArrCond then
+            begin
+              PrevErodeCap := (ResputFluxPrev - JArrCond) * DepTimeSec * PrevAtomVolA3;
+              if PrevErodeCap <= PriorThick then
+                NewThick := PriorThick - PrevErodeCap
+              else
+              begin
+                TFracSub := 1.0 - (PriorThick / PrevErodeCap);
+                ResputFluxSub := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+                    RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
+                    Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv)) +
+                  TInterp * ComputeSheathResputterFluxForFilm(
+                    RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
+                    Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
+                if ResputFluxSub > JArrCond then
+                  NewThick := -(ResputFluxSub - JArrCond) * (TFracSub * DepTimeSec) * SubAtomVolA3
+                else
+                  NewThick := Max(0.0, StepGross * TFracSub);
+              end;
+              ATransport.ThicknessAngstrom[I] := NewThick;
+              HandledNucleation := True;
+            end;
+          end;
+        end;
+
+        if not HandledNucleation then
+        begin
+          ResputFlux := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+              RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
+              Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff) +
+            TInterp * ComputeSheathResputterFluxForFilm(
+              RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
+              Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff);
+
+          if ResputFlux > 0.0 then
+          begin
+            FilmErodeCap := ResputFlux * DepTimeSec * AtomVolEff *
+              (ThetaM * CompoundDepositingMetalFraction(AMat) + ThetaO + ThetaN);
+            if (not AllowSubEtch) or (FilmErodeCap <= OldThick) then
+            begin
+              NewThick := Max(0.0, OldThick - FilmErodeCap);
+              ATransport.ThicknessAngstrom[I] := NewThick;
+              ScaleLayer := NewThick / OldThick;
               for S := 0 to High(ATransport.SourceThicknessAngstrom) do
                 if I <= High(ATransport.SourceThicknessAngstrom[S]) then
-                  ATransport.SourceThicknessAngstrom[S][I] := 0.0;
+                  ATransport.SourceThicknessAngstrom[S][I] :=
+                    ATransport.SourceThicknessAngstrom[S][I] * ScaleLayer;
+            end
+            else
+            begin
+              TFracSub := 1.0 - (OldThick / FilmErodeCap);
+              ResputFluxSub := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+                  RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
+                  Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv)) +
+                TInterp * ComputeSheathResputterFluxForFilm(
+                  RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
+                  Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
+              NewThick := -ResputFluxSub * (TFracSub * DepTimeSec) * SubAtomVolA3;
+              ATransport.ThicknessAngstrom[I] := NewThick;
+              if Length(ATransport.SourceThicknessAngstrom) = 1 then
+              begin
+                if I <= High(ATransport.SourceThicknessAngstrom[0]) then
+                  ATransport.SourceThicknessAngstrom[0][I] := NewThick;
+              end
+              else
+                for S := 0 to High(ATransport.SourceThicknessAngstrom) do
+                  if I <= High(ATransport.SourceThicknessAngstrom[S]) then
+                    ATransport.SourceThicknessAngstrom[S][I] := 0.0;
+            end;
           end;
         end;
       end
@@ -952,6 +1034,19 @@ begin
   end;
 end;
 
+procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
+  const AMat: TMaterialEntry; ATotalPowerW, APressureArPa, APressureO2Pa,
+  APressureN2Pa: Double; var ATransport: TTransportResult;
+  ASourceIdx: Integer; AMetalFluxOverride: Double);
+var
+  EmptyMat: TMaterialEntry;
+begin
+  EmptyMat := Default(TMaterialEntry);
+  ApplySheathIonResputteringWithUnderlayer(AProject, AMat, ATotalPowerW,
+    APressureArPa, APressureO2Pa, APressureN2Pa, ATransport, ASourceIdx,
+    AMetalFluxOverride, nil, False, EmptyMat);
+end;
+
 procedure ApplySheathResputteringForProject(const AProject: TPvdProject;
   const AMats: TArray<TMaterialEntry>; ATotalPowerW, APressureArPa,
   APressureO2Pa, APressureN2Pa: Double; var ATransport: TTransportResult);
@@ -961,15 +1056,15 @@ var
   WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp, DepTimeSec: Double;
   ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux, ResputFluxSub: Double;
   SumAtomWeight, CellTotalNew, FracS, OldThickS, NewThickS, OldTotalThick: Double;
-  TotalFilmErodeCap, TFracSub, SubEtchDelta, StepGross, PrevTotal, NewTotal: Double;
-  AllowSubEtch: Boolean;
-  SubMat, SheathMat: TMaterialEntry;
+  TotalFilmErodeCap, TFracSub, SubEtchDelta, StepGross, PrevTotal, NewTotal, JArrCondTot: Double;
+  AllowSubEtch, HasPriorTopMat, AnyCoalescedAfter: Boolean;
+  SubMat, SheathMat, PriorTopMat: TMaterialEntry;
   SubAtomVolA3: Double;
   SheathIn: TSheathInput;
   RingRadii: TArray<Double>;
   RingSheaths: TArray<TSheathResult>;
   VmM, VmO, VmN, UsM, UsO, UsN, FallbackW, AtomVolCell, AtomWeightCell, UsCell, ErodeCapCell: TArray<Double>;
-  TotalThick, FilmAboveSub, SubCrater: TArray<Double>;
+  TotalThick, FilmAboveSub, SubCrater, PriorSnap: TArray<Double>;
   LayerTransport: TTransportResult;
   HasSourceMaps: Boolean;
   SeedBase: UInt64;
@@ -1045,6 +1140,8 @@ begin
       FilmAboveSub[I] := 0.0;
       SubCrater[I] := 0.0;
     end;
+    HasPriorTopMat := False;
+    PriorTopMat := Default(TMaterialEntry);
     for S := 0 to NumSources - 1 do
     begin
       if Length(ATransport.SourceThicknessAngstrom[S]) <> NumCells then
@@ -1057,6 +1154,7 @@ begin
       else
         LayerMetalFlux := MeanMetalFlux / NumSources;
 
+      PriorSnap := Copy(FilmAboveSub);
       LayerTransport := ATransport;
       SetLength(LayerTransport.ThicknessAngstrom, NumCells);
       LayerTransport.SourceThicknessAngstrom := nil;
@@ -1070,6 +1168,7 @@ begin
         else
         begin
           SubCrater[I] := SubCrater[I] + (FilmAboveSub[I] + StepGross);
+          PriorSnap[I] := 0.0;
           LayerTransport.ThicknessAngstrom[I] := 0.0;
         end;
       end;
@@ -1078,14 +1177,20 @@ begin
         SrcPower := AProject.Sources[S].DischargePowerW
       else
         SrcPower := ATotalPowerW / NumSources;
-      ApplySheathIonResputteringToMap(AProject, AMats[S], SrcPower,
-        APressureArPa, APressureO2Pa, APressureN2Pa, LayerTransport, S, LayerMetalFlux);
+      ApplySheathIonResputteringWithUnderlayer(AProject, AMats[S], SrcPower,
+        APressureArPa, APressureO2Pa, APressureN2Pa, LayerTransport, S,
+        LayerMetalFlux, PriorSnap, HasPriorTopMat, PriorTopMat);
 
+      AnyCoalescedAfter := False;
       for I := 0 to NumCells - 1 do
       begin
         PrevTotal := TotalThick[I];
         if LayerTransport.ThicknessAngstrom[I] >= 0.0 then
-          FilmAboveSub[I] := LayerTransport.ThicknessAngstrom[I]
+        begin
+          if LayerTransport.ThicknessAngstrom[I] > PriorSnap[I] + 1.0e-6 then
+            AnyCoalescedAfter := True;
+          FilmAboveSub[I] := LayerTransport.ThicknessAngstrom[I];
+        end
         else
         begin
           FilmAboveSub[I] := 0.0;
@@ -1094,6 +1199,11 @@ begin
         NewTotal := FilmAboveSub[I] + SubCrater[I];
         ATransport.SourceThicknessAngstrom[S][I] := NewTotal - PrevTotal;
         TotalThick[I] := NewTotal;
+      end;
+      if AnyCoalescedAfter then
+      begin
+        PriorTopMat := AMats[S];
+        HasPriorTopMat := True;
       end;
     end;
     ATransport.ThicknessAngstrom := TotalThick;
@@ -1242,6 +1352,26 @@ begin
 
         if SumAtomWeight <= 0.0 then
           Continue;
+
+        if AllowSubEtch then
+        begin
+          JArrCondTot := SumAtomWeight / DepTimeSec;
+          ResputFluxSub := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+              RingSheaths[K], SheathMat, AProject.Simulation.SplitMolecularImpacts,
+              Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv)) +
+            TInterp * ComputeSheathResputterFluxForFilm(
+              RingSheaths[K + 1], SheathMat, AProject.Simulation.SplitMolecularImpacts,
+              Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
+          if ResputFluxSub > JArrCondTot then
+          begin
+            SubEtchDelta := -(ResputFluxSub - JArrCondTot) * DepTimeSec * SubAtomVolA3;
+            ATransport.ThicknessAngstrom[I] := SubEtchDelta;
+            if HasSourceMaps then
+              for S := 0 to NumSources - 1 do
+                ATransport.SourceThicknessAngstrom[S][I] := SubEtchDelta * FallbackW[S];
+            Continue;
+          end;
+        end;
 
         TotalFilmErodeCap := 0.0;
         for S := 0 to NumSources - 1 do

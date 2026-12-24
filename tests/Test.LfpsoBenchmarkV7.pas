@@ -1636,10 +1636,11 @@ const
 var
   SiMat, CMat, Si3N4Mat: TMaterialEntry;
   Proj: TPvdProject;
-  BaseTr, TrClamped, TrEtchSi, TrEtchC, SeqTr: TTransportResult;
-  Mats: TArray<TMaterialEntry>;
+  BaseTr, TrClamped, TrEtchSi, TrEtchC, SeqTr, TrCBare, TrCSeed: TTransportResult;
+  Mats, MatsCC: TArray<TMaterialEntry>;
   NegMap: TArray<Double>;
   I, NumCells: Integer;
+  SeedPost0: Double;
 begin
   Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
   Assert.IsTrue(FLib.FindBySymbol('C', CMat));
@@ -1762,6 +1763,79 @@ begin
     NegMap[I] := -100.0 - 5.0 * I;
   Assert.AreEqual(100.0,
     ComputeSmoothNonUniformityPct(NegMap, GRID_N, GRID_N, 20.0, 20.0, False), 1.0e-9);
+
+  Proj := MakeBaseWProject(GRID_N, GRID_N, 20.0);
+  Proj.Sources[0].MaterialSymbol := 'C';
+  Proj.Sources[0].DischargePowerW := 180.0;
+  Proj.Sources[0].Pose.LiftZMm := 120.0;
+  Proj.Substrate.IsInsulating := False;
+  Proj.Substrate.BiasMode := bmDC;
+  Proj.Substrate.BiasV := -50.0;
+  Proj.Substrate.IncludeIonBiasResputtering := True;
+  Proj.Substrate.AllowSubstrateEtching := True;
+  Proj.Substrate.SubstrateMaterialSymbol := 'Si';
+  Proj.Plasma.Vp0V := 15.0;
+  Proj.Plasma.RfVpAmplitudeV := 30.0;
+  Proj.Plasma.ElectronTempEv := 2.5;
+  Proj.Plasma.NiScale := 1.5e17;
+  Proj.Simulation.DepositionTimeSec := 300.0;
+
+  TrCBare := Default(TTransportResult);
+  TrCBare.GridNx := GRID_N;
+  TrCBare.GridNy := GRID_N;
+  TrCBare.SpeciesNames := ['C'];
+  TrCBare.SpeciesKinds := [skTargetNeutral];
+  SetLength(TrCBare.FluxBySpecies, 1);
+  SetLength(TrCBare.FluxBySpecies[0], NumCells);
+  SetLength(TrCBare.ThicknessAngstrom, NumCells);
+  SetLength(TrCBare.SourceThicknessAngstrom, 1);
+  SetLength(TrCBare.SourceThicknessAngstrom[0], NumCells);
+  SetLength(TrCBare.SubstrateThetaO, NumCells);
+  SetLength(TrCBare.SubstrateThetaN, NumCells);
+  for I := 0 to NumCells - 1 do
+  begin
+    TrCBare.ThicknessAngstrom[I] := 60.0;
+    TrCBare.SourceThicknessAngstrom[0][I] := 60.0;
+    TrCBare.FluxBySpecies[0][I] := 2.0e12;
+  end;
+  ApplySheathIonResputteringToMap(Proj, CMat, 180.0, MTorrToPa(2.0), 0.0, 0.0, TrCBare);
+  Assert.IsTrue(TrCBare.ThicknessAngstrom[0] < 0.0,
+    Format('Uncoalesced C on bare Si under ~85 eV sheath must block nucleation and etch Si, got %.2f A',
+      [TrCBare.ThicknessAngstrom[0]]));
+
+  Proj.SourceMode := srmSequential;
+  SetLength(Proj.Sources, 2);
+  Proj.Sources[1] := Proj.Sources[0];
+  Proj.Sources[0].Name := 'C_Seed';
+  Proj.Sources[1].Name := 'C_Biased';
+  TrCSeed := Default(TTransportResult);
+  TrCSeed.GridNx := GRID_N;
+  TrCSeed.GridNy := GRID_N;
+  TrCSeed.SpeciesNames := ['C'];
+  TrCSeed.SpeciesKinds := [skTargetNeutral];
+  SetLength(TrCSeed.FluxBySpecies, 1);
+  SetLength(TrCSeed.FluxBySpecies[0], NumCells);
+  SetLength(TrCSeed.ThicknessAngstrom, NumCells);
+  SetLength(TrCSeed.SourceThicknessAngstrom, 2);
+  SetLength(TrCSeed.SourceThicknessAngstrom[0], NumCells);
+  SetLength(TrCSeed.SourceThicknessAngstrom[1], NumCells);
+  SetLength(TrCSeed.SubstrateThetaO, NumCells);
+  SetLength(TrCSeed.SubstrateThetaN, NumCells);
+  for I := 0 to NumCells - 1 do
+  begin
+    TrCSeed.SourceThicknessAngstrom[0][I] := 350.0;
+    TrCSeed.SourceThicknessAngstrom[1][I] := 60.0;
+    TrCSeed.ThicknessAngstrom[I] := 410.0;
+    TrCSeed.FluxBySpecies[0][I] := 1.0e13;
+  end;
+  MatsCC := [CMat, CMat];
+  ApplySheathResputteringForProject(Proj, MatsCC, 360.0, MTorrToPa(2.0), 0.0, 0.0, TrCSeed);
+  SeedPost0 := TrCSeed.SourceThicknessAngstrom[0][0];
+  Assert.IsTrue(SeedPost0 > 200.0,
+    Format('High-rate C seed layer must coalesce (>200 A), got %.2f A', [SeedPost0]));
+  Assert.IsTrue(TrCSeed.ThicknessAngstrom[0] > SeedPost0 + 40.0,
+    Format('Low-rate C on coalesced C seed must grow (%.2f A vs seed %.2f A)',
+      [TrCSeed.ThicknessAngstrom[0], SeedPost0]));
 end;
 
 initialization
