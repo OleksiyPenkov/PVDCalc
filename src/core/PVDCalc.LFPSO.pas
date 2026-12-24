@@ -156,6 +156,9 @@ procedure ApplySheathResputteringForProject(const AProject: TPvdProject;
   const AMats: TArray<TMaterialEntry>; ATotalPowerW, APressureArPa,
   APressureO2Pa, APressureN2Pa: Double; var ATransport: TTransportResult);
 
+procedure PopulateTransportSubstrateEtchConfig(const AProject: TPvdProject;
+  var ACfg: TTransportConfig);
+
 function ApplyFitVectorToProject(const ABase: TPvdProject;
   const ABounds: TArray<TFitParamBound>; const AX: TArray<Double>): TPvdProject;
 
@@ -369,7 +372,7 @@ begin
 
   SumRaw := 0.0;
   MinVal := 1.0e30;
-  MaxVal := 0.0;
+  MaxVal := -1.0e30;
   for I := 0 to NumCells - 1 do
   begin
     Val := AMap[I];
@@ -512,7 +515,7 @@ procedure ComputeFilmMolarVolumes(const AMat: TMaterialEntry;
 var
   StoichO, StoichN: Double;
 begin
-  AVmM := AMat.MassAmu / Max(0.01, AMat.DensityGcm3);
+  AVmM := (AMat.MassAmu / Max(0.01, AMat.DensityGcm3)) / CompoundDepositingMetalFraction(AMat);
   AUsM := Max(1.0, AMat.SurfaceBindingEv);
 
   if (AMat.Oxide.MetalStoichX > 0.0) and (AMat.Oxide.ReactiveStoichY > 0.0) and
@@ -557,8 +560,8 @@ const
     MASS_AR_AMU, 0.0, MASS_O2_AMU, MASS_O_AMU, MASS_N2_AMU, MASS_N_AMU
   );
 var
-  K, J: Integer;
-  SumW, SpeciesFrac, IonY, ProjZ, ProjM, ProjE, Mult, EBin, WBin: Double;
+  K, G, J: Integer;
+  SumW, CxSumW, CxFlux, SpeciesFrac, IonY, ProjZ, ProjM, ProjE, Mult, EBin, WBin: Double;
 begin
   Result := 0.0;
   if (sfElectronSheathActive in ASheath.Flags) or (ASheath.SheathDropV <= 0.0) or
@@ -620,6 +623,69 @@ begin
 
     Result := Result + ASheath.EffectivePosIonFluxMm2S * SpeciesFrac * IonY;
   end;
+
+  for G := 0 to 2 do
+  begin
+    CxFlux := ASheath.CxGasFluxMm2S[G];
+    if (CxFlux <= 0.0) or (Length(ASheath.CxGasBinsEv) = 0) or
+       (Length(ASheath.CxGasWeights[G]) = 0) then
+      Continue;
+
+    CxSumW := 0.0;
+    for J := 0 to Min(High(ASheath.CxGasBinsEv), High(ASheath.CxGasWeights[G])) do
+      if ASheath.CxGasWeights[G][J] > 0.0 then
+        CxSumW := CxSumW + ASheath.CxGasWeights[G][J];
+    if CxSumW <= 0.0 then
+      Continue;
+
+    if G = 0 then
+    begin
+      ProjZ := 18;
+      ProjM := MASS_AR_AMU;
+      Mult := 1.0;
+    end
+    else if ASplitMolecular and (G = 1) then
+    begin
+      ProjZ := 8;
+      ProjM := MASS_O_AMU;
+      Mult := 2.0;
+    end
+    else if ASplitMolecular and (G = 2) then
+    begin
+      ProjZ := 7;
+      ProjM := MASS_N_AMU;
+      Mult := 2.0;
+    end
+    else if G = 1 then
+    begin
+      ProjZ := 8;
+      ProjM := MASS_O2_AMU;
+      Mult := 1.0;
+    end
+    else
+    begin
+      ProjZ := 7;
+      ProjM := MASS_N2_AMU;
+      Mult := 1.0;
+    end;
+
+    IonY := 0.0;
+    for J := 0 to Min(High(ASheath.CxGasBinsEv), High(ASheath.CxGasWeights[G])) do
+    begin
+      WBin := ASheath.CxGasWeights[G][J];
+      if WBin <= 0.0 then
+        Continue;
+      EBin := ASheath.CxGasBinsEv[J];
+      if Mult > 1.0 then
+        ProjE := 0.5 * EBin
+      else
+        ProjE := EBin;
+      IonY := IonY + (WBin / CxSumW) * Mult *
+        ComputeNormalYamamuraYield(Round(ProjZ), ProjM, AFilmZ, AFilmMass, AFilmUs, ProjE);
+    end;
+
+    Result := Result + CxFlux * IonY;
+  end;
 end;
 
 function BuildSheathInputFromProject(const AProject: TPvdProject;
@@ -640,6 +706,7 @@ begin
     Result.HolderAreaMm2 := AProject.Chamber.HolderAreaMm2;
   Result.WallAreaMm2 := AProject.Chamber.WallAreaMm2;
   Result.PlasmaVp0V := AProject.Plasma.Vp0V;
+  Result.RfVpAmplitudeV := AProject.Plasma.RfVpAmplitudeV;
   Result.ElectronTempEv := AProject.Plasma.ElectronTempEv;
   Result.NiScale := AProject.Plasma.NiScale;
   Result.MetalIonFrac := AProject.Plasma.MetalIonFrac;
@@ -655,6 +722,55 @@ begin
   Result.TargetMassAmu := AMat.MassAmu;
 end;
 
+function ResolveProjectSubstrateMaterial(const AProject: TPvdProject;
+  out ASubMat: TMaterialEntry; out ASubAtomVolA3: Double): Boolean;
+var
+  Lib: TMaterialLibrary;
+  Sym: string;
+begin
+  ASubMat := Default(TMaterialEntry);
+  ASubAtomVolA3 := 0.0;
+  Sym := Trim(AProject.Substrate.SubstrateMaterialSymbol);
+  if Sym = '' then
+    Sym := 'Si';
+  Lib := TMaterialLibrary.Create;
+  try
+    Lib.LoadFromFile(ResolveDataFilePath('materials.json'));
+    Result := Lib.FindBySymbol(Sym, ASubMat) and (not ASubMat.IsGas);
+    if not Result then
+      Result := Lib.FindBySymbol('Si', ASubMat) and (not ASubMat.IsGas);
+  finally
+    Lib.Free;
+  end;
+  if Result then
+    ASubAtomVolA3 := ((Max(1.0, ASubMat.MassAmu) / Max(1.0e-6, ASubMat.DensityGCm3)) / AVOGADRO) * 1.0e10;
+end;
+
+procedure PopulateTransportSubstrateEtchConfig(const AProject: TPvdProject;
+  var ACfg: TTransportConfig);
+var
+  SubMat: TMaterialEntry;
+  SubAtomVol: Double;
+begin
+  if AProject.Substrate.AllowSubstrateEtching and
+     ResolveProjectSubstrateMaterial(AProject, SubMat, SubAtomVol) then
+  begin
+    ACfg.AllowSubstrateEtching := True;
+    ACfg.SubstrateZ := Max(1, SubMat.AtomicNumberZ);
+    ACfg.SubstrateMassAmu := Max(1.0, SubMat.MassAmu);
+    ACfg.SubstrateUsEv := Max(0.5, SubMat.SurfaceBindingEv);
+    ACfg.SubstrateAtomVolA3 := SubAtomVol;
+  end
+  else
+  begin
+    ACfg.AllowSubstrateEtching := False;
+    ACfg.SubstrateZ := 0;
+    ACfg.SubstrateMassAmu := 0.0;
+    ACfg.SubstrateUsEv := 0.0;
+    ACfg.SubstrateAtomVolA3 := 0.0;
+  end;
+end;
+
 procedure ApplySheathIonResputteringToMap(const AProject: TPvdProject;
   const AMat: TMaterialEntry; ATotalPowerW, APressureArPa, APressureO2Pa,
   APressureN2Pa: Double; var ATransport: TTransportResult;
@@ -663,8 +779,11 @@ var
   GridNx, GridNy, NumCells, Ix, Iy, I, RIdx, K, S, SrcIdx: Integer;
   WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp: Double;
   DepTimeSec, MeanMetalFlux, VmM, VmO, VmN, UsM, UsO, UsN: Double;
-  ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux: Double;
-  OldThick, NewThick, ScaleLayer: Double;
+  ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux, ResputFluxSub: Double;
+  OldThick, NewThick, ScaleLayer, FilmErodeCap, TFracSub: Double;
+  AllowSubEtch: Boolean;
+  SubMat: TMaterialEntry;
+  SubAtomVolA3: Double;
   SheathIn: TSheathInput;
   RingRadii: TArray<Double>;
   RingSheaths: TArray<TSheathResult>;
@@ -688,6 +807,9 @@ begin
     WidthY := AProject.Chamber.SubstrateWidthYMm;
   if (WidthX <= 0.0) or (WidthY <= 0.0) then
     Exit;
+
+  AllowSubEtch := AProject.Substrate.AllowSubstrateEtching and
+    ResolveProjectSubstrateMaterial(AProject, SubMat, SubAtomVolA3);
 
   SrcIdx := EnsureRange(ASourceIdx, 0, High(AProject.Sources));
   if AProject.Substrate.Motion = smRotate then
@@ -735,7 +857,8 @@ begin
     for Ix := 0 to GridNx - 1 do
     begin
       I := Iy * GridNx + Ix;
-      if ATransport.ThicknessAngstrom[I] <= 0.0 then
+      OldThick := ATransport.ThicknessAngstrom[I];
+      if (not AllowSubEtch) and (OldThick <= 0.0) then
         Continue;
 
       Xc := -0.5 * WidthX + (Ix + 0.5) * Dx;
@@ -749,38 +872,80 @@ begin
       else
         TInterp := EnsureRange((RVal - RingRadii[K]) / Max(1.0e-12, RingRadii[K + 1] - RingRadii[K]), 0.0, 1.0);
 
-      if I <= High(ATransport.SubstrateThetaO) then
-        ThetaO := EnsureRange(ATransport.SubstrateThetaO[I], 0.0, 1.0)
-      else
-        ThetaO := 0.0;
-      if I <= High(ATransport.SubstrateThetaN) then
-        ThetaN := EnsureRange(ATransport.SubstrateThetaN[I], 0.0, 1.0)
-      else
-        ThetaN := 0.0;
-      ThetaM := Max(0.0, 1.0 - ThetaO - ThetaN);
-      VmEff := ThetaM * VmM + ThetaO * VmO + ThetaN * VmN;
-      UsEff := ThetaM * UsM + ThetaO * UsO + ThetaN * UsN;
-      AtomVolEff := (VmEff / AVOGADRO) * 1.0e10;
-
-      ResputFlux := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
-          RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
-          Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff) +
-        TInterp * ComputeSheathResputterFluxForFilm(
-          RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
-          Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff);
-
-      if ResputFlux > 0.0 then
+      if OldThick > 0.0 then
       begin
-        OldThick := ATransport.ThicknessAngstrom[I];
-        NewThick := Max(0.0, OldThick - ResputFlux * DepTimeSec * AtomVolEff);
-        ATransport.ThicknessAngstrom[I] := NewThick;
-        if OldThick > 0.0 then
+        if I <= High(ATransport.SubstrateThetaO) then
+          ThetaO := EnsureRange(ATransport.SubstrateThetaO[I], 0.0, 1.0)
+        else
+          ThetaO := 0.0;
+        if I <= High(ATransport.SubstrateThetaN) then
+          ThetaN := EnsureRange(ATransport.SubstrateThetaN[I], 0.0, 1.0)
+        else
+          ThetaN := 0.0;
+        ThetaM := Max(0.0, 1.0 - ThetaO - ThetaN);
+        VmEff := ThetaM * VmM + ThetaO * VmO + ThetaN * VmN;
+        UsEff := ThetaM * UsM + ThetaO * UsO + ThetaN * UsN;
+        AtomVolEff := (VmEff / AVOGADRO) * 1.0e10;
+
+        ResputFlux := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+            RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
+            Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff) +
+          TInterp * ComputeSheathResputterFluxForFilm(
+            RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
+            Max(1, AMat.AtomicNumberZ), Max(1.0, AMat.MassAmu), UsEff);
+
+        if ResputFlux > 0.0 then
         begin
-          ScaleLayer := NewThick / OldThick;
-          for S := 0 to High(ATransport.SourceThicknessAngstrom) do
-            if I <= High(ATransport.SourceThicknessAngstrom[S]) then
-              ATransport.SourceThicknessAngstrom[S][I] :=
-                ATransport.SourceThicknessAngstrom[S][I] * ScaleLayer;
+          FilmErodeCap := ResputFlux * DepTimeSec * AtomVolEff *
+            (ThetaM * CompoundDepositingMetalFraction(AMat) + ThetaO + ThetaN);
+          if (not AllowSubEtch) or (FilmErodeCap <= OldThick) then
+          begin
+            NewThick := Max(0.0, OldThick - FilmErodeCap);
+            ATransport.ThicknessAngstrom[I] := NewThick;
+            ScaleLayer := NewThick / OldThick;
+            for S := 0 to High(ATransport.SourceThicknessAngstrom) do
+              if I <= High(ATransport.SourceThicknessAngstrom[S]) then
+                ATransport.SourceThicknessAngstrom[S][I] :=
+                  ATransport.SourceThicknessAngstrom[S][I] * ScaleLayer;
+          end
+          else
+          begin
+            TFracSub := 1.0 - (OldThick / FilmErodeCap);
+            ResputFluxSub := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+                RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
+                Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv)) +
+              TInterp * ComputeSheathResputterFluxForFilm(
+                RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
+                Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
+            NewThick := -ResputFluxSub * (TFracSub * DepTimeSec) * SubAtomVolA3;
+            ATransport.ThicknessAngstrom[I] := NewThick;
+            if Length(ATransport.SourceThicknessAngstrom) = 1 then
+            begin
+              if I <= High(ATransport.SourceThicknessAngstrom[0]) then
+                ATransport.SourceThicknessAngstrom[0][I] := NewThick;
+            end
+            else
+              for S := 0 to High(ATransport.SourceThicknessAngstrom) do
+                if I <= High(ATransport.SourceThicknessAngstrom[S]) then
+                  ATransport.SourceThicknessAngstrom[S][I] := 0.0;
+          end;
+        end;
+      end
+      else
+      begin
+        ResputFluxSub := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+            RingSheaths[K], AMat, AProject.Simulation.SplitMolecularImpacts,
+            Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv)) +
+          TInterp * ComputeSheathResputterFluxForFilm(
+            RingSheaths[K + 1], AMat, AProject.Simulation.SplitMolecularImpacts,
+            Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
+        if ResputFluxSub > 0.0 then
+        begin
+          NewThick := OldThick - ResputFluxSub * DepTimeSec * SubAtomVolA3;
+          ATransport.ThicknessAngstrom[I] := NewThick;
+          if (Length(ATransport.SourceThicknessAngstrom) = 1) and
+             (I <= High(ATransport.SourceThicknessAngstrom[0])) then
+            ATransport.SourceThicknessAngstrom[0][I] := NewThick;
         end;
       end;
     end;
@@ -794,14 +959,17 @@ var
   S, I, Ix, Iy, K, RIdx, NumSources, GridNx, GridNy, NumCells: Integer;
   SumW, W, EffMass, SrcPower, MeanMetalFlux, LayerMetalFlux, TotalThickSum, LayerThickSum: Double;
   WidthX, WidthY, Dx, Dy, Xc, Yc, SrcX, SrcY, RMax, RVal, TInterp, DepTimeSec: Double;
-  ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux: Double;
-  SumAtomWeight, CellTotalNew, FracS, OldThickS, NewThickS: Double;
-  SheathMat: TMaterialEntry;
+  ThetaO, ThetaN, ThetaM, VmEff, UsEff, AtomVolEff, ResputFlux, ResputFluxSub: Double;
+  SumAtomWeight, CellTotalNew, FracS, OldThickS, NewThickS, OldTotalThick: Double;
+  TotalFilmErodeCap, TFracSub, SubEtchDelta, StepGross, PrevTotal, NewTotal: Double;
+  AllowSubEtch: Boolean;
+  SubMat, SheathMat: TMaterialEntry;
+  SubAtomVolA3: Double;
   SheathIn: TSheathInput;
   RingRadii: TArray<Double>;
   RingSheaths: TArray<TSheathResult>;
-  VmM, VmO, VmN, UsM, UsO, UsN, FallbackW, AtomVolCell, AtomWeightCell, UsCell: TArray<Double>;
-  TotalThick: TArray<Double>;
+  VmM, VmO, VmN, UsM, UsO, UsN, FallbackW, AtomVolCell, AtomWeightCell, UsCell, ErodeCapCell: TArray<Double>;
+  TotalThick, FilmAboveSub, SubCrater: TArray<Double>;
   LayerTransport: TTransportResult;
   HasSourceMaps: Boolean;
   SeedBase: UInt64;
@@ -823,6 +991,9 @@ begin
   if (NumCells <= 0) or (NumCells <> GridNx * GridNy) then
     Exit;
 
+  AllowSubEtch := AProject.Substrate.AllowSubstrateEtching and
+    ResolveProjectSubstrateMaterial(AProject, SubMat, SubAtomVolA3);
+
   NumSources := Min(Length(AProject.Sources), Length(AMats));
   if (AProject.SourceMode = srmSequential) and
      (Length(ATransport.SourceThicknessAngstrom) = Length(AProject.Sources)) then
@@ -835,6 +1006,45 @@ begin
     SetLength(TotalThick, NumCells);
     for I := 0 to NumCells - 1 do
       TotalThick[I] := 0.0;
+
+    if not AllowSubEtch then
+    begin
+      for S := 0 to NumSources - 1 do
+      begin
+        if Length(ATransport.SourceThicknessAngstrom[S]) <> NumCells then
+          Continue;
+        LayerThickSum := 0.0;
+        for I := 0 to NumCells - 1 do
+          LayerThickSum := LayerThickSum + Max(0.0, ATransport.SourceThicknessAngstrom[S][I]);
+        if TotalThickSum > 1.0e-12 then
+          LayerMetalFlux := MeanMetalFlux * (LayerThickSum / TotalThickSum)
+        else
+          LayerMetalFlux := MeanMetalFlux / NumSources;
+
+        LayerTransport := ATransport;
+        LayerTransport.ThicknessAngstrom := Copy(ATransport.SourceThicknessAngstrom[S]);
+        LayerTransport.SourceThicknessAngstrom := nil;
+        if AProject.Sources[S].DischargePowerW > 0.0 then
+          SrcPower := AProject.Sources[S].DischargePowerW
+        else
+          SrcPower := ATotalPowerW / NumSources;
+        ApplySheathIonResputteringToMap(AProject, AMats[S], SrcPower,
+          APressureArPa, APressureO2Pa, APressureN2Pa, LayerTransport, S, LayerMetalFlux);
+        ATransport.SourceThicknessAngstrom[S] := LayerTransport.ThicknessAngstrom;
+        for I := 0 to NumCells - 1 do
+          TotalThick[I] := TotalThick[I] + LayerTransport.ThicknessAngstrom[I];
+      end;
+      ATransport.ThicknessAngstrom := TotalThick;
+      Exit;
+    end;
+
+    SetLength(FilmAboveSub, NumCells);
+    SetLength(SubCrater, NumCells);
+    for I := 0 to NumCells - 1 do
+    begin
+      FilmAboveSub[I] := 0.0;
+      SubCrater[I] := 0.0;
+    end;
     for S := 0 to NumSources - 1 do
     begin
       if Length(ATransport.SourceThicknessAngstrom[S]) <> NumCells then
@@ -848,17 +1058,43 @@ begin
         LayerMetalFlux := MeanMetalFlux / NumSources;
 
       LayerTransport := ATransport;
-      LayerTransport.ThicknessAngstrom := Copy(ATransport.SourceThicknessAngstrom[S]);
+      SetLength(LayerTransport.ThicknessAngstrom, NumCells);
       LayerTransport.SourceThicknessAngstrom := nil;
+      for I := 0 to NumCells - 1 do
+      begin
+        StepGross := ATransport.SourceThicknessAngstrom[S][I];
+        if StepGross >= 0.0 then
+          LayerTransport.ThicknessAngstrom[I] := FilmAboveSub[I] + StepGross
+        else if FilmAboveSub[I] + StepGross >= 0.0 then
+          LayerTransport.ThicknessAngstrom[I] := FilmAboveSub[I] + StepGross
+        else
+        begin
+          SubCrater[I] := SubCrater[I] + (FilmAboveSub[I] + StepGross);
+          LayerTransport.ThicknessAngstrom[I] := 0.0;
+        end;
+      end;
+
       if AProject.Sources[S].DischargePowerW > 0.0 then
         SrcPower := AProject.Sources[S].DischargePowerW
       else
         SrcPower := ATotalPowerW / NumSources;
       ApplySheathIonResputteringToMap(AProject, AMats[S], SrcPower,
         APressureArPa, APressureO2Pa, APressureN2Pa, LayerTransport, S, LayerMetalFlux);
-      ATransport.SourceThicknessAngstrom[S] := LayerTransport.ThicknessAngstrom;
+
       for I := 0 to NumCells - 1 do
-        TotalThick[I] := TotalThick[I] + LayerTransport.ThicknessAngstrom[I];
+      begin
+        PrevTotal := TotalThick[I];
+        if LayerTransport.ThicknessAngstrom[I] >= 0.0 then
+          FilmAboveSub[I] := LayerTransport.ThicknessAngstrom[I]
+        else
+        begin
+          FilmAboveSub[I] := 0.0;
+          SubCrater[I] := SubCrater[I] + LayerTransport.ThicknessAngstrom[I];
+        end;
+        NewTotal := FilmAboveSub[I] + SubCrater[I];
+        ATransport.SourceThicknessAngstrom[S][I] := NewTotal - PrevTotal;
+        TotalThick[I] := NewTotal;
+      end;
     end;
     ATransport.ThicknessAngstrom := TotalThick;
     Exit;
@@ -887,6 +1123,7 @@ begin
   SetLength(AtomVolCell, NumSources);
   SetLength(AtomWeightCell, NumSources);
   SetLength(UsCell, NumSources);
+  SetLength(ErodeCapCell, NumSources);
 
   SumW := 0.0;
   EffMass := 0.0;
@@ -960,7 +1197,8 @@ begin
     for Ix := 0 to GridNx - 1 do
     begin
       I := Iy * GridNx + Ix;
-      if ATransport.ThicknessAngstrom[I] <= 0.0 then
+      OldTotalThick := ATransport.ThicknessAngstrom[I];
+      if (not AllowSubEtch) and (OldTotalThick <= 0.0) then
         Continue;
 
       Xc := -0.5 * WidthX + (Ix + 0.5) * Dx;
@@ -974,60 +1212,111 @@ begin
       else
         TInterp := EnsureRange((RVal - RingRadii[K]) / Max(1.0e-12, RingRadii[K + 1] - RingRadii[K]), 0.0, 1.0);
 
-      if I <= High(ATransport.SubstrateThetaO) then
-        ThetaO := EnsureRange(ATransport.SubstrateThetaO[I], 0.0, 1.0)
-      else
-        ThetaO := 0.0;
-      if I <= High(ATransport.SubstrateThetaN) then
-        ThetaN := EnsureRange(ATransport.SubstrateThetaN[I], 0.0, 1.0)
-      else
-        ThetaN := 0.0;
-      ThetaM := Max(0.0, 1.0 - ThetaO - ThetaN);
-
-      SumAtomWeight := 0.0;
-      for S := 0 to NumSources - 1 do
+      if OldTotalThick > 0.0 then
       begin
-        VmEff := ThetaM * VmM[S] + ThetaO * VmO[S] + ThetaN * VmN[S];
-        UsEff := ThetaM * UsM[S] + ThetaO * UsO[S] + ThetaN * UsN[S];
-        AtomVolEff := Max(1.0e-30, (VmEff / AVOGADRO) * 1.0e10);
-        AtomVolCell[S] := AtomVolEff;
-        UsCell[S] := UsEff;
-        if HasSourceMaps then
-          OldThickS := Max(0.0, ATransport.SourceThicknessAngstrom[S][I])
+        if I <= High(ATransport.SubstrateThetaO) then
+          ThetaO := EnsureRange(ATransport.SubstrateThetaO[I], 0.0, 1.0)
         else
-          OldThickS := ATransport.ThicknessAngstrom[I] * FallbackW[S];
-        AtomWeightCell[S] := OldThickS / AtomVolEff;
-        SumAtomWeight := SumAtomWeight + AtomWeightCell[S];
-      end;
-
-      if SumAtomWeight <= 0.0 then
-        Continue;
-
-      CellTotalNew := 0.0;
-      for S := 0 to NumSources - 1 do
-      begin
-        if HasSourceMaps then
-          OldThickS := Max(0.0, ATransport.SourceThicknessAngstrom[S][I])
+          ThetaO := 0.0;
+        if I <= High(ATransport.SubstrateThetaN) then
+          ThetaN := EnsureRange(ATransport.SubstrateThetaN[I], 0.0, 1.0)
         else
-          OldThickS := ATransport.ThicknessAngstrom[I] * FallbackW[S];
-        FracS := AtomWeightCell[S] / SumAtomWeight;
-        if (FracS > 0.0) and (OldThickS > 0.0) then
+          ThetaN := 0.0;
+        ThetaM := Max(0.0, 1.0 - ThetaO - ThetaN);
+
+        SumAtomWeight := 0.0;
+        for S := 0 to NumSources - 1 do
         begin
-          ResputFlux := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
-              RingSheaths[K], AMats[S], AProject.Simulation.SplitMolecularImpacts,
-              Max(1, AMats[S].AtomicNumberZ), Max(1.0, AMats[S].MassAmu), UsCell[S]) +
-            TInterp * ComputeSheathResputterFluxForFilm(
-              RingSheaths[K + 1], AMats[S], AProject.Simulation.SplitMolecularImpacts,
-              Max(1, AMats[S].AtomicNumberZ), Max(1.0, AMats[S].MassAmu), UsCell[S]);
-          NewThickS := Max(0.0, OldThickS - FracS * ResputFlux * DepTimeSec * AtomVolCell[S]);
+          VmEff := ThetaM * VmM[S] + ThetaO * VmO[S] + ThetaN * VmN[S];
+          UsEff := ThetaM * UsM[S] + ThetaO * UsO[S] + ThetaN * UsN[S];
+          AtomVolEff := Max(1.0e-30, (VmEff / AVOGADRO) * 1.0e10);
+          AtomVolCell[S] := AtomVolEff;
+          UsCell[S] := UsEff;
+          if HasSourceMaps then
+            OldThickS := Max(0.0, ATransport.SourceThicknessAngstrom[S][I])
+          else
+            OldThickS := OldTotalThick * FallbackW[S];
+          AtomWeightCell[S] := OldThickS / AtomVolEff;
+          SumAtomWeight := SumAtomWeight + AtomWeightCell[S];
+        end;
+
+        if SumAtomWeight <= 0.0 then
+          Continue;
+
+        TotalFilmErodeCap := 0.0;
+        for S := 0 to NumSources - 1 do
+        begin
+          if HasSourceMaps then
+            OldThickS := Max(0.0, ATransport.SourceThicknessAngstrom[S][I])
+          else
+            OldThickS := OldTotalThick * FallbackW[S];
+          FracS := AtomWeightCell[S] / SumAtomWeight;
+          if (FracS > 0.0) and (OldThickS > 0.0) then
+          begin
+            ResputFlux := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+                RingSheaths[K], AMats[S], AProject.Simulation.SplitMolecularImpacts,
+                Max(1, AMats[S].AtomicNumberZ), Max(1.0, AMats[S].MassAmu), UsCell[S]) +
+              TInterp * ComputeSheathResputterFluxForFilm(
+                RingSheaths[K + 1], AMats[S], AProject.Simulation.SplitMolecularImpacts,
+                Max(1, AMats[S].AtomicNumberZ), Max(1.0, AMats[S].MassAmu), UsCell[S]);
+            ErodeCapCell[S] := FracS * ResputFlux * DepTimeSec * AtomVolCell[S] *
+              (ThetaM * CompoundDepositingMetalFraction(AMats[S]) + ThetaO + ThetaN);
+          end
+          else
+            ErodeCapCell[S] := 0.0;
+          TotalFilmErodeCap := TotalFilmErodeCap + ErodeCapCell[S];
+        end;
+
+        if (not AllowSubEtch) or (TotalFilmErodeCap <= OldTotalThick) then
+        begin
+          CellTotalNew := 0.0;
+          for S := 0 to NumSources - 1 do
+          begin
+            if HasSourceMaps then
+              OldThickS := Max(0.0, ATransport.SourceThicknessAngstrom[S][I])
+            else
+              OldThickS := OldTotalThick * FallbackW[S];
+            NewThickS := Max(0.0, OldThickS - ErodeCapCell[S]);
+            if HasSourceMaps then
+              ATransport.SourceThicknessAngstrom[S][I] := NewThickS;
+            CellTotalNew := CellTotalNew + NewThickS;
+          end;
+          ATransport.ThicknessAngstrom[I] := CellTotalNew;
         end
         else
-          NewThickS := OldThickS;
-        if HasSourceMaps then
-          ATransport.SourceThicknessAngstrom[S][I] := NewThickS;
-        CellTotalNew := CellTotalNew + NewThickS;
+        begin
+          TFracSub := 1.0 - (OldTotalThick / TotalFilmErodeCap);
+          ResputFluxSub := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+              RingSheaths[K], SheathMat, AProject.Simulation.SplitMolecularImpacts,
+              Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv)) +
+            TInterp * ComputeSheathResputterFluxForFilm(
+              RingSheaths[K + 1], SheathMat, AProject.Simulation.SplitMolecularImpacts,
+              Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
+          SubEtchDelta := -ResputFluxSub * (TFracSub * DepTimeSec) * SubAtomVolA3;
+          ATransport.ThicknessAngstrom[I] := SubEtchDelta;
+          if HasSourceMaps then
+            for S := 0 to NumSources - 1 do
+              ATransport.SourceThicknessAngstrom[S][I] := SubEtchDelta * FallbackW[S];
+        end;
+      end
+      else
+      begin
+        ResputFluxSub := (1.0 - TInterp) * ComputeSheathResputterFluxForFilm(
+            RingSheaths[K], SheathMat, AProject.Simulation.SplitMolecularImpacts,
+            Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv)) +
+          TInterp * ComputeSheathResputterFluxForFilm(
+            RingSheaths[K + 1], SheathMat, AProject.Simulation.SplitMolecularImpacts,
+            Max(1, SubMat.AtomicNumberZ), Max(1.0, SubMat.MassAmu), Max(0.5, SubMat.SurfaceBindingEv));
+        if ResputFluxSub > 0.0 then
+        begin
+          SubEtchDelta := -ResputFluxSub * DepTimeSec * SubAtomVolA3;
+          ATransport.ThicknessAngstrom[I] := OldTotalThick + SubEtchDelta;
+          if HasSourceMaps then
+            for S := 0 to NumSources - 1 do
+              ATransport.SourceThicknessAngstrom[S][I] :=
+                ATransport.SourceThicknessAngstrom[S][I] + SubEtchDelta * FallbackW[S];
+        end;
       end;
-      ATransport.ThicknessAngstrom[I] := CellTotalNew;
     end;
   end;
 end;
@@ -2036,6 +2325,7 @@ begin
   Result.NumParticles := AParticles;
   Result.DepositionTimeSec := AProject.Simulation.DepositionTimeSec;
   Result.IncludeResputtering := AProject.Substrate.IncludeResputtering;
+  PopulateTransportSubstrateEtchConfig(AProject, Result);
   Result.RecordBladePackets := AProject.Simulation.RecordBladePackets;
   Result.UseTimeSlicedBlade := AProject.Simulation.UseTimeSlicedBlade;
   Result.BladeTrajectory := AProject.BladeTrajectory;

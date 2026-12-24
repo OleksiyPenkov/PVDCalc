@@ -39,6 +39,8 @@ type
     procedure TestApplySheathToProbeEadNegativeIonShiftAndIonAppend;
     [Test]
     procedure TestContinuousAnodeBalanceInsulatingPulsedDcRfBesselAndPhaseNegIons;
+    [Test]
+    procedure TestRfBulkPlasmaOscillationSiVsGlassAndLimits;
   end;
 
 implementation
@@ -837,6 +839,119 @@ begin
   Assert.IsTrue(IdxOminus >= 0);
   Assert.AreEqual(0.5e12, Probe.Species[IdxOminus].FluxMm2S, 5.0e10,
     'Phase-resolved pulsed-DC must transmit 50 eV O- during the +5 V off-phase');
+end;
+
+procedure TSheathBipolarTests.TestRfBulkPlasmaOscillationSiVsGlassAndLimits;
+var
+  InpBase, InpZero, InpSi, InpGlassDense, InpGlassBase, InpOx, InpSiWall: TSheathInput;
+  InpThick, InpFloat, InpRf0, InpRf50, InpPulse0, InpPulse50: TSheathInput;
+  ResBase, ResZero, ResSi, ResGlassDense, ResGlassBase, ResOx, ResSiWall: TSheathResult;
+  ResThick, ResFloat, ResRf0, ResRf50, ResPulse0, ResPulse50: TSheathResult;
+  FloatingDrop: Double;
+begin
+  InpBase := MakeBaseInput;
+  InpBase.BiasMode := bmDC;
+  InpBase.BiasV := 0.0;
+  InpBase.IsInsulating := False;
+  InpZero := InpBase;
+  InpZero.RfVpAmplitudeV := 0.0;
+  ResBase := SolveBipolarSheath(InpBase, 1.0e13, 92001);
+  ResZero := SolveBipolarSheath(InpZero, 1.0e13, 92001);
+  Assert.AreEqual(ResBase.EffectiveVpV, ResZero.EffectiveVpV, 1.0e-12);
+  Assert.AreEqual(ResBase.SheathDropV, ResZero.SheathDropV, 1.0e-12);
+  Assert.AreEqual(ResBase.RfBimodalWidthEv, ResZero.RfBimodalWidthEv, 1.0e-12);
+
+  InpSi := MakeBaseInput;
+  InpSi.BiasMode := bmDC;
+  InpSi.BiasV := 0.0;
+  InpSi.IsInsulating := False;
+  InpSi.PlasmaVp0V := 15.0;
+  InpSi.ElectronTempEv := 2.5;
+  InpSi.RfVpAmplitudeV := 50.0;
+  ResSi := SolveBipolarSheath(InpSi, 1.0e13, 92010);
+  Assert.IsTrue(ResSi.SheathDropV > 55.0,
+    Format('Grounded conductive Si under 50 V RF plasma must exceed 55 V, got %.2f V', [ResSi.SheathDropV]));
+  Assert.IsTrue(ResSi.RfBimodalWidthEv > 0.0,
+    'Grounded conductive Si under RF plasma must exhibit non-zero RF bimodal width');
+
+  InpGlassDense := InpSi;
+  InpGlassDense.IsInsulating := True;
+  InpGlassDense.SubThicknessMm := 1.2;
+  InpGlassDense.SubEpsilonR := 4.6;
+  InpGlassDense.NiScale := 1.0e17;
+  ResGlassDense := SolveBipolarSheath(InpGlassDense, 1.0e13, 92011);
+  Assert.IsTrue(sfInsulatingDcClamped in ResGlassDense.Flags);
+  Assert.IsTrue((ResGlassDense.SheathDropV >= 20.0) and (ResGlassDense.SheathDropV <= 38.0),
+    Format('1.2 mm glass at Ni=1e17 under 50 V RF plasma expected in [20, 38] V, got %.2f V',
+      [ResGlassDense.SheathDropV]));
+  Assert.IsTrue(ResGlassDense.SheathDropV < ResSi.SheathDropV - 20.0,
+    Format('1.2 mm glass (%.2f V) must be >20 V below conductive Si (%.2f V)',
+      [ResGlassDense.SheathDropV, ResSi.SheathDropV]));
+
+  InpGlassBase := InpSi;
+  InpGlassBase.IsInsulating := True;
+  InpGlassBase.SubThicknessMm := 1.2;
+  InpGlassBase.SubEpsilonR := 4.6;
+  ResGlassBase := SolveBipolarSheath(InpGlassBase, 1.0e13, 92012);
+  Assert.IsTrue(ResGlassBase.SheathDropV < ResSi.SheathDropV - 10.0,
+    Format('1.2 mm glass at Ni=1e16 (%.2f V) must drop >10 V below conductive Si (%.2f V)',
+      [ResGlassBase.SheathDropV, ResSi.SheathDropV]));
+
+  FloatingDrop := ResSi.EffectiveVpV - ComputeFloatingPotentialV(
+    ResSi.EffectiveVpV, InpSi.ElectronTempEv, ResSi.EffectiveIonMassAmu);
+
+  InpSiWall := InpSi;
+  InpSiWall.PlasmaVp0V := FloatingDrop;
+  ResSiWall := SolveBipolarSheath(InpSiWall, 1.0e13, 92013);
+
+  InpOx := InpSiWall;
+  InpOx.IsInsulating := True;
+  InpOx.SubThicknessMm := 2.0e-6;
+  InpOx.SubEpsilonR := 3.9;
+  ResOx := SolveBipolarSheath(InpOx, 1.0e13, 92014);
+  Assert.IsTrue(Abs(ResOx.SheathDropV - ResSiWall.SheathDropV) < 0.5,
+    Format('2 nm native oxide (%.2f V) must stay within 0.5 V of conductive Si (%.2f V)',
+      [ResOx.SheathDropV, ResSiWall.SheathDropV]));
+
+  InpThick := InpSi;
+  InpThick.IsInsulating := True;
+  InpThick.SubThicknessMm := 20.0;
+  InpThick.SubEpsilonR := 4.6;
+  ResThick := SolveBipolarSheath(InpThick, 1.0e13, 92015);
+  Assert.IsTrue(ResThick.SheathDropV < FloatingDrop + 6.0,
+    Format('20 mm thick insulator must approach floating drop %.2f V, got %.2f V',
+      [FloatingDrop, ResThick.SheathDropV]));
+
+  InpFloat := InpSi;
+  InpFloat.BiasMode := bmFloating;
+  ResFloat := SolveBipolarSheath(InpFloat, 1.0e13, 92016);
+  Assert.AreEqual(FloatingDrop, ResFloat.SheathDropV, 0.25,
+    'Floating substrate must ride with RF plasma oscillation at 5.18 Te');
+  Assert.AreEqual(0.0, ResFloat.RfBimodalWidthEv, 1.0e-12);
+
+  InpRf0 := MakeBaseInput;
+  InpRf0.BiasMode := bmRF;
+  InpRf0.BiasV := 60.0;
+  InpRf0.BiasFreqKHz := 13560.0;
+  InpRf0.IsInsulating := False;
+  InpRf50 := InpRf0;
+  InpRf50.RfVpAmplitudeV := 50.0;
+  ResRf0 := SolveBipolarSheath(InpRf0, 1.0e13, 92017);
+  ResRf50 := SolveBipolarSheath(InpRf50, 1.0e13, 92017);
+  Assert.IsTrue(ResRf50.SheathDropV > ResRf0.SheathDropV + 10.0);
+
+  InpPulse0 := MakeBaseInput;
+  InpPulse0.BiasMode := bmPulsedDC;
+  InpPulse0.BiasV := -50.0;
+  InpPulse0.BiasOffV := 0.0;
+  InpPulse0.BiasDuty := 0.5;
+  InpPulse0.IsInsulating := False;
+  InpPulse50 := InpPulse0;
+  InpPulse50.RfVpAmplitudeV := 50.0;
+  ResPulse0 := SolveBipolarSheath(InpPulse0, 1.0e13, 92018);
+  ResPulse50 := SolveBipolarSheath(InpPulse50, 1.0e13, 92018);
+  Assert.IsTrue(ResPulse50.SheathDropV > ResPulse0.SheathDropV + 30.0);
+  Assert.IsTrue(ResPulse50.RfBimodalWidthEv > 0.0);
 end;
 
 initialization

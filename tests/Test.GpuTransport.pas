@@ -47,6 +47,8 @@ type
     procedure TestGpuSeedIndependenceAndSubstrateHitStats;
     [Test]
     procedure TestGpuMdProbes3DEadParityWithCpu;
+    [Test]
+    procedure TestSi3N4CompoundTargetParityWithReactiveAndGpu;
   end;
 
 implementation
@@ -752,6 +754,80 @@ begin
             [PassIdx, P, S, SumCounts, GpuFlux]));
       end;
     end;
+  end;
+end;
+
+procedure TGpuTransportTests.TestSi3N4CompoundTargetParityWithReactiveAndGpu;
+var
+  Si3N4Mat, SiMat: TMaterialEntry;
+  CfgComp, CfgReact: TTransportConfig;
+  ResCompCpu, ResCompGpu, ResReactCpu: TTransportResult;
+  DeviceUsed, GpuErr: string;
+  MeanCompCpu, MeanCompGpu, MeanReactCpu: Double;
+  I: Integer;
+begin
+  Si3N4Mat := LoadMaterial('Si3N4');
+  SiMat := LoadMaterial('Si');
+
+  CfgComp := Default(TTransportConfig);
+  CfgComp.Geometry := MakeGeometry(50.0, 50.0);
+  CfgComp.SourceMode := srmSequential;
+  SetLength(CfgComp.Sources, 1);
+  CfgComp.Sources[0] := MakeSource(Si3N4Mat, 100.0, 30.0, 7.0, 460.0, 0.25);
+  CfgComp.Sources[0].BergState := BuildNonReactiveSourceState(Si3N4Mat, 0.25, 115.0, False);
+  CfgComp.SubstrateMotion := smStatic;
+  CfgComp.StaticFilterMode := sfmOff;
+  CfgComp.PressureArPa := MTorrToPa(3.0);
+  CfgComp.GasTempK := 300.0;
+  CfgComp.Potential := pmZBL;
+  CfgComp.ChiMinDeg := 0.5;
+  CfgComp.GridNx := 8;
+  CfgComp.GridNy := 8;
+  CfgComp.NumParticles := 400000;
+  CfgComp.DepositionTimeSec := 1800.0;
+  CfgComp.IncludeResputtering := True;
+  CfgComp.Seed := 7711;
+
+  CfgReact := CfgComp;
+  SetLength(CfgReact.Sources, 1);
+  CfgReact.Sources[0] := MakeSource(SiMat, 100.0, 30.0, 7.0, 460.0, 0.25);
+  CfgReact.Sources[0].BergState := Default(TBergState);
+  CfgReact.Sources[0].BergState.ThetaTargetN := 1.0;
+  CfgReact.Sources[0].BergState.PartialPressureN2Pa := MTorrToPa(1.0);
+  CfgReact.Sources[0].BergState.DischargeVoltageV := 460.0;
+  CfgReact.Sources[0].BergState.EffectiveGammaSEE := 0.18;
+  CfgReact.Sources[0].BergState.EffectiveMetalYield := 0.0;
+  CfgReact.Sources[0].BergState.EffectiveNitrideYield := 0.16;
+  CfgReact.PressureN2Pa := MTorrToPa(1.0);
+
+  ResCompCpu := RunTransportMC(CfgComp);
+  ResReactCpu := RunTransportMC(CfgReact);
+  ResCompGpu := RunTransportAuto(CfgComp, True, DeviceUsed, GpuErr);
+
+  MeanCompCpu := 0.0;
+  MeanCompGpu := 0.0;
+  MeanReactCpu := 0.0;
+  for I := 0 to High(ResCompCpu.ThicknessAngstrom) do
+  begin
+    MeanCompCpu := MeanCompCpu + ResCompCpu.ThicknessAngstrom[I];
+    MeanCompGpu := MeanCompGpu + ResCompGpu.ThicknessAngstrom[I];
+    MeanReactCpu := MeanReactCpu + ResReactCpu.ThicknessAngstrom[I];
+  end;
+  MeanCompCpu := MeanCompCpu / Length(ResCompCpu.ThicknessAngstrom);
+  MeanCompGpu := MeanCompGpu / Length(ResCompGpu.ThicknessAngstrom);
+  MeanReactCpu := MeanReactCpu / Length(ResReactCpu.ThicknessAngstrom);
+
+  Assert.IsTrue(MeanCompCpu > 500.0,
+    Format('Expected Si3N4 ceramic thickness > 500 A, got %.2f A', [MeanCompCpu]));
+  Assert.IsTrue(Abs(MeanCompCpu - MeanReactCpu) / MeanReactCpu < 0.15,
+    Format('Expected Si3N4 ceramic (%.2f A) to match fully poisoned reactive Si+N2 (%.2f A) within 15%%',
+      [MeanCompCpu, MeanReactCpu]));
+  if HasHardwareDx11Adapter then
+  begin
+    Assert.AreEqual(1, Pos('GPU:', DeviceUsed), 'Expected GPU run for Si3N4, got: ' + DeviceUsed);
+    Assert.AreEqual('', GpuErr);
+    Assert.IsTrue(Abs(MeanCompGpu - MeanCompCpu) / MeanCompCpu < 0.03,
+      Format('Expected Si3N4 GPU (%.2f A) vs CPU (%.2f A) within 3%%', [MeanCompGpu, MeanCompCpu]));
   end;
 end;
 

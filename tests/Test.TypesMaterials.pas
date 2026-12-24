@@ -98,7 +98,7 @@ begin
     Lib.LoadFromFile(ResolveDataFilePath('materials.json'));
 
     Symbols := Lib.ListSymbols;
-    Assert.AreEqual<Integer>(13, Length(Symbols));
+    Assert.AreEqual<Integer>(14, Length(Symbols));
 
     Assert.IsTrue(Lib.FindBySymbol('Ar', Mat));
     Assert.IsTrue(Mat.IsGas);
@@ -153,6 +153,7 @@ begin
 
     Assert.IsTrue(Lib.FindBySymbol('B4C', Mat));
     Assert.IsTrue(Mat.IsCompoundTarget);
+    Assert.AreEqual(1.0, CompoundDepositingMetalFraction(Mat), 1e-12);
     Assert.AreEqual<Integer>(2, Length(Mat.Components));
     Assert.AreEqual<string>('B', Mat.Components[0].Symbol);
     Assert.AreEqual(5, Mat.Components[0].AtomicNumberZ);
@@ -166,6 +167,27 @@ begin
     Assert.AreEqual(7.37, Mat.Components[1].SurfaceBindingEv, 1e-6);
     Assert.AreEqual<string>('CN-', Mat.Nitride.NegIonSpecies);
     Assert.AreEqual(0.015, Mat.Nitride.NegIonYield, 1e-6);
+
+    Assert.IsTrue(Lib.FindBySymbol('Si3N4', Mat));
+    Assert.IsFalse(Mat.IsGas);
+    Assert.IsTrue(Mat.IsCompoundTarget);
+    Assert.AreEqual(10, Mat.AtomicNumberZ);
+    Assert.AreEqual(20.0404, Mat.MassAmu, 1e-4);
+    Assert.AreEqual(3.17, Mat.DensityGcm3, 1e-6);
+    Assert.AreEqual(6.20, Mat.SurfaceBindingEv, 1e-6);
+    Assert.AreEqual(0.373333, Mat.MetallicYieldAt500eV, 1e-5);
+    Assert.AreEqual(0.18, Mat.GammaSEE, 1e-6);
+    Assert.AreEqual(460.0, Mat.MetallicVoltageV, 1e-6);
+    Assert.AreEqual<Integer>(2, Length(Mat.Components));
+    Assert.AreEqual<string>('Si', Mat.Components[0].Symbol);
+    Assert.AreEqual(14, Mat.Components[0].AtomicNumberZ);
+    Assert.AreEqual(3.0 / 7.0, Mat.Components[0].Fraction, 1e-6);
+    Assert.AreEqual<string>('N', Mat.Components[1].Symbol);
+    Assert.AreEqual(7, Mat.Components[1].AtomicNumberZ);
+    Assert.AreEqual(4.0 / 7.0, Mat.Components[1].Fraction, 1e-6);
+    Assert.AreEqual(3.0 / 7.0, CompoundDepositingMetalFraction(Mat), 1e-6);
+    Assert.AreEqual<string>('SiO2', Mat.Oxide.Formula);
+    Assert.AreEqual<string>('', Mat.Nitride.Formula);
 
     Assert.IsTrue(Lib.FindBySymbol('C', Mat));
     Assert.AreEqual<string>('CN-', Mat.Nitride.NegIonSpecies);

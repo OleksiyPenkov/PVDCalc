@@ -1946,6 +1946,7 @@ type
     FilmZ: Integer;
     FilmMassAmu: Double;
     FilmUsEv: Double;
+    CompoundMetalFrac: Double;
   end;
 
 function FindOrAddSpecies(var ASpecies: TArray<TSpeciesInfo>;
@@ -2003,7 +2004,7 @@ function PrepareSource(const ASrcCfg: TSourceConfig; const AConfig: TTransportCo
 var
   I, ChCount, SIdx, StripIdx: Integer;
   Mat: TMaterialEntry;
-  VmM, VmO, VmN, StoichO, StoichN, AlphaO, AlphaN, AtomVolM: Double;
+  VmM, VmO, VmN, StoichO, StoichN, AlphaO, AlphaN, AtomVolM, MetalFrac: Double;
   TotalRate, Acc: Double;
 begin
   Result := Default(TPreparedSource);
@@ -2013,7 +2014,8 @@ begin
   Result.Rates := ComputeTargetEmissionRates(Mat, ASrcCfg.BergState,
     ASrcCfg.IonCurrentA, AConfig.PressureArPa, ASrcCfg.NegIonYieldOverride);
 
-  VmM := Mat.MassAmu / Max(0.01, Mat.DensityGcm3);
+  MetalFrac := CompoundDepositingMetalFraction(Mat);
+  VmM := (Mat.MassAmu / Max(0.01, Mat.DensityGcm3)) / MetalFrac;
   if (Mat.Oxide.MetalStoichX > 0.0) and (Mat.Oxide.ReactiveStoichY > 0.0) and
      (Mat.Oxide.DensityGcm3 > 0.0) then
   begin
@@ -2056,6 +2058,7 @@ begin
   Result.FilmZ := Max(1, Mat.AtomicNumberZ);
   Result.FilmMassAmu := Max(1.0, Mat.MassAmu);
   Result.FilmUsEv := Max(1.0, Mat.SurfaceBindingEv);
+  Result.CompoundMetalFrac := MetalFrac;
 
   AtomVolM := (VmM / AVOGADRO) * 1.0e10;
 
@@ -2985,9 +2988,10 @@ var
   BatchFluxBySpecies, BatchSourceMetalFlux: TArray<TArray<Double>>;
   BatchResputter, BatchSumFlux, BatchSumEnergy, BatchSumPolar, BatchSumMomentum: TArray<Double>;
   SlotBase, SumSlotBase: Integer;
-  BatchMetalTot, DemandO, DemandN, AlphaO, AlphaN, GrossMetal: Double;
+  BatchMetalTot, BatchCompMetalFrac, DemandO, DemandN, AlphaO, AlphaN, GrossMetal: Double;
   BatchOFlux, BatchNFlux, SupplyO, SupplyN, RatioO, RatioN, ScaleNet, NetBatchMetal: Double;
-  BatchResput, VmEff, AtomVolEff, DeltaH, LayerDeltaH: Double;
+  BatchRawResput, BatchResput, VmEff, AtomVolEff, DeltaH, GrossDeltaH, LayerDeltaH: Double;
+  ExcessFilmThick, PriorFilm, ErodedPrior, RemSubFrac, RefE, YieldFilm, YieldSub, YieldRatio, SubEtchThick, TotalNegDelta: Double;
   CellHasFactor: TArray<Boolean>;
   CellThetaM, CellThetaO, CellThetaN, CellScaleNet: TArray<Double>;
   SpecVmM, SpecVmO, SpecVmN: TArray<Double>;
@@ -3650,7 +3654,7 @@ begin
         end;
 
         NonMetalVolMm2 := (MaxBatchRate / AConfig.NumParticles) * DepTimeSec *
-          (BatchSources[J].VmMetalCm3Mol / AVOGADRO) * 1.0e10;
+          ((BatchSources[J].VmMetalCm3Mol * BatchSources[J].CompoundMetalFrac) / AVOGADRO) * 1.0e10;
         MaskOutOffset := Length(Result.MaskPackets);
         SetLength(Result.MaskPackets, MaskOutOffset + MaskRecCnt);
         for K := 0 to MaskRecCnt - 1 do
@@ -4327,6 +4331,7 @@ begin
       SumMomentumFlux[I] := SumMomentumFlux[I] + BatchSumMomentum[I];
 
       BatchMetalTot := 0.0;
+      BatchCompMetalFrac := 0.0;
       DemandO := 0.0;
       DemandN := 0.0;
       AlphaO := 0.0;
@@ -4337,6 +4342,7 @@ begin
         if GrossMetal > 0.0 then
         begin
           BatchMetalTot := BatchMetalTot + GrossMetal;
+          BatchCompMetalFrac := BatchCompMetalFrac + GrossMetal * BatchSources[J].CompoundMetalFrac;
           DemandO := DemandO + GrossMetal * BatchSources[J].StoichRatioO;
           DemandN := DemandN + GrossMetal * BatchSources[J].StoichRatioN;
           AlphaO := AlphaO + GrossMetal * BatchSources[J].AlphaWallO;
@@ -4346,6 +4352,7 @@ begin
 
       if BatchMetalTot > 0.0 then
       begin
+        BatchCompMetalFrac := BatchCompMetalFrac / BatchMetalTot;
         AlphaO := AlphaO / BatchMetalTot;
         AlphaN := AlphaN / BatchMetalTot;
 
@@ -4376,14 +4383,21 @@ begin
         ThetaM := Max(0.0, 1.0 - ThetaO - ThetaN);
 
         if AConfig.IncludeResputtering then
-          BatchResput := BatchResputter[I] * InvCellArea
+        begin
+          BatchRawResput := BatchResputter[I] * InvCellArea;
+          BatchResput := BatchRawResput * BatchCompMetalFrac;
+        end
         else
+        begin
+          BatchRawResput := 0.0;
           BatchResput := 0.0;
+        end;
 
         NetBatchMetal := Max(0.0, BatchMetalTot - BatchResput);
         ScaleNet := NetBatchMetal / BatchMetalTot;
 
         DeltaH := 0.0;
+        GrossDeltaH := 0.0;
         for J := 0 to NumBatchSrc - 1 do
         begin
           GrossMetal := BatchSourceMetalFlux[J][I] * InvCellArea;
@@ -4393,10 +4407,51 @@ begin
               ThetaO * BatchSources[J].VmOxideCm3Mol +
               ThetaN * BatchSources[J].VmNitrideCm3Mol;
             AtomVolEff := (VmEff / AVOGADRO) * 1.0e10;
+            GrossDeltaH := GrossDeltaH + GrossMetal * DepTimeSec * AtomVolEff;
             LayerDeltaH := (GrossMetal * ScaleNet) * DepTimeSec * AtomVolEff;
             DeltaH := DeltaH + LayerDeltaH;
             Result.SourceThicknessAngstrom[BatchStart + J][I] :=
               Result.SourceThicknessAngstrom[BatchStart + J][I] + LayerDeltaH;
+          end;
+        end;
+
+        if AConfig.AllowSubstrateEtching and AConfig.IncludeResputtering and
+           (AConfig.SubstrateAtomVolA3 > 0.0) and (BatchResput > BatchMetalTot) then
+        begin
+          ExcessFilmThick := ((BatchResput - BatchMetalTot) / BatchMetalTot) * GrossDeltaH;
+          PriorFilm := Max(0.0, Result.ThicknessAngstrom[I]);
+          ErodedPrior := Min(PriorFilm, ExcessFilmThick);
+          if ExcessFilmThick > 1.0e-30 then
+            RemSubFrac := ((ExcessFilmThick - ErodedPrior) / ExcessFilmThick) *
+              (1.0 - BatchMetalTot / BatchResput)
+          else
+            RemSubFrac := 0.0;
+          SubEtchThick := 0.0;
+          if RemSubFrac > 0.0 then
+          begin
+            if BatchSumFlux[I] > 0.0 then
+              RefE := Max(100.0, BatchSumEnergy[I] / BatchSumFlux[I])
+            else
+              RefE := 200.0;
+            YieldFilm := ComputeYamamuraResputterYield(18, 39.948,
+              FilmZRef, FilmMassRef, FilmUsRef, RefE, 0.0);
+            YieldSub := ComputeYamamuraResputterYield(18, 39.948,
+              AConfig.SubstrateZ, AConfig.SubstrateMassAmu, AConfig.SubstrateUsEv, RefE, 0.0);
+            if YieldFilm > 1.0e-12 then
+              YieldRatio := EnsureRange(YieldSub / YieldFilm, 0.1, 20.0)
+            else
+              YieldRatio := 1.0;
+            SubEtchThick := (RemSubFrac * BatchRawResput * YieldRatio) * DepTimeSec * AConfig.SubstrateAtomVolA3;
+          end;
+          TotalNegDelta := -(ErodedPrior + SubEtchThick);
+          DeltaH := DeltaH + TotalNegDelta;
+          for J := 0 to NumBatchSrc - 1 do
+          begin
+            GrossMetal := BatchSourceMetalFlux[J][I] * InvCellArea;
+            if GrossMetal > 0.0 then
+              Result.SourceThicknessAngstrom[BatchStart + J][I] :=
+                Result.SourceThicknessAngstrom[BatchStart + J][I] +
+                TotalNegDelta * (GrossMetal / BatchMetalTot);
           end;
         end;
 
@@ -4466,7 +4521,7 @@ begin
         end;
 
         NonMetalVolMm2 := (MaxBatchRate / AConfig.NumParticles) * DepTimeSec *
-          (BatchSources[J].VmMetalCm3Mol / AVOGADRO) * 1.0e10;
+          ((BatchSources[J].VmMetalCm3Mol * BatchSources[J].CompoundMetalFrac) / AVOGADRO) * 1.0e10;
         MaskOutOffset := Length(Result.MaskPackets);
         SetLength(Result.MaskPackets, MaskOutOffset + MaskRecCnt);
         for K := 0 to MaskRecCnt - 1 do

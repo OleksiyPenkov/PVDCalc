@@ -548,6 +548,62 @@
         "neg_ion_species": "CN-",
         "neg_ion_yield": 0.015
       }
+    },
+    {
+      "symbol": "Si3N4",
+      "atomic_number_z": 10,
+      "mass_amu": 20.0404,
+      "density_g_cm3": 3.17,
+      "surface_binding_ev": 6.20,
+      "metallic_yield_500ev": 0.373333,
+      "gamma_see": 0.18,
+      "metallic_voltage_v": 460.0,
+      "is_gas": false,
+      "is_compound_target": true,
+      "components": [
+        {
+          "symbol": "Si",
+          "atomic_number_z": 14,
+          "mass_amu": 28.085,
+          "fraction": 0.4285714286,
+          "surface_binding_ev": 6.20
+        },
+        {
+          "symbol": "N",
+          "atomic_number_z": 7,
+          "mass_amu": 14.0067,
+          "fraction": 0.5714285714,
+          "surface_binding_ev": 6.20
+        }
+      ],
+      "oxide": {
+        "formula": "SiO2",
+        "metal_stoich_x": 1.0,
+        "reactive_stoich_y": 2.0,
+        "density_g_cm3": 2.20,
+        "surface_binding_ev": 6.0,
+        "sputter_yield_500ev": 0.14,
+        "gamma_see": 0.22,
+        "discharge_voltage_v": 385.0,
+        "alpha_target": 0.6,
+        "alpha_wall": 0.6,
+        "neg_ion_species": "O-",
+        "neg_ion_yield": 0.03
+      },
+      "nitride": {
+        "formula": "",
+        "metal_stoich_x": 0.0,
+        "reactive_stoich_y": 0.0,
+        "density_g_cm3": 0.0,
+        "surface_binding_ev": 0.0,
+        "sputter_yield_500ev": 0.0,
+        "gamma_see": 0.0,
+        "discharge_voltage_v": 0.0,
+        "alpha_target": 0.0,
+        "alpha_wall": 0.0,
+        "neg_ion_species": "none",
+        "neg_ion_yield": 0.0
+      }
     }
   ]
 }

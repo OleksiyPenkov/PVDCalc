@@ -621,6 +621,7 @@ begin
   Result.NumParticles := Max(1000, AParticles);
   Result.DepositionTimeSec := Max(1.0e-3, AProj.Simulation.DepositionTimeSec);
   Result.IncludeResputtering := AProj.Substrate.IncludeResputtering;
+  PopulateTransportSubstrateEtchConfig(AProj, Result);
   Result.RecordMaskPackets := ARecordPackets;
   Result.MaxMaskPackets := Max(10000, AMaxMaskPackets);
   Result.ShutterTrajectory := AProj.ShutterTrajectory;

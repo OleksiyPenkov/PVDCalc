@@ -82,10 +82,13 @@ type
     BiasDuty: Double;
     IncludeResputtering: Boolean;
     IncludeIonBiasResputtering: Boolean;
+    AllowSubstrateEtching: Boolean;
+    SubstrateMaterialSymbol: string;
   end;
 
   TPvdPlasmaProject = record
     Vp0V: Double;
+    RfVpAmplitudeV: Double;
     ElectronTempEv: Double;
     NiScale: Double;
     MetalIonFrac: Double;
@@ -205,7 +208,8 @@ function ListDemoProjects(const ADemosDir: string): TArray<TDemoProjectEntry>;
 implementation
 
 uses
-  Winapi.Windows, System.Generics.Collections, System.Generics.Defaults;
+  Winapi.Windows, System.Generics.Collections, System.Generics.Defaults,
+  PVDCalc.Materials;
 
 const
   PVDX_UNITS_TAG = 'canonical_mm_A_eV_V';
@@ -700,8 +704,11 @@ begin
   Result.Substrate.BiasDuty := 0.5;
   Result.Substrate.IncludeResputtering := True;
   Result.Substrate.IncludeIonBiasResputtering := False;
+  Result.Substrate.AllowSubstrateEtching := False;
+  Result.Substrate.SubstrateMaterialSymbol := 'Si';
 
   Result.Plasma.Vp0V := 15.0;
+  Result.Plasma.RfVpAmplitudeV := 0.0;
   Result.Plasma.ElectronTempEv := 2.5;
   Result.Plasma.NiScale := 1.0e16;
   Result.Plasma.MetalIonFrac := 0.02;
@@ -1191,10 +1198,13 @@ begin
     SubObj.AddPair('bias_duty', SafeJsonNum(AProject.Substrate.BiasDuty));
     SubObj.AddPair('include_resputtering', TJSONBool.Create(AProject.Substrate.IncludeResputtering));
     SubObj.AddPair('include_ion_bias_resputtering', TJSONBool.Create(AProject.Substrate.IncludeIonBiasResputtering));
+    SubObj.AddPair('allow_substrate_etching', TJSONBool.Create(AProject.Substrate.AllowSubstrateEtching));
+    SubObj.AddPair('substrate_material_symbol', AProject.Substrate.SubstrateMaterialSymbol);
     Result.AddPair('substrate', SubObj);
 
     PlasmaObj := TJSONObject.Create;
     PlasmaObj.AddPair('Vp0_V', SafeJsonNum(AProject.Plasma.Vp0V));
+    PlasmaObj.AddPair('rf_Vp_amplitude_V', SafeJsonNum(AProject.Plasma.RfVpAmplitudeV));
     PlasmaObj.AddPair('electron_temp_eV', SafeJsonNum(AProject.Plasma.ElectronTempEv));
     PlasmaObj.AddPair('ni_scale', SafeJsonNum(AProject.Plasma.NiScale));
     PlasmaObj.AddPair('metal_ion_frac', SafeJsonNum(AProject.Plasma.MetalIonFrac));
@@ -1378,6 +1388,10 @@ begin
     Result.Substrate.BiasDuty := ReadJsonDouble(SubObj, 'bias_duty', 0.5);
     Result.Substrate.IncludeResputtering := ReadJsonBool(SubObj, 'include_resputtering', True);
     Result.Substrate.IncludeIonBiasResputtering := ReadJsonBool(SubObj, 'include_ion_bias_resputtering', False);
+    Result.Substrate.AllowSubstrateEtching := ReadJsonBool(SubObj, 'allow_substrate_etching', False);
+    Result.Substrate.SubstrateMaterialSymbol := Trim(ReadJsonString(SubObj, 'substrate_material_symbol', 'Si'));
+    if Result.Substrate.SubstrateMaterialSymbol = '' then
+      Result.Substrate.SubstrateMaterialSymbol := 'Si';
   end;
 
   ChamberObj := ARoot.GetValue<TJSONObject>('chamber', nil);
@@ -1489,6 +1503,7 @@ begin
   if PlasmaObj <> nil then
   begin
     Result.Plasma.Vp0V := ReadJsonDouble(PlasmaObj, 'Vp0_V', 15.0);
+    Result.Plasma.RfVpAmplitudeV := ReadJsonDouble(PlasmaObj, 'rf_Vp_amplitude_V', 0.0);
     Result.Plasma.ElectronTempEv := ReadJsonDouble(PlasmaObj, 'electron_temp_eV', 2.5);
     Result.Plasma.NiScale := ReadJsonDouble(PlasmaObj, 'ni_scale', 1.0e16);
     Result.Plasma.MetalIonFrac := ReadJsonDouble(PlasmaObj, 'metal_ion_frac', 0.0);
@@ -1678,8 +1693,10 @@ function ValidateProject(const AProject: TPvdProject; out AErrors: TArray<string
 var
   ErrList: TList<string>;
   I: Integer;
-  ParamKey: string;
+  ParamKey, SubSym: string;
   HasEnabledFitBounds: Boolean;
+  MatLib: TMaterialLibrary;
+  SubMat: TMaterialEntry;
 begin
   ErrList := TList<string>.Create;
   try
@@ -1726,6 +1743,9 @@ begin
     CheckFinite(ErrList, AProject.Substrate.BiasDuty, 'substrate.bias_duty');
 
     CheckFinite(ErrList, AProject.Plasma.Vp0V, 'plasma.Vp0_V');
+    CheckFinite(ErrList, AProject.Plasma.RfVpAmplitudeV, 'plasma.rf_Vp_amplitude_V');
+    if AProject.Plasma.RfVpAmplitudeV < 0.0 then
+      ErrList.Add('plasma.rf_Vp_amplitude_V must be non-negative');
     CheckFinite(ErrList, AProject.Plasma.ElectronTempEv, 'plasma.electron_temp_eV');
     CheckFinite(ErrList, AProject.Plasma.NiScale, 'plasma.ni_scale');
     CheckFinite(ErrList, AProject.Plasma.MetalIonFrac, 'plasma.metal_ion_frac');
@@ -1840,6 +1860,20 @@ begin
         ErrList.Add('substrate.thickness_mm must be positive when is_insulating is true');
       if AProject.Substrate.EpsilonR <= 0.0 then
         ErrList.Add('substrate.epsilon_r must be positive when is_insulating is true');
+    end;
+    SubSym := Trim(AProject.Substrate.SubstrateMaterialSymbol);
+    if (SubSym = '') and AProject.Substrate.AllowSubstrateEtching then
+      ErrList.Add('substrate.substrate_material_symbol must not be empty when allow_substrate_etching is true')
+    else if SubSym <> '' then
+    begin
+      MatLib := TMaterialLibrary.Create;
+      try
+        MatLib.LoadFromFile(ResolveDataFilePath('materials.json'));
+        if (not MatLib.FindBySymbol(SubSym, SubMat)) or SubMat.IsGas then
+          ErrList.Add(Format('substrate.substrate_material_symbol "%s" must be a solid material in materials.json', [SubSym]));
+      finally
+        MatLib.Free;
+      end;
     end;
     if AProject.Simulation.GridNx <= 0 then
       ErrList.Add('grid_nx must be positive')

@@ -51,7 +51,12 @@ type
     function GetEntries: TArray<TMaterialEntry>;
   end;
 
+function CompoundDepositingMetalFraction(const AMat: TMaterialEntry): Double;
+
 implementation
+
+uses
+  PVDCalc.Types;
 
 function ReadJsonString(AObj: TJSONObject; const AKey, ADefault: string): string;
 begin
@@ -258,6 +263,28 @@ end;
 function TMaterialLibrary.GetEntries: TArray<TMaterialEntry>;
 begin
   Result := FEntries.ToArray;
+end;
+
+function CompoundDepositingMetalFraction(const AMat: TMaterialEntry): Double;
+var
+  I: Integer;
+  FracSum, MetalSum: Double;
+begin
+  if (not AMat.IsCompoundTarget) or (Length(AMat.Components) = 0) then
+    Exit(1.0);
+  FracSum := 0.0;
+  MetalSum := 0.0;
+  for I := 0 to High(AMat.Components) do
+    if AMat.Components[I].Fraction > 0.0 then
+    begin
+      FracSum := FracSum + AMat.Components[I].Fraction;
+      if IsDepositingMetalSpecies(skTargetNeutral, AMat.Components[I].Symbol) then
+        MetalSum := MetalSum + AMat.Components[I].Fraction;
+    end;
+  if (FracSum > 0.0) and (MetalSum > 0.0) then
+    Result := MetalSum / FracSum
+  else
+    Result := 1.0;
 end;
 
 end.

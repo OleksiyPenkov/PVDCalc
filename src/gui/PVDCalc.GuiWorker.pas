@@ -381,6 +381,7 @@ begin
   TransportCfg.NumParticles := Proj.Simulation.NumParticles;
   TransportCfg.DepositionTimeSec := Proj.Simulation.DepositionTimeSec;
   TransportCfg.IncludeResputtering := Proj.Substrate.IncludeResputtering;
+  PopulateTransportSubstrateEtchConfig(Proj, TransportCfg);
   TransportCfg.RecordBladePackets := Proj.Simulation.RecordBladePackets;
   TransportCfg.UseTimeSlicedBlade := Proj.Simulation.UseTimeSlicedBlade;
   TransportCfg.BladeTrajectory := Proj.BladeTrajectory;
@@ -426,7 +427,7 @@ begin
   begin
     if Assigned(AOnProgress) then
       AOnProgress(87, 'Applying ion-bias resputtering');
-    ApplySheathIonResputteringToMap(Proj, Mats[0], TotalPowerW,
+    ApplySheathResputteringForProject(Proj, Mats, TotalPowerW,
       PressureArPa, PressureO2Pa, PressureN2Pa, Result.Transport);
   end;
 
@@ -460,6 +461,7 @@ begin
   SheathIn.HolderAreaMm2 := TransportCfg.Geometry.HolderAreaMm2;
   SheathIn.WallAreaMm2 := Proj.Chamber.WallAreaMm2;
   SheathIn.PlasmaVp0V := Proj.Plasma.Vp0V;
+  SheathIn.RfVpAmplitudeV := Proj.Plasma.RfVpAmplitudeV;
   SheathIn.ElectronTempEv := Proj.Plasma.ElectronTempEv;
   SheathIn.NiScale := Proj.Plasma.NiScale;
   SheathIn.MetalIonFrac := Proj.Plasma.MetalIonFrac;

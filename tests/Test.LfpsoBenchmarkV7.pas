@@ -59,6 +59,8 @@ type
     procedure TestOptimizeProcessSetpointsPowerCurrentCouplingAndSequentialWB4C;
     [Test]
     procedure TestSmoothNonUniformityAndMultilayerXrcxRatePairing;
+    [Test]
+    procedure TestTwoStageSubstrateEtchingAndSequentialSublayerErosion;
   end;
 
 implementation
@@ -1626,6 +1628,140 @@ begin
     if TDirectory.Exists(TempDir) then
       TDirectory.Delete(TempDir, True);
   end;
+end;
+
+procedure TLfpsoBenchmarkV7Tests.TestTwoStageSubstrateEtchingAndSequentialSublayerErosion;
+const
+  GRID_N = 4;
+var
+  SiMat, CMat, Si3N4Mat: TMaterialEntry;
+  Proj: TPvdProject;
+  BaseTr, TrClamped, TrEtchSi, TrEtchC, SeqTr: TTransportResult;
+  Mats: TArray<TMaterialEntry>;
+  NegMap: TArray<Double>;
+  I, NumCells: Integer;
+begin
+  Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
+  Assert.IsTrue(FLib.FindBySymbol('C', CMat));
+  Assert.IsTrue(FLib.FindBySymbol('Si3N4', Si3N4Mat));
+
+  NumCells := GRID_N * GRID_N;
+  Proj := MakeBaseWProject(GRID_N, GRID_N, 20.0);
+  Proj.Sources[0].MaterialSymbol := 'Si3N4';
+  Proj.Sources[0].DischargePowerW := 100.0;
+  Proj.Sources[0].Pose.LiftZMm := 80.0;
+  Proj.Substrate.IsInsulating := False;
+  Proj.Substrate.BiasMode := bmDC;
+  Proj.Substrate.BiasV := -100.0;
+  Proj.Substrate.IncludeIonBiasResputtering := True;
+  Proj.Substrate.AllowSubstrateEtching := False;
+  Proj.Substrate.SubstrateMaterialSymbol := 'Si';
+  Proj.Plasma.Vp0V := 15.0;
+  Proj.Plasma.RfVpAmplitudeV := 0.0;
+  Proj.Plasma.ElectronTempEv := 2.5;
+  Proj.Plasma.NiScale := 5.0e16;
+  Proj.Simulation.DepositionTimeSec := 1800.0;
+
+  BaseTr := Default(TTransportResult);
+  BaseTr.GridNx := GRID_N;
+  BaseTr.GridNy := GRID_N;
+  BaseTr.SpeciesNames := ['Si'];
+  BaseTr.SpeciesKinds := [skTargetNeutral];
+  SetLength(BaseTr.FluxBySpecies, 1);
+  SetLength(BaseTr.FluxBySpecies[0], NumCells);
+  SetLength(BaseTr.ThicknessAngstrom, NumCells);
+  SetLength(BaseTr.SourceThicknessAngstrom, 1);
+  SetLength(BaseTr.SourceThicknessAngstrom[0], NumCells);
+  SetLength(BaseTr.SubstrateThetaO, NumCells);
+  SetLength(BaseTr.SubstrateThetaN, NumCells);
+  for I := 0 to NumCells - 1 do
+  begin
+    BaseTr.ThicknessAngstrom[I] := 50.0;
+    BaseTr.SourceThicknessAngstrom[0][I] := 50.0;
+    BaseTr.FluxBySpecies[0][I] := 1.0e11;
+  end;
+
+  TrClamped := CopyTransportResult(BaseTr);
+  ApplySheathIonResputteringToMap(Proj, Si3N4Mat, 100.0, MTorrToPa(3.0), 0.0, 0.0, TrClamped);
+  Assert.AreEqual(0.0, TrClamped.ThicknessAngstrom[0], 1.0e-9,
+    'AllowSubstrateEtching=False must clamp eroded thickness at 0.0');
+
+  Proj.Substrate.AllowSubstrateEtching := True;
+  Proj.Substrate.SubstrateMaterialSymbol := 'Si';
+  TrEtchSi := CopyTransportResult(BaseTr);
+  ApplySheathIonResputteringToMap(Proj, Si3N4Mat, 100.0, MTorrToPa(3.0), 0.0, 0.0, TrEtchSi);
+  Assert.IsTrue(TrEtchSi.ThicknessAngstrom[0] < -20.0,
+    Format('AllowSubstrateEtching=True on bare Si expected < -20 A, got %.2f A',
+      [TrEtchSi.ThicknessAngstrom[0]]));
+
+  Proj.Substrate.SubstrateMaterialSymbol := 'C';
+  TrEtchC := CopyTransportResult(BaseTr);
+  ApplySheathIonResputteringToMap(Proj, Si3N4Mat, 100.0, MTorrToPa(3.0), 0.0, 0.0, TrEtchC);
+  Assert.IsTrue(TrEtchC.ThicknessAngstrom[0] > TrEtchSi.ThicknessAngstrom[0],
+    Format('Higher-Us C substrate (%.2f A) must etch less deeply than bare Si (%.2f A)',
+      [TrEtchC.ThicknessAngstrom[0], TrEtchSi.ThicknessAngstrom[0]]));
+
+  Proj.SourceMode := srmSequential;
+  Proj.Substrate.SubstrateMaterialSymbol := 'Si';
+  Proj.Substrate.BiasV := 0.0;
+  Proj.Plasma.RfVpAmplitudeV := 65.0;
+  Proj.Plasma.NiScale := 8.0e16;
+  SetLength(Proj.Sources, 2);
+  Proj.Sources[1] := Proj.Sources[0];
+  Proj.Sources[0].Name := 'Si_Sublayer';
+  Proj.Sources[0].MaterialSymbol := 'Si';
+  Proj.Sources[0].DischargePowerW := 100.0;
+  Proj.Sources[1].Name := 'Si3N4_Etch';
+  Proj.Sources[1].MaterialSymbol := 'Si3N4';
+  Proj.Sources[1].DischargePowerW := 100.0;
+
+  SeqTr := Default(TTransportResult);
+  SeqTr.GridNx := GRID_N;
+  SeqTr.GridNy := GRID_N;
+  SeqTr.SpeciesNames := ['Si'];
+  SeqTr.SpeciesKinds := [skTargetNeutral];
+  SetLength(SeqTr.FluxBySpecies, 1);
+  SetLength(SeqTr.FluxBySpecies[0], NumCells);
+  SetLength(SeqTr.ThicknessAngstrom, NumCells);
+  SetLength(SeqTr.SourceThicknessAngstrom, 2);
+  SetLength(SeqTr.SourceThicknessAngstrom[0], NumCells);
+  SetLength(SeqTr.SourceThicknessAngstrom[1], NumCells);
+  SetLength(SeqTr.SubstrateThetaO, NumCells);
+  SetLength(SeqTr.SubstrateThetaN, NumCells);
+  for I := 0 to NumCells - 1 do
+  begin
+    SeqTr.SourceThicknessAngstrom[0][I] := 100.0;
+    SeqTr.SourceThicknessAngstrom[1][I] := 20.0;
+    SeqTr.ThicknessAngstrom[I] := 120.0;
+    SeqTr.FluxBySpecies[0][I] := 1.0e12;
+  end;
+
+  Mats := [SiMat, Si3N4Mat];
+  ApplySheathResputteringForProject(Proj, Mats, 200.0, MTorrToPa(2.0), 0.0, 0.0, SeqTr);
+  Assert.IsTrue(SeqTr.ThicknessAngstrom[0] < 0.0,
+    Format('Sequential Si sublayer + strongly etching Si3N4 expected net < 0 A, got %.2f A',
+      [SeqTr.ThicknessAngstrom[0]]));
+  Assert.AreEqual(SeqTr.ThicknessAngstrom[0],
+    SeqTr.SourceThicknessAngstrom[0][0] + SeqTr.SourceThicknessAngstrom[1][0], 1.0e-9,
+    'Sequential SourceThicknessAngstrom must sum identically to total ThicknessAngstrom');
+
+  Proj.SourceMode := srmCosputter;
+  for I := 0 to NumCells - 1 do
+  begin
+    SeqTr.SourceThicknessAngstrom[0][I] := 30.0;
+    SeqTr.SourceThicknessAngstrom[1][I] := 20.0;
+    SeqTr.ThicknessAngstrom[I] := 50.0;
+  end;
+  ApplySheathResputteringForProject(Proj, Mats, 200.0, MTorrToPa(2.0), 0.0, 0.0, SeqTr);
+  Assert.IsTrue(SeqTr.ThicknessAngstrom[0] < 0.0,
+    Format('Cosputter two-stage substrate etching expected net < 0 A, got %.2f A',
+      [SeqTr.ThicknessAngstrom[0]]));
+
+  SetLength(NegMap, NumCells);
+  for I := 0 to NumCells - 1 do
+    NegMap[I] := -100.0 - 5.0 * I;
+  Assert.AreEqual(100.0,
+    ComputeSmoothNonUniformityPct(NegMap, GRID_N, GRID_N, 20.0, 20.0, False), 1.0e-9);
 end;
 
 initialization

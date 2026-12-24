@@ -80,6 +80,9 @@ begin
   Proj.Simulation.StaticFilterMode := sfmAdaptiveStrong;
   Proj.Reactive.YieldVoltageExp := 0.65;
   Proj.Substrate.IncludeIonBiasResputtering := True;
+  Proj.Substrate.AllowSubstrateEtching := True;
+  Proj.Substrate.SubstrateMaterialSymbol := 'Si';
+  Proj.Plasma.RfVpAmplitudeV := 45.0;
 
   SetLength(Proj.CalibrationDatasets, 2);
   Proj.CalibrationDatasets[0] := Default(TCalibrationDatasetSpec);
@@ -160,6 +163,9 @@ begin
     Assert.AreEqual(Ord(Proj.Simulation.StaticFilterMode), Ord(Reloaded.Simulation.StaticFilterMode));
     Assert.AreEqual(Proj.Reactive.YieldVoltageExp, Reloaded.Reactive.YieldVoltageExp, 1.0e-12);
     Assert.AreEqual(Proj.Substrate.IncludeIonBiasResputtering, Reloaded.Substrate.IncludeIonBiasResputtering);
+    Assert.AreEqual(Proj.Substrate.AllowSubstrateEtching, Reloaded.Substrate.AllowSubstrateEtching);
+    Assert.AreEqual(Proj.Substrate.SubstrateMaterialSymbol, Reloaded.Substrate.SubstrateMaterialSymbol);
+    Assert.AreEqual(Proj.Plasma.RfVpAmplitudeV, Reloaded.Plasma.RfVpAmplitudeV, 1.0e-12);
 
     Assert.AreEqual<Integer>(2, Length(Reloaded.CalibrationDatasets));
     Assert.AreEqual(Proj.CalibrationDatasets[0].Name, Reloaded.CalibrationDatasets[0].Name);
@@ -215,6 +221,9 @@ begin
   Assert.IsTrue(Baseline.Simulation.UseGPU);
   Assert.AreEqual(0.0, Baseline.Reactive.YieldVoltageExp, 1.0e-12);
   Assert.IsFalse(Baseline.Substrate.IncludeIonBiasResputtering);
+  Assert.IsFalse(Baseline.Substrate.AllowSubstrateEtching);
+  Assert.AreEqual('Si', Baseline.Substrate.SubstrateMaterialSymbol);
+  Assert.AreEqual(0.0, Baseline.Plasma.RfVpAmplitudeV, 1.0e-12);
   Assert.AreEqual<Integer>(0, Length(Baseline.CalibrationDatasets));
   Assert.AreEqual<Integer>(0, Length(Baseline.FitBounds));
 end;
@@ -308,6 +317,33 @@ begin
     if TFile.Exists(TempPath) then
       TFile.Delete(TempPath);
   end;
+
+  Proj := CreateDefaultAdsProject;
+  Proj.Plasma.RfVpAmplitudeV := -5.0;
+  Assert.IsFalse(ValidateProject(Proj, Errors), 'Negative rf_Vp_amplitude_V must fail ValidateProject');
+  HasParamName := False;
+  for I := 0 to High(Errors) do
+    if Pos('rf_Vp_amplitude_V', Errors[I]) > 0 then
+      HasParamName := True;
+  Assert.IsTrue(HasParamName, 'Validation error must name rf_Vp_amplitude_V');
+
+  Proj := CreateDefaultAdsProject;
+  Proj.Substrate.SubstrateMaterialSymbol := 'NotAMaterial';
+  Assert.IsFalse(ValidateProject(Proj, Errors), 'Unknown substrate_material_symbol must fail ValidateProject');
+  HasParamName := False;
+  for I := 0 to High(Errors) do
+    if Pos('substrate_material_symbol', Errors[I]) > 0 then
+      HasParamName := True;
+  Assert.IsTrue(HasParamName, 'Validation error must name substrate_material_symbol');
+
+  Proj := CreateDefaultAdsProject;
+  Proj.Substrate.SubstrateMaterialSymbol := 'Ar';
+  Assert.IsFalse(ValidateProject(Proj, Errors), 'Gas substrate_material_symbol must fail ValidateProject');
+  HasParamName := False;
+  for I := 0 to High(Errors) do
+    if Pos('substrate_material_symbol', Errors[I]) > 0 then
+      HasParamName := True;
+  Assert.IsTrue(HasParamName, 'Gas substrate error must name substrate_material_symbol');
 end;
 
 procedure TProjectLfpsoSchemaTests.TestBergVoltageDependentMetallicYieldParityAndScaling;

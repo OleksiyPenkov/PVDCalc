@@ -687,6 +687,7 @@ begin
     TransportCfg.NumParticles := AProj.Simulation.NumParticles;
   TransportCfg.DepositionTimeSec := AProj.Simulation.DepositionTimeSec;
   TransportCfg.IncludeResputtering := AProj.Substrate.IncludeResputtering;
+  PopulateTransportSubstrateEtchConfig(AProj, TransportCfg);
   TransportCfg.RecordBladePackets := AProj.Simulation.RecordBladePackets;
   TransportCfg.UseTimeSlicedBlade := AProj.Simulation.UseTimeSlicedBlade;
   TransportCfg.BladeTrajectory := AProj.BladeTrajectory;
@@ -718,7 +719,7 @@ begin
   end;
 
   if AProj.Substrate.IncludeIonBiasResputtering and (NumSources > 0) then
-    ApplySheathIonResputteringToMap(AProj, AMats[0], TotalPowerW,
+    ApplySheathResputteringForProject(AProj, AMats, TotalPowerW,
       PressureArPa, PressureO2Pa, PressureN2Pa, AOut.Transport);
 
   SheathIn := Default(TSheathInput);
@@ -735,6 +736,7 @@ begin
     SheathIn.HolderAreaMm2 := AProj.Chamber.HolderAreaMm2;
   SheathIn.WallAreaMm2 := AProj.Chamber.WallAreaMm2;
   SheathIn.PlasmaVp0V := AProj.Plasma.Vp0V;
+  SheathIn.RfVpAmplitudeV := AProj.Plasma.RfVpAmplitudeV;
   SheathIn.ElectronTempEv := AProj.Plasma.ElectronTempEv;
   SheathIn.NiScale := AProj.Plasma.NiScale;
   SheathIn.MetalIonFrac := AProj.Plasma.MetalIonFrac;

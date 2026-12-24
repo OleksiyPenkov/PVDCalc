@@ -27,6 +27,7 @@ type
     HolderAreaMm2: Double;
     WallAreaMm2: Double;
     PlasmaVp0V: Double;
+    RfVpAmplitudeV: Double;
     ElectronTempEv: Double;
     NiScale: Double;
     MetalIonFrac: Double;
@@ -87,6 +88,7 @@ const
   CX_BINS = 64;
   MAX_CX_STEPS = 1024;
   DEFAULT_ION_TEMP_EV = 0.05;
+  RF_PLASMA_FREQ_HZ = 13.56e6;
 
   REF_POWER_W = 250.0;
   REF_PRESSURE_PA = 0.2666447;
@@ -188,6 +190,24 @@ begin
   Result := AVpV - 0.5 * ATeEv * Ln(MassRatio);
 end;
 
+function ComputeRfBimodalWidthEv(AVrfEffV, ADeltaVsV, ASclMm, AMeffAmu,
+  AFreqHz: Double): Double;
+var
+  Omega, IonVelMs, TauI: Double;
+begin
+  if (AVrfEffV <= 0.0) or (ADeltaVsV <= 0.0) then
+    Exit(0.0);
+  Omega := 2.0 * Pi * Max(1.0, AFreqHz);
+  IonVelMs := Sqrt((2.0 * E_CHARGE_C * ADeltaVsV) / (Max(1.0, AMeffAmu) * AMU_KG));
+  if (IonVelMs > 0.0) and (ASclMm > 0.0) then
+  begin
+    TauI := (3.0 * ASclMm * 1.0e-3) / IonVelMs;
+    Result := Min(2.0 * AVrfEffV, (8.0 * AVrfEffV) / (Omega * TauI));
+  end
+  else
+    Result := 2.0 * AVrfEffV;
+end;
+
 function EvalCxSigmaMm2(ASigmaRefMm2, AEnergyEv: Double): Double; inline;
 var
   Factor: Double;
@@ -219,7 +239,10 @@ begin
     Result.TiEv := Max(0.01, AInput.IonTempEv)
   else
     Result.TiEv := DEFAULT_ION_TEMP_EV;
-  Result.Vp0V := AInput.PlasmaVp0V;
+  if AInput.RfVpAmplitudeV > 0.0 then
+    Result.Vp0V := AInput.PlasmaVp0V + Result.TeEv * LnBesselI0(AInput.RfVpAmplitudeV / Result.TeEv)
+  else
+    Result.Vp0V := AInput.PlasmaVp0V;
   Result.AreaRatioRhoA := Max(0.0, AInput.HolderAreaMm2) / Max(AInput.WallAreaMm2, 1.0);
 
   if (AInput.NiScale > 0.0) and (AInput.DischargePowerW > 0.0) then
@@ -638,7 +661,7 @@ begin
 end;
 
 function StepInsulatingSurfaceBackwardEuler(const ACtx: TSheathContext;
-  AVsStart, ADtSec, ACSub: Double): Double;
+  AVsStart, ADtSec, ACSub: Double; ARfRectShiftV: Double = 0.0): Double;
 var
   V, Vp, DVs, DVe, Ji, Je, DjiDv, DjeDv, FVal, FDeriv, StepV, ScaleA: Double;
   IsEl: Boolean;
@@ -662,7 +685,7 @@ begin
     else
     begin
       Ji := ACtx.BohmFluxMm2S;
-      Je := ACtx.ElectronSatFluxMm2S * Exp(Max(-700.0, -DVs / ACtx.TeEv));
+      Je := ACtx.ElectronSatFluxMm2S * Exp(EnsureRange((ARfRectShiftV - DVs) / ACtx.TeEv, -700.0, 700.0));
       DjiDv := 0.0;
       DjeDv := Je / ACtx.TeEv;
     end;
@@ -749,6 +772,7 @@ begin
     Result.ElectronHeatingWCm2 := Result.ElectronHeatingWCm2 + WT * APhases[I].ElectronHeatingWCm2;
     Result.CxNeutralFluxMm2S := Result.CxNeutralFluxMm2S + WT * APhases[I].CxNeutralFluxMm2S;
     Result.NegIonEnergyShiftEv := Result.NegIonEnergyShiftEv + WT * APhases[I].NegIonEnergyShiftEv;
+    Result.RfBimodalWidthEv := Result.RfBimodalWidthEv + WT * APhases[I].RfBimodalWidthEv;
     if WT > 1.0e-3 then
       Result.Flags := Result.Flags + APhases[I].Flags;
 
@@ -810,8 +834,8 @@ var
   IsElOn, IsElOff: Boolean;
   FlOn, FlOff: TSheathDiagnosticFlags;
   ResOn, ResOff: TSheathResult;
-  VrfEff, Vdc, DeltaVs, SclMm, Omega, IonVelMs, TauI, DeltaERf: Double;
-  TPerSec, DtOn, DtOff, VsCur, VsStart, DvJump, MaxDeltaVs: Double;
+  VrfP, VrfTotal, VrfEff, RfRectShiftV, Vdc, DeltaVs, SclMm, DeltaERf, DeltaERfOn, DeltaERfOff, MaxPhaseE: Double;
+  TPerSec, DtOn, DtOff, VsCur, VsStart, DvJump: Double;
   RawVs: array[0..N_ON_STEPS + N_OFF_STEPS - 1] of Double;
   RawW: array[0..N_ON_STEPS + N_OFF_STEPS - 1] of Double;
   BinVMin, BinVMax, BinSpan: Double;
@@ -823,6 +847,7 @@ begin
   Result := Default(TSheathResult);
   Ctx := BuildSheathContext(AInput);
   NsM3 := 0.61 * Ctx.NiM3;
+  VrfP := Max(0.0, AInput.RfVpAmplitudeV);
 
   case AInput.BiasMode of
     bmFloating:
@@ -831,11 +856,54 @@ begin
     bmDC:
       if AInput.IsInsulating then
       begin
-        Result := EvaluateSingleSurfacePotential(Ctx, Ctx.VfV, 0.0, 0.0, ASeed);
-        Include(Result.Flags, sfInsulatingDcClamped);
+        if (VrfP > 0.0) and (AInput.SubThicknessMm > 0.0) and (AInput.SubEpsilonR > 0.0) then
+        begin
+          VrfEff := VrfP;
+          CSub := EPS0_SI * AInput.SubEpsilonR / (AInput.SubThicknessMm * 1.0e-3);
+          for Iter := 1 to 20 do
+          begin
+            Vdc := Ctx.VfV - Ctx.TeEv * LnBesselI0(VrfEff / Ctx.TeEv);
+            DeltaVs := Max(0.5 * Ctx.TeEv, Ctx.Vp0V - Vdc);
+            SclMm := ComputeChildLangmuirThicknessMm(DeltaVs, NsM3, Ctx.TeEv);
+            if SclMm > 1.0e-9 then
+            begin
+              CSheath := EPS0_SI / (SclMm * 1.0e-3);
+              VrfEff := VrfP * CSub / (CSub + CSheath);
+            end;
+          end;
+          Vdc := Ctx.VfV - Ctx.TeEv * LnBesselI0(VrfEff / Ctx.TeEv);
+          DeltaVs := Max(1.0e-3, Ctx.Vp0V - Vdc);
+          Vdc := Ctx.Vp0V - DeltaVs;
+          SclMm := ComputeChildLangmuirThicknessMm(DeltaVs, NsM3, Ctx.TeEv);
+          DeltaERf := ComputeRfBimodalWidthEv(VrfEff, DeltaVs, SclMm, Ctx.MeffAmu, RF_PLASMA_FREQ_HZ);
+          Result := EvaluateSingleSurfacePotential(Ctx, Vdc, DeltaERf, 0.0, ASeed);
+          Result.RfBimodalWidthEv := DeltaERf;
+          Include(Result.Flags, sfInsulatingDcClamped);
+        end
+        else
+        begin
+          Result := EvaluateSingleSurfacePotential(Ctx, Ctx.VfV, 0.0, 0.0, ASeed);
+          Include(Result.Flags, sfInsulatingDcClamped);
+        end;
       end
       else
-        Result := EvaluateSingleSurfacePotential(Ctx, AInput.BiasV, 0.0, 0.0, ASeed);
+      begin
+        if VrfP > 0.0 then
+        begin
+          ResolveRegimeForSurfaceV(Ctx, AInput.BiasV, VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
+          if (not IsElOn) and (DeltaVsOn > 1.0e-6) then
+          begin
+            SclMm := ComputeChildLangmuirThicknessMm(DeltaVsOn, NsM3, Ctx.TeEv);
+            DeltaERf := ComputeRfBimodalWidthEv(VrfP, DeltaVsOn, SclMm, Ctx.MeffAmu, RF_PLASMA_FREQ_HZ);
+          end
+          else
+            DeltaERf := 0.0;
+          Result := EvaluateSingleSurfacePotential(Ctx, AInput.BiasV, DeltaERf, 0.0, ASeed);
+          Result.RfBimodalWidthEv := DeltaERf;
+        end
+        else
+          Result := EvaluateSingleSurfacePotential(Ctx, AInput.BiasV, 0.0, 0.0, ASeed);
+      end;
 
     bmPulsedDC:
       if AInput.IsInsulating and ((AInput.SubThicknessMm <= 0.0) or (AInput.SubEpsilonR <= 0.0)) then
@@ -852,8 +920,13 @@ begin
           AlphaC := 1.0;
           for Iter := 1 to 10 do
           begin
-            VOnEff := Ctx.VfV + AlphaC * (AInput.BiasV - AInput.BiasOffV);
-            VOffEff := Ctx.VfV;
+            VrfEff := VrfP * AlphaC;
+            if VrfEff > 0.0 then
+              RfRectShiftV := Ctx.TeEv * LnBesselI0(VrfEff / Ctx.TeEv)
+            else
+              RfRectShiftV := 0.0;
+            VOnEff := Ctx.VfV - RfRectShiftV + AlphaC * (AInput.BiasV - AInput.BiasOffV);
+            VOffEff := Ctx.VfV - RfRectShiftV;
             ResolveRegimeForSurfaceV(Ctx, VOnEff, VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
             ResolveRegimeForSurfaceV(Ctx, VOffEff, VpOff, DeltaVsOff, DeltaVeOff, IsElOff, FlOff);
             if IsElOn then
@@ -871,22 +944,27 @@ begin
               AlphaC := CSub / (CSub + CSheath);
             end;
           end;
+          VrfEff := VrfP * AlphaC;
+          if VrfEff > 0.0 then
+            RfRectShiftV := Ctx.TeEv * LnBesselI0(VrfEff / Ctx.TeEv)
+          else
+            RfRectShiftV := 0.0;
 
           TPerSec := 1.0 / (Max(0.1, AInput.BiasFreqKHz) * 1.0e3);
           DtOn := (Duty * TPerSec) / N_ON_STEPS;
           DtOff := ((1.0 - Duty) * TPerSec) / N_OFF_STEPS;
           DvJump := AlphaC * (AInput.BiasV - AInput.BiasOffV);
 
-          VsCur := Ctx.VfV;
+          VsCur := Ctx.VfV - RfRectShiftV;
           for Cyc := 1 to 25 do
           begin
             VsStart := VsCur;
             VsCur := VsCur + DvJump;
             for J := 0 to N_ON_STEPS - 1 do
-              VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOn, CSub);
+              VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOn, CSub, RfRectShiftV);
             VsCur := VsCur - DvJump;
             for J := 0 to N_OFF_STEPS - 1 do
-              VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOff, CSub);
+              VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOff, CSub, RfRectShiftV);
             if Abs(VsCur - VsStart) < 1.0e-4 then
               Break;
           end;
@@ -897,7 +975,7 @@ begin
           VsCur := VsCur + DvJump;
           for J := 0 to N_ON_STEPS - 1 do
           begin
-            VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOn, CSub);
+            VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOn, CSub, RfRectShiftV);
             RawVs[RawCnt] := VsCur;
             RawW[RawCnt] := Duty / N_ON_STEPS;
             if RawVs[RawCnt] < BinVMin then BinVMin := RawVs[RawCnt];
@@ -907,7 +985,7 @@ begin
           VsCur := VsCur - DvJump;
           for J := 0 to N_OFF_STEPS - 1 do
           begin
-            VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOff, CSub);
+            VsCur := StepInsulatingSurfaceBackwardEuler(Ctx, VsCur, DtOff, CSub, RfRectShiftV);
             RawVs[RawCnt] := VsCur;
             RawW[RawCnt] := (1.0 - Duty) / N_OFF_STEPS;
             if RawVs[RawCnt] < BinVMin then BinVMin := RawVs[RawCnt];
@@ -931,27 +1009,42 @@ begin
             BinSumW[BIdx] := BinSumW[BIdx] + RawW[J];
           end;
 
-          MaxDeltaVs := 0.0;
+          MaxPhaseE := 0.0;
           PhaseCount := 0;
           for J := 0 to MAX_PHASE_BINS - 1 do
             if BinSumW[J] > 0.0 then
             begin
               ResolveRegimeForSurfaceV(Ctx, BinSumV[J] / BinSumW[J], VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
-              if DeltaVsOn > MaxDeltaVs then
-                MaxDeltaVs := DeltaVsOn;
+              if (not IsElOn) and (DeltaVsOn > 1.0e-6) and (VrfEff > 0.0) then
+              begin
+                SclMm := ComputeChildLangmuirThicknessMm(DeltaVsOn, NsM3, Ctx.TeEv);
+                DeltaERf := ComputeRfBimodalWidthEv(VrfEff, DeltaVsOn, SclMm, Ctx.MeffAmu, RF_PLASMA_FREQ_HZ);
+              end
+              else
+                DeltaERf := 0.0;
+              if DeltaVsOn + 0.5 * DeltaERf > MaxPhaseE then
+                MaxPhaseE := DeltaVsOn + 0.5 * DeltaERf;
               Inc(PhaseCount);
             end;
 
-          CommonEMax := Max(Max(10.0, 10.0 * Ctx.TeEv), MaxDeltaVs * 1.05);
+          CommonEMax := Max(Max(10.0, 10.0 * Ctx.TeEv), MaxPhaseE * 1.05);
           SetLength(PhaseResults, PhaseCount);
           SetLength(PhaseWeights, PhaseCount);
           PhaseCount := 0;
           for J := 0 to MAX_PHASE_BINS - 1 do
             if BinSumW[J] > 0.0 then
             begin
+              ResolveRegimeForSurfaceV(Ctx, BinSumV[J] / BinSumW[J], VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
+              if (not IsElOn) and (DeltaVsOn > 1.0e-6) and (VrfEff > 0.0) then
+              begin
+                SclMm := ComputeChildLangmuirThicknessMm(DeltaVsOn, NsM3, Ctx.TeEv);
+                DeltaERf := ComputeRfBimodalWidthEv(VrfEff, DeltaVsOn, SclMm, Ctx.MeffAmu, RF_PLASMA_FREQ_HZ);
+              end
+              else
+                DeltaERf := 0.0;
               PhaseWeights[PhaseCount] := BinSumW[J];
               PhaseResults[PhaseCount] := EvaluateSingleSurfacePotential(Ctx,
-                BinSumV[J] / BinSumW[J], 0.0, CommonEMax,
+                BinSumV[J] / BinSumW[J], DeltaERf, CommonEMax,
                 DeriveStreamSeed(ASeed, UInt64(PhaseCount + 1)));
               Inc(PhaseCount);
             end;
@@ -963,10 +1056,25 @@ begin
           VOffEff := AInput.BiasOffV;
           ResolveRegimeForSurfaceV(Ctx, VOnEff, VpOn, DeltaVsOn, DeltaVeOn, IsElOn, FlOn);
           ResolveRegimeForSurfaceV(Ctx, VOffEff, VpOff, DeltaVsOff, DeltaVeOff, IsElOff, FlOff);
-          CommonEMax := Max(Max(10.0, 10.0 * Ctx.TeEv), Max(DeltaVsOn, DeltaVsOff) * 1.05);
+          if (VrfP > 0.0) and (not IsElOn) and (DeltaVsOn > 1.0e-6) then
+          begin
+            SclMm := ComputeChildLangmuirThicknessMm(DeltaVsOn, NsM3, Ctx.TeEv);
+            DeltaERfOn := ComputeRfBimodalWidthEv(VrfP, DeltaVsOn, SclMm, Ctx.MeffAmu, RF_PLASMA_FREQ_HZ);
+          end
+          else
+            DeltaERfOn := 0.0;
+          if (VrfP > 0.0) and (not IsElOff) and (DeltaVsOff > 1.0e-6) then
+          begin
+            SclMm := ComputeChildLangmuirThicknessMm(DeltaVsOff, NsM3, Ctx.TeEv);
+            DeltaERfOff := ComputeRfBimodalWidthEv(VrfP, DeltaVsOff, SclMm, Ctx.MeffAmu, RF_PLASMA_FREQ_HZ);
+          end
+          else
+            DeltaERfOff := 0.0;
+          CommonEMax := Max(Max(10.0, 10.0 * Ctx.TeEv),
+            Max(DeltaVsOn + 0.5 * DeltaERfOn, DeltaVsOff + 0.5 * DeltaERfOff) * 1.05);
 
-          ResOn := EvaluateSingleSurfacePotential(Ctx, VOnEff, 0.0, CommonEMax, ASeed);
-          ResOff := EvaluateSingleSurfacePotential(Ctx, VOffEff, 0.0, CommonEMax,
+          ResOn := EvaluateSingleSurfacePotential(Ctx, VOnEff, DeltaERfOn, CommonEMax, ASeed);
+          ResOff := EvaluateSingleSurfacePotential(Ctx, VOffEff, DeltaERfOff, CommonEMax,
             DeriveStreamSeed(ASeed, 1));
           SetLength(PhaseResults, 2);
           SetLength(PhaseWeights, 2);
@@ -986,7 +1094,8 @@ begin
       end
       else
       begin
-        VrfEff := Abs(AInput.BiasV);
+        VrfTotal := Hypot(Abs(AInput.BiasV), VrfP);
+        VrfEff := VrfTotal;
         if AInput.IsInsulating then
         begin
           CSub := EPS0_SI * AInput.SubEpsilonR / (AInput.SubThicknessMm * 1.0e-3);
@@ -998,7 +1107,7 @@ begin
             if SclMm > 1.0e-9 then
             begin
               CSheath := EPS0_SI / (SclMm * 1.0e-3);
-              VrfEff := Abs(AInput.BiasV) * CSub / (CSub + CSheath);
+              VrfEff := VrfTotal * CSub / (CSub + CSheath);
             end;
           end;
         end;
@@ -1007,16 +1116,8 @@ begin
         DeltaVs := Max(1.0e-3, Ctx.Vp0V - Vdc);
         Vdc := Ctx.Vp0V - DeltaVs;
         SclMm := ComputeChildLangmuirThicknessMm(DeltaVs, NsM3, Ctx.TeEv);
-
-        Omega := 2.0 * Pi * Max(1.0, AInput.BiasFreqKHz) * 1.0e3;
-        IonVelMs := Sqrt((2.0 * E_CHARGE_C * DeltaVs) / (Ctx.MeffAmu * AMU_KG));
-        if (IonVelMs > 0.0) and (SclMm > 0.0) then
-        begin
-          TauI := (3.0 * SclMm * 1.0e-3) / IonVelMs;
-          DeltaERf := Min(2.0 * VrfEff, (8.0 * VrfEff) / (Omega * TauI));
-        end
-        else
-          DeltaERf := 2.0 * VrfEff;
+        DeltaERf := ComputeRfBimodalWidthEv(VrfEff, DeltaVs, SclMm, Ctx.MeffAmu,
+          Max(1.0, AInput.BiasFreqKHz) * 1.0e3);
 
         Result := EvaluateSingleSurfacePotential(Ctx, Vdc, DeltaERf, 0.0, ASeed);
         Result.RfBimodalWidthEv := DeltaERf;
