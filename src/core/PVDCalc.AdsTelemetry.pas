@@ -116,7 +116,13 @@ type
 
 function LoadAdsDscRecipe(const AFilePath: string): TAdsRecipeData;
 function LoadAdsRcpxRecipe(const AFilePath: string): TAdsRecipeData;
+function LoadAdsDepoJsonRecipe(const AFilePath: string): TAdsRecipeData;
 function LoadAdsRecipeAuto(const AFilePath: string): TAdsRecipeData;
+function LoadAdsDepoJsonTelemetry(const AFilePath: string;
+  AGasMfc1: TAdsGasChannelRole = gcrAuto;
+  AGasMfc4: TAdsGasChannelRole = gcrAuto;
+  AWarmUpTrimSec: Double = 0.0;
+  const APreferredChannel: string = 'auto'): TAdsTelemetryLog;
 function LoadAdsTelemetryFile(const AFilePath: string;
   AGasMfc1: TAdsGasChannelRole = gcrAuto;
   AGasMfc4: TAdsGasChannelRole = gcrAuto;
@@ -166,6 +172,8 @@ type
     PeriodPN: Double;
     Layers: TArray<TXrcxLayerInfo>;
   end;
+
+function IsDepoJsonFile(const AFilePath, AText: string): Boolean; forward;
 
 function WinLongPath(const APath: string): string;
 var
@@ -961,6 +969,8 @@ function LoadAdsRecipeAuto(const AFilePath: string): TAdsRecipeData;
 var
   Ext, Text: string;
 begin
+  if EndsText('.depo.json', AFilePath) then
+    Exit(LoadAdsDepoJsonRecipe(AFilePath));
   Ext := LowerCase(TPath.GetExtension(AFilePath));
   if Ext = '.dsc' then
     Exit(LoadAdsDscRecipe(AFilePath));
@@ -968,7 +978,9 @@ begin
     Exit(LoadAdsRcpxRecipe(AFilePath));
 
   Text := BytesToTextSafe(ReadAllBytesSafe(AFilePath));
-  if ContainsText(Text, '<Recipe') or ContainsText(Text, '<Param') then
+  if IsDepoJsonFile(AFilePath, Text) then
+    Result := LoadAdsDepoJsonRecipe(AFilePath)
+  else if ContainsText(Text, '<Recipe') or ContainsText(Text, '<Param') then
     Result := LoadAdsRcpxRecipe(AFilePath)
   else
     Result := LoadAdsDscRecipe(AFilePath);
@@ -1532,7 +1544,17 @@ var
   SelectedTag: string;
   SumP, SumAr, SumO2, SumN2: Double;
   ArVal, O2Val, N2Val: Double;
+  RawText: string;
 begin
+  if EndsText('.depo.json', AFilePath) then
+    Exit(LoadAdsDepoJsonTelemetry(AFilePath, AGasMfc1, AGasMfc4, AWarmUpTrimSec, APreferredChannel));
+  if SameText(TPath.GetExtension(AFilePath), '.json') then
+  begin
+    RawText := BytesToTextSafe(ReadAllBytesSafe(AFilePath));
+    if IsDepoJsonFile(AFilePath, RawText) then
+      Exit(LoadAdsDepoJsonTelemetry(AFilePath, AGasMfc1, AGasMfc4, AWarmUpTrimSec, APreferredChannel));
+  end;
+
   Lines := ReadLinesSafe(AFilePath);
   if Length(Lines) < 3 then
     raise EPvdFormatError.CreateFmt('Telemetry file has fewer than 3 lines: %s', [AFilePath]);
@@ -1815,7 +1837,7 @@ var
   Mfc1Role: TAdsGasChannelRole;
 begin
   Ext := LowerCase(TPath.GetExtension(AFilePath));
-  if (Ext = '.log') or (Ext = '.tsv') then
+  if (Ext = '.log') or (Ext = '.tsv') or EndsText('.depo.json', AFilePath) then
   begin
     if AGasIsN2 then
       Mfc1Role := gcrN2
@@ -2437,6 +2459,583 @@ begin
     else if TryParseInvariantDouble(Pair.JsonValue.Value, VDbl) and
             (VDbl >= Low(Integer)) and (VDbl <= High(Integer)) then
       Result := Round(VDbl);
+  end;
+end;
+
+function IsDepoJsonFile(const AFilePath, AText: string): Boolean;
+begin
+  if EndsText('.depo.json', AFilePath) then
+    Exit(True);
+  Result := SameText(TPath.GetExtension(AFilePath), '.json') and
+    ContainsText(AText, '"deposition-snapshot"');
+end;
+
+function DepoJsonMaterialMatches(const ASourceMat, ADepositedMat: string): Boolean;
+var
+  S, D: string;
+begin
+  S := Trim(ASourceMat);
+  D := Trim(ADepositedMat);
+  if SameText(S, D) then
+    Exit(True);
+  Result := SameText(D, 'C') and SameText(S, 'Graphite');
+end;
+
+function LoadAdsDepoJsonRecipe(const AFilePath: string): TAdsRecipeData;
+var
+  Text, KindStr, ParamName, ParamUnit, RawVal, ScriptText, ChanName: string;
+  RootVal: TJSONValue;
+  RootObj, RecipeObj, ParamObj, SrcObj: TJSONObject;
+  ParamsArr, SourcesArr: TJSONArray;
+  VarList: TList<TPair<string, string>>;
+  PerPeriodList, TotalList: TList<TPair<string, Double>>;
+  ScriptLines, Tokens: TArray<string>;
+  I, K, MaxLoop: Integer;
+  Val, ScriptDepSum, LoopMult, DistMm: Double;
+  HasScriptDep, HasExplicitUnit, SeenNonIonDeposit: Boolean;
+begin
+  Text := BytesToTextSafe(ReadAllBytesSafe(AFilePath));
+  if Trim(Text) = '' then
+    raise EPvdFormatError.CreateFmt('Empty .depo.json file: %s', [AFilePath]);
+
+  RootVal := TJSONObject.ParseJSONValue(Text);
+  if (RootVal = nil) or (not (RootVal is TJSONObject)) then
+  begin
+    RootVal.Free;
+    raise EPvdFormatError.CreateFmt('Invalid JSON object in .depo.json file: %s', [AFilePath]);
+  end;
+
+  VarList := TList<TPair<string, string>>.Create;
+  PerPeriodList := TList<TPair<string, Double>>.Create;
+  TotalList := TList<TPair<string, Double>>.Create;
+  try
+    RootObj := RootVal as TJSONObject;
+    KindStr := GetJsonStringCI(RootObj, 'kind', '');
+    if (KindStr <> '') and (not SameText(KindStr, 'deposition-snapshot')) then
+      raise EPvdFormatError.CreateFmt('Unexpected .depo.json kind "%s": %s', [KindStr, AFilePath]);
+
+    Result := Default(TAdsRecipeData);
+    Result.Format := '.depo.json';
+    Result.LoopCount := 1;
+
+    RecipeObj := GetJsonObjectCI(RootObj, 'recipe');
+    if RecipeObj = nil then
+      raise EPvdFormatError.CreateFmt('Missing "recipe" object in .depo.json file: %s', [AFilePath]);
+
+    ParamsArr := GetJsonArrayCI(RecipeObj, 'params');
+    if ParamsArr <> nil then
+    begin
+      for I := 0 to ParamsArr.Count - 1 do
+      begin
+        if not (ParamsArr.Items[I] is TJSONObject) then
+          Continue;
+        ParamObj := ParamsArr.Items[I] as TJSONObject;
+        ParamName := Trim(GetJsonStringCI(ParamObj, 'name', ''));
+        ParamUnit := Trim(GetJsonStringCI(ParamObj, 'units',
+          GetJsonStringCI(ParamObj, 'unit', '')));
+        RawVal := Trim(GetJsonStringCI(ParamObj, 'value', ''));
+        if ParamName = '' then
+          Continue;
+
+        SetOrAppendVar(VarList, ParamName, RawVal);
+        if not ParseRecipeNumberEx(RawVal, Val, HasExplicitUnit) then
+          Continue;
+
+        if SameText(ParamName, 'P') or SameText(ParamName, 'Pressure') or
+           SameText(ParamName, 'WorkingPressure') then
+        begin
+          if not HasExplicitUnit then
+            Val := Val * PressureUnitScaleToMTorr(ParamUnit, 1.0);
+          Result.PressureMTorr := Val;
+        end
+        else if SameText(ParamName, 'Height') or SameText(ParamName, 'StageHeight') or
+                SameText(ParamName, 'LiftZ') then
+        begin
+          if not HasExplicitUnit then
+            Val := Val * LengthUnitScaleToMm(ParamUnit);
+          Result.StageHeightMm := Val;
+        end
+        else if SameText(ParamName, 'Conditioning') or SameText(ParamName, 'WarmUpTime') or
+                SameText(ParamName, 'Warmup') then
+        begin
+          if not HasExplicitUnit then
+          begin
+            if SameText(ParamUnit, 'min') then
+              Val := Val * 60.0
+            else if SameText(ParamUnit, 'ms') then
+              Val := Val * 0.001;
+          end;
+          Result.WarmUpTimeSec := Val;
+        end
+        else if SameText(ParamName, 'FlowN21') or SameText(ParamName, 'MFC_1') or
+                SameText(ParamName, 'MFC_N21') then
+          Result.MfcFlowsSccm[0] := Val
+        else if SameText(ParamName, 'FlowAr1') or SameText(ParamName, 'MFC_2') or
+                SameText(ParamName, 'MFC_Ar1') then
+          Result.MfcFlowsSccm[1] := Val
+        else if SameText(ParamName, 'FlowAr2') or SameText(ParamName, 'MFC_3') or
+                SameText(ParamName, 'MFC_Ar2') then
+          Result.MfcFlowsSccm[2] := Val
+        else if SameText(ParamName, 'FlowN22') or SameText(ParamName, 'MFC_4') or
+                SameText(ParamName, 'MFC_N22') then
+          Result.MfcFlowsSccm[3] := Val
+        else if StartsText('Current', ParamName) then
+        begin
+          if (not HasExplicitUnit) and SameText(ParamUnit, 'A') then
+            Val := Val * 1000.0;
+          if (Val > 0.0) and (Result.CurrentSetMa <= 0.0) then
+            Result.CurrentSetMa := Val;
+        end
+        else if SameText(ParamName, 'BiasV') or SameText(ParamName, 'BiasVoltage') then
+          Result.BiasV := Val
+        else if SameText(ParamName, 'BiasFreq') then
+        begin
+          if (not HasExplicitUnit) and SameText(ParamUnit, 'Hz') then
+            Val := Val * 0.001;
+          Result.BiasFreqKHz := Val;
+        end
+        else if SameText(ParamName, 'BiasDuty') then
+          Result.BiasDutyPct := Val
+        else if (StartsText('Time', ParamName) or SameText(ParamName, 'DepositionTime') or
+                 SameText(ParamName, 'DepTime')) and
+                (not SameText(ParamName, 'TimeAdh')) and
+                (not ContainsText(ParamName, 'Clean')) then
+        begin
+          if not HasExplicitUnit then
+          begin
+            if SameText(ParamUnit, 'min') then
+              Val := Val * 60.0
+            else if SameText(ParamUnit, 'ms') then
+              Val := Val * 0.001;
+          end;
+          if (Val > 0.0) and (Result.DepositionTimeSec <= 0.0) then
+            Result.DepositionTimeSec := Val;
+        end;
+      end;
+    end;
+    Result.Vars := VarList.ToArray;
+
+    MaxLoop := 1;
+    ScriptText := GetJsonStringCI(RecipeObj, 'script', '');
+    if Trim(ScriptText) <> '' then
+    begin
+      ScriptLines := SplitLinesRaw(ScriptText);
+      ScriptDepSum := 0.0;
+      HasScriptDep := False;
+      SeenNonIonDeposit := False;
+      LoopMult := 1.0;
+
+      for I := 0 to High(ScriptLines) do
+      begin
+        RawVal := Trim(ScriptLines[I]);
+        if (RawVal = '') or RawVal.StartsWith('#') then
+          Continue;
+        Tokens := TokenizeCommandLine(RawVal);
+        if Length(Tokens) = 0 then
+          Continue;
+
+        if SameText(Tokens[0], 'loop') and (Length(Tokens) >= 2) then
+        begin
+          if ResolveTokenFloat(Result, Tokens[1], Val) and (Val >= 1.0) then
+          begin
+            LoopMult := Val;
+            MaxLoop := Max(MaxLoop, Round(Val));
+          end;
+        end
+        else if SameText(Tokens[0], 'endloop') then
+          LoopMult := 1.0
+        else if (not SeenNonIonDeposit) and SameText(Tokens[0], 'delay') and
+                (Length(Tokens) >= 2) then
+        begin
+          if ResolveTokenFloat(Result, Tokens[1], Val) and (Val > 0.0) then
+            Result.WarmUpTimeSec := Val;
+        end
+        else if (not SeenNonIonDeposit) and SameText(Tokens[0], 'pwait') then
+        begin
+          if (Length(Tokens) >= 4) and ResolveTokenFloat(Result, Tokens[2], Val) and
+             (Val > 0.0) then
+            Result.PressureMTorr := Val
+          else if (Length(Tokens) = 3) and ResolveTokenFloat(Result, Tokens[1], Val) and
+                  (Val > 0.0) then
+            Result.PressureMTorr := Val;
+        end
+        else if (not SeenNonIonDeposit) and SameText(Tokens[0], 'set') and
+                (Length(Tokens) >= 4) and SameText(Tokens[2], 'Current') then
+        begin
+          if ResolveTokenFloat(Result, Tokens[3], Val) and (Val > 0.0) then
+            Result.CurrentSetMa := Val;
+        end
+        else if SameText(Tokens[0], 'mfc') and (Length(Tokens) >= 3) then
+        begin
+          if ResolveTokenFloat(Result, Tokens[2], Val) and (Val >= 0.0) and
+             ((not SeenNonIonDeposit) or (Val > 0.0)) then
+          begin
+            ChanName := UpperCase(Trim(Tokens[1]));
+            if ChanName = 'N21' then
+              Result.MfcFlowsSccm[0] := Val
+            else if ChanName = 'AR1' then
+              Result.MfcFlowsSccm[1] := Val
+            else if ChanName = 'AR2' then
+              Result.MfcFlowsSccm[2] := Val
+            else if ChanName = 'N22' then
+              Result.MfcFlowsSccm[3] := Val;
+          end;
+        end
+        else if SameText(Tokens[0], 'deposit') and (Length(Tokens) >= 3) then
+        begin
+          if (not SameText(Tokens[1], 'Ion')) and
+             ResolveTokenFloat(Result, Tokens[2], Val) and (Val > 0.0) then
+          begin
+            SeenNonIonDeposit := True;
+            AddOrAccumulateMaterialTime(PerPeriodList, Tokens[1], Val);
+            AddOrAccumulateMaterialTime(TotalList, Tokens[1], Val * LoopMult);
+            ScriptDepSum := ScriptDepSum + Val * LoopMult;
+            HasScriptDep := True;
+          end;
+        end;
+      end;
+
+      if HasScriptDep and (ScriptDepSum > 0.0) then
+        Result.DepositionTimeSec := ScriptDepSum;
+    end;
+
+    Result.LoopCount := MaxLoop;
+    Result.MaterialDepositPerPeriodSec := PerPeriodList.ToArray;
+    Result.MaterialDepositTotalSec := TotalList.ToArray;
+
+    if (Result.StageHeightMm <= 0.0) and (Length(Result.MaterialDepositTotalSec) = 1) then
+    begin
+      SourcesArr := GetJsonArrayCI(RootObj, 'sources');
+      if SourcesArr <> nil then
+        for K := 0 to SourcesArr.Count - 1 do
+        begin
+          if not (SourcesArr.Items[K] is TJSONObject) then
+            Continue;
+          SrcObj := SourcesArr.Items[K] as TJSONObject;
+          if DepoJsonMaterialMatches(GetJsonStringCI(SrcObj, 'material', ''),
+             Result.MaterialDepositTotalSec[0].Key) then
+          begin
+            DistMm := GetJsonDoubleCI(SrcObj, 'targetToSubstrateDistanceMm', 0.0);
+            if DistMm > 0.0 then
+            begin
+              Result.StageHeightMm := DistMm;
+              Break;
+            end;
+          end;
+        end;
+    end;
+  finally
+    TotalList.Free;
+    PerPeriodList.Free;
+    VarList.Free;
+    RootVal.Free;
+  end;
+end;
+
+function LoadAdsDepoJsonTelemetry(const AFilePath: string;
+  AGasMfc1: TAdsGasChannelRole; AGasMfc4: TAdsGasChannelRole;
+  AWarmUpTrimSec: Double; const APreferredChannel: string): TAdsTelemetryLog;
+var
+  Text, KindStr, DataFile, SiblingPath, DirPath, SelectedTag: string;
+  PrefixedFiles: TArray<string>;
+  RootVal: TJSONValue;
+  RootObj, OutcomeObj, WindowObj, MeansObj: TJSONObject;
+  Pair: TJSONPair;
+  Rec: TAdsRecipeData;
+  Notes: TList<string>;
+  DurSec, PMTorr, TSubC, MfcN21, MfcAr1, MfcAr2, MfcN22, FlowAr, FlowO2, FlowN2: Double;
+  DcAV, DcAI, G3fBV, G3fBI, G3fCV, G3fCI, SelV, SelI, DutyFrac: Double;
+  Role1, Role4: TAdsGasChannelRole;
+  DcAMask, G3fBMask, G3fCMask, Undiluted: Boolean;
+begin
+  Text := BytesToTextSafe(ReadAllBytesSafe(AFilePath));
+  if Trim(Text) = '' then
+    raise EPvdFormatError.CreateFmt('Empty .depo.json file: %s', [AFilePath]);
+
+  RootVal := TJSONObject.ParseJSONValue(Text);
+  if (RootVal = nil) or (not (RootVal is TJSONObject)) then
+  begin
+    RootVal.Free;
+    raise EPvdFormatError.CreateFmt('Invalid JSON object in .depo.json file: %s', [AFilePath]);
+  end;
+
+  try
+    RootObj := RootVal as TJSONObject;
+    KindStr := GetJsonStringCI(RootObj, 'kind', '');
+    if (KindStr <> '') and (not SameText(KindStr, 'deposition-snapshot')) then
+      raise EPvdFormatError.CreateFmt('Unexpected .depo.json kind "%s": %s', [KindStr, AFilePath]);
+
+    OutcomeObj := GetJsonObjectCI(RootObj, 'outcome');
+    if OutcomeObj <> nil then
+    begin
+      DataFile := Trim(GetJsonStringCI(OutcomeObj, 'dataFile', ''));
+      if DataFile <> '' then
+      begin
+        DirPath := TPath.GetDirectoryName(AFilePath);
+        SiblingPath := TPath.Combine(DirPath, DataFile);
+        if (not FileExists(WinLongPath(SiblingPath))) and TDirectory.Exists(WinLongPath(DirPath)) then
+        begin
+          PrefixedFiles := TDirectory.GetFiles(WinLongPath(DirPath), '[*]' + DataFile);
+          if Length(PrefixedFiles) > 0 then
+            SiblingPath := PrefixedFiles[0];
+        end;
+        if FileExists(WinLongPath(SiblingPath)) then
+        begin
+          Result := LoadAdsTelemetryFile(SiblingPath, AGasMfc1, AGasMfc4,
+            AWarmUpTrimSec, APreferredChannel);
+          SetLength(Result.HygieneNotes, Length(Result.HygieneNotes) + 1);
+          Result.HygieneNotes[High(Result.HygieneNotes)] := 'depo_json_loaded_sibling_tsv';
+          Exit;
+        end;
+      end;
+    end;
+
+    Rec := Default(TAdsRecipeData);
+    if GetJsonObjectCI(RootObj, 'recipe') <> nil then
+      Rec := LoadAdsDepoJsonRecipe(AFilePath);
+
+    Result := Default(TAdsTelemetryLog);
+    Result.Schema := 'DEPO_JSON_2';
+    Result.TotalRows := 1;
+    DurSec := 0.0;
+    if OutcomeObj <> nil then
+    begin
+      WindowObj := GetJsonObjectCI(OutcomeObj, 'window');
+      if WindowObj <> nil then
+        DurSec := GetJsonDoubleCI(WindowObj, 'durationSec', 0.0);
+    end;
+    if DurSec <= 0.0 then
+      DurSec := Rec.DepositionTimeSec;
+    if DurSec <= 0.0 then
+      DurSec := 1.0;
+    Result.DurationSec := DurSec;
+    Result.SampleRateHz := 1.0 / DurSec;
+
+    MeansObj := nil;
+    if OutcomeObj <> nil then
+      MeansObj := GetJsonObjectCI(OutcomeObj, 'means');
+
+    PMTorr := 0.0;
+    TSubC := 25.0;
+    MfcN21 := 0.0;
+    MfcAr1 := 0.0;
+    MfcAr2 := 0.0;
+    MfcN22 := 0.0;
+    FlowO2 := 0.0;
+    FlowN2 := 0.0;
+    DcAV := 0.0;
+    DcAI := 0.0;
+    G3fBV := 0.0;
+    G3fBI := 0.0;
+    G3fCV := 0.0;
+    G3fCI := 0.0;
+
+    if MeansObj <> nil then
+    begin
+      PMTorr := GetJsonDoubleCI(MeansObj, 'S_G500#1', 0.0) * 1000.0;
+      if PMTorr <= 0.0 then
+        PMTorr := GetJsonDoubleCI(MeansObj, 'S_pm', 0.0) * 1000.0;
+      TSubC := GetJsonDoubleCI(MeansObj, 'S_KCM91', GetJsonDoubleCI(MeansObj, 'S_tmp', 25.0));
+      MfcN21 := Max(0.0, GetJsonDoubleCI(MeansObj, 'MFC_N21', 0.0));
+      MfcAr1 := Max(0.0, GetJsonDoubleCI(MeansObj, 'MFC_Ar1', 0.0));
+      MfcAr2 := Max(0.0, GetJsonDoubleCI(MeansObj, 'MFC_Ar2', 0.0));
+      MfcN22 := Max(0.0, GetJsonDoubleCI(MeansObj, 'MFC_N22', 0.0));
+      for Pair in MeansObj do
+      begin
+        if StartsText('MFC_O2', Pair.JsonString.Value) then
+          FlowO2 := FlowO2 + Max(0.0, GetJsonDoubleCI(MeansObj, Pair.JsonString.Value, 0.0));
+      end;
+      DcAV := GetJsonDoubleCI(MeansObj, 'PSU_DC4001A_V', 0.0);
+      DcAI := Max(0.0, GetJsonDoubleCI(MeansObj, 'PSU_DC4001A_I', 0.0)) * 0.001;
+      G3fBV := GetJsonDoubleCI(MeansObj, 'PSU_G3F_B_V', 0.0);
+      G3fBI := Max(0.0, GetJsonDoubleCI(MeansObj, 'PSU_G3F_B_I', 0.0)) * 0.001;
+      G3fCV := GetJsonDoubleCI(MeansObj, 'PSU_G3F_C_V', 0.0);
+      G3fCI := Max(0.0, GetJsonDoubleCI(MeansObj, 'PSU_G3F_C_I', 0.0)) * 0.001;
+    end;
+
+    if PMTorr <= 0.0 then
+      PMTorr := Rec.PressureMTorr;
+    FlowAr := MfcAr1 + MfcAr2;
+    if (FlowAr <= 0.0) and ((Rec.MfcFlowsSccm[1] > 0.0) or (Rec.MfcFlowsSccm[2] > 0.0)) then
+      FlowAr := Rec.MfcFlowsSccm[1] + Rec.MfcFlowsSccm[2];
+
+    Role1 := AGasMfc1;
+    Role4 := AGasMfc4;
+    if Role1 = gcrAuto then
+      Role1 := gcrN2;
+    if Role4 = gcrAuto then
+      Role4 := gcrN2;
+
+    case Role1 of
+      gcrAr: FlowAr := FlowAr + MfcN21;
+      gcrO2: FlowO2 := FlowO2 + MfcN21;
+      gcrN2: FlowN2 := FlowN2 + MfcN21;
+    end;
+    case Role4 of
+      gcrAr: FlowAr := FlowAr + MfcN22;
+      gcrO2: FlowO2 := FlowO2 + MfcN22;
+      gcrN2: FlowN2 := FlowN2 + MfcN22;
+    end;
+
+    Result.ActiveMeanPressureMTorr := PMTorr;
+    Result.FlowArMeanSccm := FlowAr;
+    Result.FlowO2MeanSccm := FlowO2;
+    Result.FlowN2MeanSccm := FlowN2;
+    Result.IsO2 := FlowO2 > 0.05;
+    Result.IsN2 := FlowN2 > 0.05;
+
+    DcAMask := (DcAV >= 20.0) and (DcAI >= 0.005);
+    G3fBMask := (G3fBV >= 20.0) and (G3fBI >= 0.005);
+    G3fCMask := (G3fCV >= 20.0) and (G3fCI >= 0.005);
+
+    if DcAMask then
+    begin
+      Result.DcA.Active := True;
+      Result.DcA.ActiveDurationSec := DurSec;
+      Result.DcA.MeanVoltageV := DcAV;
+      Result.DcA.MedianVoltageV := DcAV;
+      Result.DcA.MeanCurrentA := DcAI;
+      Result.DcA.MedianCurrentA := DcAI;
+      Result.DcA.MeanPowerW := DcAV * DcAI;
+      Result.DcA.EnergyJ := Result.DcA.MeanPowerW * DurSec;
+    end;
+    if G3fBMask then
+    begin
+      Result.G3fB.Active := True;
+      Result.G3fB.ActiveDurationSec := DurSec;
+      Result.G3fB.MeanVoltageV := G3fBV;
+      Result.G3fB.MedianVoltageV := G3fBV;
+      Result.G3fB.MeanCurrentA := G3fBI;
+      Result.G3fB.MedianCurrentA := G3fBI;
+      Result.G3fB.MeanPowerW := G3fBV * G3fBI;
+      Result.G3fB.EnergyJ := Result.G3fB.MeanPowerW * DurSec;
+    end;
+    if G3fCMask then
+    begin
+      Result.G3fC.Active := True;
+      Result.G3fC.ActiveDurationSec := DurSec;
+      Result.G3fC.MeanVoltageV := G3fCV;
+      Result.G3fC.MedianVoltageV := G3fCV;
+      Result.G3fC.MeanCurrentA := G3fCI;
+      Result.G3fC.MedianCurrentA := G3fCI;
+      Result.G3fC.MeanPowerW := G3fCV * G3fCI;
+      Result.G3fC.EnergyJ := Result.G3fC.MeanPowerW * DurSec;
+    end;
+
+    Undiluted := False;
+    if (Rec.DepositionTimeSec > 0.0) and (DurSec > 0.0) and
+       ((Rec.WarmUpTimeSec + Rec.DepositionTimeSec) < 0.92 * DurSec) and
+       (Rec.CurrentSetMa > 0.0) then
+    begin
+      if Result.DcA.Active and (Result.DcA.MeanCurrentA * 1000.0 < 0.92 * Rec.CurrentSetMa) then
+      begin
+        DutyFrac := (Result.DcA.MeanCurrentA * 1000.0) / Rec.CurrentSetMa;
+        if DutyFrac >= 0.05 then
+        begin
+          Result.DcA.MeanVoltageV := Result.DcA.MeanVoltageV / DutyFrac;
+          Result.DcA.MedianVoltageV := Result.DcA.MeanVoltageV;
+          Result.DcA.MeanCurrentA := Rec.CurrentSetMa * 0.001;
+          Result.DcA.MedianCurrentA := Result.DcA.MeanCurrentA;
+          Result.DcA.ActiveDurationSec := Rec.DepositionTimeSec;
+          Result.DcA.MeanPowerW := Result.DcA.MeanVoltageV * Result.DcA.MeanCurrentA;
+          Result.DcA.EnergyJ := Result.DcA.MeanPowerW * Result.DcA.ActiveDurationSec;
+          DcAV := Result.DcA.MeanVoltageV;
+          DcAI := Result.DcA.MeanCurrentA;
+          Undiluted := True;
+        end;
+      end;
+      if Result.G3fB.Active and (Result.G3fB.MeanCurrentA * 1000.0 < 0.92 * Rec.CurrentSetMa) then
+      begin
+        DutyFrac := (Result.G3fB.MeanCurrentA * 1000.0) / Rec.CurrentSetMa;
+        if DutyFrac >= 0.05 then
+        begin
+          Result.G3fB.MeanVoltageV := Result.G3fB.MeanVoltageV / DutyFrac;
+          Result.G3fB.MedianVoltageV := Result.G3fB.MeanVoltageV;
+          Result.G3fB.MeanCurrentA := Rec.CurrentSetMa * 0.001;
+          Result.G3fB.MedianCurrentA := Result.G3fB.MeanCurrentA;
+          Result.G3fB.ActiveDurationSec := Rec.DepositionTimeSec;
+          Result.G3fB.MeanPowerW := Result.G3fB.MeanVoltageV * Result.G3fB.MeanCurrentA;
+          Result.G3fB.EnergyJ := Result.G3fB.MeanPowerW * Result.G3fB.ActiveDurationSec;
+          G3fBV := Result.G3fB.MeanVoltageV;
+          G3fBI := Result.G3fB.MeanCurrentA;
+          Undiluted := True;
+        end;
+      end;
+      if Result.G3fC.Active and (Result.G3fC.MeanCurrentA * 1000.0 < 0.92 * Rec.CurrentSetMa) then
+      begin
+        DutyFrac := (Result.G3fC.MeanCurrentA * 1000.0) / Rec.CurrentSetMa;
+        if DutyFrac >= 0.05 then
+        begin
+          Result.G3fC.MeanVoltageV := Result.G3fC.MeanVoltageV / DutyFrac;
+          Result.G3fC.MedianVoltageV := Result.G3fC.MeanVoltageV;
+          Result.G3fC.MeanCurrentA := Rec.CurrentSetMa * 0.001;
+          Result.G3fC.MedianCurrentA := Result.G3fC.MeanCurrentA;
+          Result.G3fC.ActiveDurationSec := Rec.DepositionTimeSec;
+          Result.G3fC.MeanPowerW := Result.G3fC.MeanVoltageV * Result.G3fC.MeanCurrentA;
+          Result.G3fC.EnergyJ := Result.G3fC.MeanPowerW * Result.G3fC.ActiveDurationSec;
+          G3fCV := Result.G3fC.MeanVoltageV;
+          G3fCI := Result.G3fC.MeanCurrentA;
+          Undiluted := True;
+        end;
+      end;
+      if Undiluted then
+      begin
+        if (Rec.PressureMTorr > 0.0) and (Result.ActiveMeanPressureMTorr < 0.95 * Rec.PressureMTorr) then
+        begin
+          PMTorr := Rec.PressureMTorr;
+          Result.ActiveMeanPressureMTorr := PMTorr;
+        end;
+        if (Rec.MfcFlowsSccm[1] + Rec.MfcFlowsSccm[2]) > 0.0 then
+        begin
+          FlowAr := Rec.MfcFlowsSccm[1] + Rec.MfcFlowsSccm[2];
+          Result.FlowArMeanSccm := FlowAr;
+        end;
+      end;
+    end;
+
+    SelectedTag := SelectPreferredChannelTag(APreferredChannel,
+      Result.DcA, Result.G3fB, Result.G3fC);
+    if SelectedTag = 'dc_a' then
+    begin
+      SelV := DcAV;
+      SelI := DcAI;
+    end
+    else if SelectedTag = 'g3f_b' then
+    begin
+      SelV := G3fBV;
+      SelI := G3fBI;
+    end
+    else
+    begin
+      SelV := G3fCV;
+      SelI := G3fCI;
+    end;
+
+    SetLength(Result.Samples, 1);
+    Result.Samples[0].TimeSec := 0.0;
+    Result.Samples[0].PressureMTorr := PMTorr;
+    Result.Samples[0].SubstrateTempC := TSubC;
+    Result.Samples[0].FlowArSccm := FlowAr;
+    Result.Samples[0].FlowO2Sccm := FlowO2;
+    Result.Samples[0].FlowN2Sccm := FlowN2;
+    Result.Samples[0].VoltageV := SelV;
+    Result.Samples[0].CurrentA := SelI;
+
+    Notes := TList<string>.Create;
+    try
+      Notes.Add('depo_json_snapshot_means');
+      if Undiluted then
+        Notes.Add('depo_json_duty_undiluted');
+      if (AGasMfc1 = gcrAuto) and (MfcN21 > 0.05) then
+        Notes.Add('mfc1_defaulted_n2');
+      if (AGasMfc4 = gcrAuto) and (MfcN22 > 0.05) then
+        Notes.Add('mfc4_defaulted_n2');
+      Result.HygieneNotes := Notes.ToArray;
+    finally
+      Notes.Free;
+    end;
+  finally
+    RootVal.Free;
   end;
 end;
 

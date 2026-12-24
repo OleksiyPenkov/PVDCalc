@@ -2550,6 +2550,7 @@ var
   Psu: TAdsPsuChannelSummary;
   MaxAbsX, MaxAbsY, MatPerPeriodSec, MatTotalSec: Double;
   MatKey: string;
+  HasRecipeTime: Boolean;
   I: Integer;
 begin
   AProj := CloneProjectArrays(AProj);
@@ -2563,6 +2564,7 @@ begin
   if MatKey = '' then
     MatKey := AProj.Sources[SrcIdx].MaterialSymbol;
 
+  HasRecipeTime := False;
   if AData.HasRecipe then
   begin
     if AData.Recipe.StageHeightMm > 0.0 then
@@ -2575,9 +2577,13 @@ begin
         AProj.Simulation.DepositionTimeSec := MatTotalSec
       else
         AProj.Simulation.DepositionTimeSec := MatPerPeriodSec;
+      HasRecipeTime := True;
     end
     else if AData.Recipe.DepositionTimeSec > 0.0 then
+    begin
       AProj.Simulation.DepositionTimeSec := AData.Recipe.DepositionTimeSec;
+      HasRecipeTime := True;
+    end;
     if AData.Recipe.CurrentSetMa > 0.0 then
       AProj.Sources[SrcIdx].IonCurrentA := AData.Recipe.CurrentSetMa * 0.001;
     if Abs(AData.Recipe.BiasV) > 0.0 then
@@ -2591,7 +2597,7 @@ begin
       AProj.Gas.PressureArMTorr := AData.Telemetry.ActiveMeanPressureMTorr;
     if Psu.Active then
     begin
-      if Psu.ActiveDurationSec > 0.0 then
+      if (not HasRecipeTime) and (Psu.ActiveDurationSec > 0.0) then
         AProj.Simulation.DepositionTimeSec := Psu.ActiveDurationSec;
       if Psu.MeanCurrentA > 0.0 then
         AProj.Sources[SrcIdx].IonCurrentA := Psu.MeanCurrentA;
@@ -3101,6 +3107,11 @@ begin
       if Trim(Spec.TelemetryLogPath) <> '' then
       begin
         TelPath := ResolveProjectPath(AProjectDir, Spec.TelemetryLogPath);
+        if (not Item.HasRecipe) and LowerCase(TelPath).EndsWith('.depo.json') then
+        begin
+          Item.Recipe := LoadAdsRecipeAuto(TelPath);
+          Item.HasRecipe := True;
+        end;
         Item.Telemetry := LoadAdsTelemetryFile(TelPath, Spec.GasMfc1, Spec.GasMfc4,
           Item.Recipe.WarmUpTimeSec, Spec.PsuChannel);
         Item.HasTelemetry := True;
@@ -3144,6 +3155,11 @@ begin
         cdkTelemetryRun:
           if (not Item.HasTelemetry) and (Trim(FilePath) <> '') then
           begin
+            if (not Item.HasRecipe) and LowerCase(FilePath).EndsWith('.depo.json') then
+            begin
+              Item.Recipe := LoadAdsRecipeAuto(FilePath);
+              Item.HasRecipe := True;
+            end;
             Item.Telemetry := LoadAdsTelemetryFile(FilePath, Spec.GasMfc1, Spec.GasMfc4,
               Item.Recipe.WarmUpTimeSec, Spec.PsuChannel);
             Item.HasTelemetry := True;

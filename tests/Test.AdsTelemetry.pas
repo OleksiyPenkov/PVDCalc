@@ -31,6 +31,8 @@ type
     procedure TestP0TelemetryFilterUnitsAndHmsRollover;
     [Test]
     procedure TestXrcxPerPeriodRecipeLoopsUnitsHampelFlatAndAnchoredGasRoles;
+    [Test]
+    procedure TestDepoJsonSnapshotRecipeAndTelemetryImport;
   end;
 
 implementation
@@ -875,6 +877,163 @@ begin
     Assert.IsFalse(TsvData.IsO2, 'Substrings in Simulation/deposition/two must not trigger O2');
     Assert.IsFalse(TsvData.IsN2, 'Substrings in coating/testing/standard must not trigger N2');
     Assert.IsTrue(ContainsNote(TsvData.HygieneNotes, 'unresolved_auto'));
+  finally
+    Utf8NoBom.Free;
+    if TDirectory.Exists(TempDir) then
+      TDirectory.Delete(TempDir, True);
+  end;
+end;
+
+procedure TAdsTelemetryTests.TestDepoJsonSnapshotRecipeAndTelemetryImport;
+var
+  TempDir, MultiPath, RuPath, Ru2Path, RealDir, RealRu1Path, SiblingPath, SiblingTsvPath: string;
+  Utf8NoBom: TEncoding;
+  Rec: TAdsRecipeData;
+  Tel: TAdsTelemetryLog;
+  PerPeriod, TotalSec: Double;
+begin
+  TempDir := TPath.Combine(TPath.GetTempPath(),
+    'pvdcalc_depo_json_' + TGuid.NewGuid.ToString);
+  TDirectory.CreateDirectory(TempDir);
+  Utf8NoBom := TUTF8Encoding.Create(False);
+  try
+    MultiPath := TPath.Combine(TempDir, 'multi_run.depo.json');
+    TFile.WriteAllText(MultiPath,
+      '{' +
+      '"kind":"deposition-snapshot","schema":2,' +
+      '"sources":[' +
+      '{"flange":2,"material":"Co","targetToSubstrateDistanceMm":119.162},' +
+      '{"flange":3,"material":"Graphite","targetToSubstrateDistanceMm":117.936}' +
+      '],' +
+      '"recipe":{"name":"StudyB_CoC","params":[' +
+      '{"name":"P","value":"2.00mT","units":"mTorr"},' +
+      '{"name":"ArFlow","value":"20","units":"sccm"},' +
+      '{"name":"N","value":"20","units":"N"},' +
+      '{"name":"currentCo","value":"50","units":"mA"},' +
+      '{"name":"timeCo","value":"42.0","units":"sec"},' +
+      '{"name":"timeC","value":"108.0","units":"sec"}' +
+      '],' +
+      '"script":"mfc Ar1 ArFlow\nmfc Ar2 ArFlow\ndelay 120s\nloop N\ndeposit Co timeCo Home\ndeposit C timeC Home\nendloop"},' +
+      '"outcome":{"result":"completed","dataFile":"missing.tsv","window":{"durationSec":3626.42},' +
+      '"means":{"S_pm":0.004374,"S_G500#1":0.001975,"S_KCM91":36.94,' +
+      '"MFC_N21":0,"MFC_Ar1":19.63,"MFC_Ar2":19.65,"MFC_N22":0,' +
+      '"PSU_DC4001A_V":-0.1195,"PSU_DC4001A_I":50,' +
+      '"PSU_G3F_B_V":367.0,"PSU_G3F_B_I":283.7,' +
+      '"PSU_G3F_C_V":329.4,"PSU_G3F_C_I":48.99}}' +
+      '}', Utf8NoBom);
+
+    Rec := LoadAdsRecipeAuto(MultiPath);
+    Assert.AreEqual('.depo.json', Rec.Format);
+    Assert.AreEqual(2.0, Rec.PressureMTorr, 1.0e-6);
+    Assert.AreEqual(20.0, Rec.MfcFlowsSccm[1], 1.0e-6);
+    Assert.AreEqual(20.0, Rec.MfcFlowsSccm[2], 1.0e-6);
+    Assert.AreEqual(120.0, Rec.WarmUpTimeSec, 1.0e-6);
+    Assert.AreEqual<Integer>(20, Rec.LoopCount);
+    Assert.IsTrue(Rec.TryGetMaterialDepositionTimeSec('Co', PerPeriod, TotalSec));
+    Assert.AreEqual(42.0, PerPeriod, 1.0e-6);
+    Assert.AreEqual(840.0, TotalSec, 1.0e-6);
+    Assert.IsTrue(Rec.TryGetMaterialDepositionTimeSec('C', PerPeriod, TotalSec));
+    Assert.AreEqual(108.0, PerPeriod, 1.0e-6);
+    Assert.AreEqual(2160.0, TotalSec, 1.0e-6);
+
+    Tel := LoadAdsTelemetryFile(MultiPath, gcrAuto, gcrAuto, 0.0, 'G3F_C');
+    Assert.AreEqual('DEPO_JSON_2', Tel.Schema);
+    Assert.AreEqual(1.975, Tel.ActiveMeanPressureMTorr, 1.0e-6);
+    Assert.AreEqual(39.28, Tel.FlowArMeanSccm, 1.0e-6);
+    Assert.AreEqual(3626.42, Tel.DurationSec, 1.0e-6);
+    Assert.IsFalse(Tel.DcA.Active);
+    Assert.IsTrue(Tel.G3fB.Active);
+    Assert.AreEqual(0.2837, Tel.G3fB.MeanCurrentA, 1.0e-6);
+    Assert.IsTrue(Tel.G3fC.Active);
+    Assert.AreEqual(329.4, Tel.G3fC.MeanVoltageV, 1.0e-6);
+    Assert.AreEqual(0.04899, Tel.G3fC.MeanCurrentA, 1.0e-6);
+    Assert.AreEqual(329.4 * 0.04899, Tel.G3fC.MeanPowerW, 1.0e-6);
+    Assert.IsTrue(ContainsNote(Tel.HygieneNotes, 'depo_json_snapshot_means'));
+
+    RuPath := TPath.Combine(TempDir, 'ru_single.depo.json');
+    TFile.WriteAllText(RuPath,
+      '{' +
+      '"kind":"deposition-snapshot","schema":2,' +
+      '"sources":[{"flange":4,"material":"Ru","targetToSubstrateDistanceMm":120.0}],' +
+      '"recipe":{"name":"PVD-Ru-1","params":[' +
+      '{"name":"P","value":"2.0mT","units":"mTorr"},' +
+      '{"name":"timeRu","value":"1800","units":"sec"}' +
+      '],"script":"deposit Ru timeRu Home"},' +
+      '"outcome":{"result":"completed","window":{"durationSec":1800.0},' +
+      '"means":{"S_G500#1":0.00201,"MFC_Ar1":20.0,"MFC_Ar2":20.0,"PSU_G3F_B_V":298.5,"PSU_G3F_B_I":50.0}}' +
+      '}', Utf8NoBom);
+    Rec := LoadAdsDepoJsonRecipe(RuPath);
+    Assert.AreEqual(120.0, Rec.StageHeightMm, 1.0e-6);
+    Assert.AreEqual(1800.0, Rec.DepositionTimeSec, 1.0e-6);
+
+    SiblingTsvPath := TPath.Combine(TempDir, 'sibling_run.tsv');
+    TFile.WriteAllText(SiblingTsvPath,
+      'Time'#9'Elapsed'#9'S_pm'#9'S_KCM91'#9'S_G500#1'#9'MFC_N21'#9'MFC_Ar1'#9'MFC_Ar2'#9'MFC_N22'#9'PSU_DC4001A_V'#9'PSU_DC4001A_I'#9'PSU_G3F_B_V'#9'PSU_G3F_B_I'#9'PSU_G3F_C_V'#9'PSU_G3F_C_I' + sLineBreak +
+      'HH:mm:ss'#9's'#9'Torr'#9'C'#9'Torr'#9'sccm'#9'sccm'#9'sccm'#9'sccm'#9'V'#9'A'#9'V'#9'A'#9'V'#9'A' + sLineBreak +
+      '10:00:00'#9'0.0'#9'1E-6'#9'25'#9'0.002'#9'0.0'#9'20.0'#9'20.0'#9'0.0'#9'0'#9'0'#9'301.0'#9'50.0'#9'0'#9'0' + sLineBreak +
+      '10:00:01'#9'1.0'#9'1E-6'#9'25'#9'0.002'#9'0.0'#9'20.0'#9'20.0'#9'0.0'#9'0'#9'0'#9'301.0'#9'50.0'#9'0'#9'0' + sLineBreak,
+      Utf8NoBom);
+    SiblingPath := TPath.Combine(TempDir, 'with_sibling.depo.json');
+    TFile.WriteAllText(SiblingPath,
+      '{' +
+      '"kind":"deposition-snapshot","schema":2,' +
+      '"recipe":{"name":"RuSibling","params":[],"script":""},' +
+      '"outcome":{"result":"completed","dataFile":"sibling_run.tsv","means":{}}' +
+      '}', Utf8NoBom);
+    Tel := LoadAdsTelemetryFile(SiblingPath, gcrAuto, gcrAuto, 0.0, 'G3F_B');
+    Assert.IsTrue(ContainsNote(Tel.HygieneNotes, 'depo_json_loaded_sibling_tsv'));
+    Assert.AreEqual(301.0, Tel.G3fB.MeanVoltageV, 1.0e-6);
+    Assert.AreEqual(0.050, Tel.G3fB.MeanCurrentA, 1.0e-6);
+
+    Ru2Path := TPath.Combine(TempDir, 'ru2_override.depo.json');
+    TFile.WriteAllText(Ru2Path,
+      '{' +
+      '"kind":"deposition-snapshot","schema":2,' +
+      '"sources":[{"flange":2,"material":"Ru","targetToSubstrateDistanceMm":80.9787}],' +
+      '"recipe":{"name":"Ru pd and penumbra plan 1","params":[' +
+      '{"name":"CleaningTime","value":"120","units":"sec"},' +
+      '{"name":"P","value":"2mT","units":"mTorr"},' +
+      '{"name":"Warmuptime","value":"1200","units":"s"},' +
+      '{"name":"CurrentC","value":"300","units":"mA"},' +
+      '{"name":"currentRu","value":"50","units":"mA"},' +
+      '{"name":"timeRu","value":"1200","units":"s"}' +
+      '],"script":"mfc Ar1 40\nmfc Ar2 40\ndeposit Ion $CleaningTime Home\nmfc Ar2 0\npwait pm 3mT 120\nset G3F_C Current currentRu\ndelay 180s\ndeposit Ru timeRu Home\nmfc Ar1 0\npwait 0mT 60"},' +
+      '"outcome":{"result":"completed","dataFile":"not_present.tsv","window":{"durationSec":1821.31},' +
+      '"means":{"S_G500#1":0.002484,"MFC_Ar1":35.47,"MFC_Ar2":4.461,"PSU_G3F_C_V":264.2,"PSU_G3F_C_I":38.13}}' +
+      '}', Utf8NoBom);
+    Rec := LoadAdsDepoJsonRecipe(Ru2Path);
+    Assert.AreEqual(80.9787, Rec.StageHeightMm, 1.0e-6);
+    Assert.AreEqual(3.0, Rec.PressureMTorr, 1.0e-6);
+    Assert.AreEqual(180.0, Rec.WarmUpTimeSec, 1.0e-6);
+    Assert.AreEqual(50.0, Rec.CurrentSetMa, 1.0e-6);
+    Assert.AreEqual(1200.0, Rec.DepositionTimeSec, 1.0e-6);
+    Assert.AreEqual(40.0, Rec.MfcFlowsSccm[1], 1.0e-6);
+    Assert.AreEqual(0.0, Rec.MfcFlowsSccm[2], 1.0e-6);
+
+    Tel := LoadAdsTelemetryFile(Ru2Path, gcrAuto, gcrAuto, 0.0, 'G3F_C');
+    Assert.IsTrue(ContainsNote(Tel.HygieneNotes, 'depo_json_duty_undiluted'));
+    Assert.AreEqual(3.0, Tel.ActiveMeanPressureMTorr, 1.0e-6);
+    Assert.AreEqual(40.0, Tel.FlowArMeanSccm, 1.0e-6);
+    Assert.AreEqual(0.050, Tel.G3fC.MeanCurrentA, 1.0e-6);
+    Assert.AreEqual(1200.0, Tel.G3fC.ActiveDurationSec, 1.0e-6);
+    Assert.AreEqual(264.2 / (38.13 / 50.0), Tel.G3fC.MeanVoltageV, 0.05);
+
+    RealDir := 'D:\ResearchProjects\Sputter-Simulation\raw\ru_pd_penumbra_202612';
+    RealRu1Path := TPath.Combine(RealDir, 'PVD-Ru-1_2026-12-21_18-12-44.depo.json');
+    if FileExists(RealRu1Path) then
+    begin
+      Rec := LoadAdsDepoJsonRecipe(RealRu1Path);
+      Assert.AreEqual(120.978, Rec.StageHeightMm, 1.0e-3);
+      Assert.AreEqual(600.0, Rec.WarmUpTimeSec, 1.0e-6);
+      Assert.AreEqual(50.0, Rec.CurrentSetMa, 1.0e-6);
+      Assert.AreEqual(1800.0, Rec.DepositionTimeSec, 1.0e-6);
+      Tel := LoadAdsTelemetryFile(RealRu1Path, gcrAuto, gcrAuto, Rec.WarmUpTimeSec, 'G3F_C');
+      Assert.IsTrue(ContainsNote(Tel.HygieneNotes, 'depo_json_loaded_sibling_tsv'));
+      Assert.AreEqual(2.0005, Tel.ActiveMeanPressureMTorr, 0.01);
+      Assert.AreEqual(345.93, Tel.G3fC.MeanVoltageV, 0.5);
+      Assert.AreEqual(0.050, Tel.G3fC.MeanCurrentA, 0.001);
+      Assert.AreEqual(1832.2, Tel.G3fC.ActiveDurationSec, 2.0);
+    end;
   finally
     Utf8NoBom.Free;
     if TDirectory.Exists(TempDir) then

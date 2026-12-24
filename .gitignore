@@ -2,6 +2,7 @@ out/
 dist/
 .superpowers/
 .worktrees/
+.claude/
 __history/
 __recovery/
 *.dcu

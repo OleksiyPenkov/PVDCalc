@@ -10,6 +10,8 @@ All notable changes to `PVDCalc` are documented in this file.
   - CPU and Direct3D 11 GPU planar mask SDF ray-tracing and partitioned crossing-packet recording (`PVDCalc.TransportMC.pas`, `PVDCalc.GpuTransport.pas`).
   - Exact trajectory-replay inverse mask optimizer (`PVDCalc.MaskOpt.pas`) and backward-compatible `masks` / `mask_design` `.pvdx` schema (`PVDCalc.ProjectIO.pas`).
   - Full front-end integration: `PVDCalcCLI.exe mask-design` and masked `calc`, MCP `design_mask` and `export_mask` tools (`15` tools total, exercised in `smoke/session.ps1`), and the desktop GUI `Mask Design` tab with 2D/profile plots and 3D chamber mask overlay.
+- **Native APS `.depo.json` Snapshot Importer:**
+  - Added `LoadAdsDepoJsonRecipe` and `LoadAdsDepoJsonTelemetry` (`PVDCalc.AdsTelemetry.pas`) supporting schema-2 `deposition-snapshot` JSON recipes, `sources[].targetToSubstrateDistanceMm` lift inference, Torr-to-mTorr and mA-to-A unit normalization, and automatic sibling `.tsv` loading, wired into `LoadAdsRecipeAuto`, `LoadAdsTelemetryFile`, `ExtractReactiveHysteresisPoints`, and `PVDCalc.LFPSO.pas` (legacy `.dsc`/`.log` remain supported for historical archive replay).
 - **Ceramic `Si3N4` Compound Target & Gaseous-Component Molar-Volume Parity:**
   - Added `Si3N4` to `data/materials.json` (`14` entries) and `CompoundDepositingMetalFraction` (`PVDCalc.Materials.pas`) across CPU, GPU, mask packets, and LFPSO resputtering.
 - **RF Bulk-Plasma Oscillation & Sheath CX-Neutral Resputtering:**
