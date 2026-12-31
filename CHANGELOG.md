@@ -2,6 +2,29 @@
 
 All notable changes to `PVDCalc` are documented in this file.
 
+## [1.1.1] - 2026-12-31
+
+### Changed
+- **Two-Collision Backward-Recoil Thompson Cutoff (CPU & GPU Parity):**
+  - Replaced the single-knock-on forward energy cutoff $E_{\max} = \gamma E_{\text{ion}} - U_s$ with the normal-incidence two-collision backward-recoil kinematic limit (`ComputeBackwardRecoilEmaxEv` in `PVDCalc.TargetBCA.pas`, mirrored in the host setup and HLSL reactive multi-ion branch of `PVDCalc.GpuTransport.pas`): $k_{\text{back}} = 0.25\,\gamma$ for $M_t \le M_i$ and $\max(0.25\,\gamma, \gamma(1 - \gamma))$ for $M_t > M_i$, reducing unphysical high-energy tails (e.g., `C` @ `450 V` mean `23.8 → 12.7 eV`, `Emax` `312.5 → 72.6 eV`; `Si` @ `500 V` mean `20.4 → 12.3 eV`, `Emax` `480.1 → 116.5 eV`).
+  - Synced Eq. (A.6) in `Help/physics-reactive-target.html`.
+- **Hardened LAMMPS `deposit_stream.in` Export Defaults:**
+  - Increased default `STEPS_PER_IMPACT` from `200` to `1000`, added `overlap 2.0 maxtry 50` to `create_atoms`, bounded `dt_min` to `1.0e-5` in `fix dt/reset`, and documented `Z_RELEASE_A` / `sim_box zhi` clearance above the growing film surface (`PVDCalc.LammpsExport.pas`, `Help/calibration-and-lammps.html`).
+
+### Fixed
+- **Target Material ComboBox (`C` expanding into `Cu`):**
+  - Disabled `AutoComplete` on `cmbSrcMaterial` (`src/gui/frm_Main.dfm`), filtered out gas entries (`Ar`, `O2`, `N2`), sorted solid target symbols with `TIStringComparer.Ordinal` (`src/gui/frm_Main.pas`), and switched `LoadSelectedSourceToUI` to exact `Items.IndexOf` lookup. Added regression test `TestTargetMaterialCNotAutocompletedToCu` (`tests/Test.GuiMainForm.pas`).
+- **LAMMPS Mixed-Style `next` Error in `deposit_stream.in`:**
+  - Split `next v_sp v_vx v_vy v_vz i_imp` into separate `next v_sp v_vx v_vy v_vz` (`file`-style) and `next i_imp` (`loop`-style) statements so stock LAMMPS executes without `All variables in next command must have same style` (`PVDCalc.LammpsExport.pas`, `tests/Test.ProjectLammpsIO.pas`).
+- **GPU Reflected-Gas Energy Lower Clamp Parity:**
+  - Aligned `skReflectedGas` `MeanFrac` lower clamp in `PVDCalc.GpuTransport.pas` from `0.08` to `0.02` to match `SampleReflectedEnergyEv` in `PVDCalc.TargetBCA.pas`.
+
+### Verification
+- Full Win64 Debug/Release build (`build.cmd`): exit code `0`.
+- Automated DUnitX suite (`tests\run_tests.cmd`): `151/151` tests passed (`0` failed, `0` errored, `0` FastMM5 memory leaks).
+- MCP stdio smoke harness (`smoke\session.ps1`): passed across all `15` registered tools.
+- Live stock `lmp.exe` check on exported `deposit_stream.in`: exit code `0`, `0` errors.
+
 ## [1.1.0] - 2026-12-24
 
 ### Added

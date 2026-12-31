@@ -450,6 +450,9 @@ var
 
 implementation
 
+uses
+  System.Generics.Collections, System.Generics.Defaults;
+
 {$R *.dfm}
 
 function FmtNum(AVal: Double): string;
@@ -502,7 +505,9 @@ procedure TfrmMain.LoadMaterialsList;
 var
   MatLib: TMaterialLibrary;
   MatPath: string;
-  Symbols: TArray<string>;
+  Entries: TArray<TMaterialEntry>;
+  Entry: TMaterialEntry;
+  Symbols: TList<string>;
   Sym: string;
 begin
   cmbSrcMaterial.Items.BeginUpdate;
@@ -512,22 +517,29 @@ begin
     if TFile.Exists(MatPath) then
     begin
       MatLib := TMaterialLibrary.Create;
+      Symbols := TList<string>.Create;
       try
         MatLib.LoadFromFile(MatPath);
-        Symbols := MatLib.ListSymbols;
+        Entries := MatLib.GetEntries;
+        for Entry in Entries do
+          if not Entry.IsGas then
+            Symbols.Add(Entry.Symbol);
+        Symbols.Sort(TIStringComparer.Ordinal);
         for Sym in Symbols do
           cmbSrcMaterial.Items.Add(Sym);
       finally
+        Symbols.Free;
         MatLib.Free;
       end;
     end;
     if cmbSrcMaterial.Items.Count = 0 then
     begin
-      cmbSrcMaterial.Items.Add('Si');
+      cmbSrcMaterial.Items.Add('Al');
       cmbSrcMaterial.Items.Add('B4C');
+      cmbSrcMaterial.Items.Add('C');
+      cmbSrcMaterial.Items.Add('Si');
       cmbSrcMaterial.Items.Add('Ti');
       cmbSrcMaterial.Items.Add('W');
-      cmbSrcMaterial.Items.Add('Al');
     end;
   finally
     cmbSrcMaterial.Items.EndUpdate;
@@ -740,6 +752,7 @@ procedure TfrmMain.LoadSelectedSourceToUI;
 var
   Src: TPvdSourceProject;
   PrevUpdating: Boolean;
+  MatIdx: Integer;
 begin
   if (FSelectedSourceIdx < 0) or (FSelectedSourceIdx > High(FSources)) then
     Exit;
@@ -749,7 +762,14 @@ begin
   try
     edtSrcName.Text := Src.Name;
     cmbSrcKind.ItemIndex := Ord(Src.Kind);
-    cmbSrcMaterial.Text := Src.MaterialSymbol;
+    MatIdx := cmbSrcMaterial.Items.IndexOf(Src.MaterialSymbol);
+    if MatIdx >= 0 then
+      cmbSrcMaterial.ItemIndex := MatIdx
+    else
+    begin
+      cmbSrcMaterial.ItemIndex := -1;
+      cmbSrcMaterial.Text := Src.MaterialSymbol;
+    end;
     edtSrcCenterX.Text := FmtNum(Src.Pose.CenterXMm);
     edtSrcCenterY.Text := FmtNum(Src.Pose.CenterYMm);
     edtSrcLiftZ.Text := FmtNum(Src.Pose.LiftZMm);
@@ -2230,10 +2250,10 @@ procedure TfrmMain.actAboutExecute(Sender: TObject);
 var
   Msg: string;
 begin
-  Msg := 'PVDCalc 1.1.0' + sLineBreak +
+  Msg := 'PVDCalc 1.1.1' + sLineBreak +
     '3D Magnetron Sputtering, Bipolar Sheath, Reactive Berg & LVF Blade Simulator' + sLineBreak +
     'Copyright (C) 2026 Oleksiy Penkov / MultilayerLab';
-  AppendLog('PVDCalc 1.1.0');
+  AppendLog('PVDCalc 1.1.1');
   if Visible then
     MessageDlg(Msg, mtInformation, [mbOK], 0);
 end;

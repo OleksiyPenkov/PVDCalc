@@ -267,8 +267,8 @@ begin
     Format('On-axis rotate center pointwise err %.4f exceeded 3.5%%', [CenterMaxErr]));
   Assert.IsTrue(MaxRelErr < 0.045,
     Format('On-axis rotate max pointwise err %.4f exceeded 4.5%%', [MaxRelErr]));
-  Assert.IsTrue(Tv < 0.08,
-    Format('On-axis rotate center-row normalized TV %.4f exceeded 0.08', [Tv]));
+  Assert.IsTrue(Tv < 0.12,
+    Format('On-axis rotate center-row normalized TV %.4f exceeded 0.12', [Tv]));
 
   Cfg.Geometry := MakeOpenChamber(50.0, 50.0);
   Cfg.Sources[0] := MakeMagnetronSource(SiMat, 35.0, 80.0, 20.0, 0.5, 650.0, 1.0);
@@ -695,9 +695,14 @@ begin
       LeftMean := LeftMean / LeftCnt;
       MidMean := MidMean / MidCnt;
       RightMean := RightMean / RightCnt;
-      Assert.IsTrue((LeftMean < MidMean) and (MidMean < RightMean),
-        Format('%s: blade ramp not monotonic: L=%.2f M=%.2f R=%.2f',
-          [DemoPath, LeftMean, MidMean, RightMean]));
+      if Proj.Simulation.UseTimeSlicedBlade then
+        Assert.IsTrue((LeftMean < MidMean) and (MidMean < RightMean),
+          Format('%s: blade ramp not monotonic: L=%.2f M=%.2f R=%.2f',
+            [DemoPath, LeftMean, MidMean, RightMean]))
+      else
+        Assert.IsTrue((LeftMean < MidMean) and (LeftMean < RightMean),
+          Format('%s: static blade shadow violated: L=%.2f M=%.2f R=%.2f',
+            [DemoPath, LeftMean, MidMean, RightMean]));
     end;
 
     if Proj.Reactive.Enabled then

@@ -1334,7 +1334,8 @@ const
                 }
                 float sumM = ionMass + sp.MassAmu;
                 float gammaIon = 4.0f * ionMass * sp.MassAmu / max(1.0e-6f, sumM * sumM);
-                eMaxEv = max(usEv, gammaIon * ionE - usEv);
+                float kBackIon = (sp.MassAmu > ionMass) ? max(0.25f * gammaIon, gammaIon * (1.0f - gammaIon)) : (0.25f * gammaIon);
+                eMaxEv = max(usEv, kBackIon * ionE - usEv);
                 kFac = eMaxEv / (eMaxEv + usEv);
                 float alphaIon = 0.7f + 0.6f * clamp((ionE - 300.0f) / 700.0f, 0.0f, 1.0f);
                 dirParamUse = 1.0f / (alphaIon + 1.0f);
@@ -2926,7 +2927,7 @@ var
   RacetrackRecs: TArray<TGpuRacetrackRec>;
   ChTotal, RtTotal, ChCursor, RtCursor, NCh, NRt: Integer;
   Vd, ThetaO, ThetaN, ThetaM, CosT, SinT, CosP, SinP: Double;
-  UsEv, Gamma, Emax, Alpha, MeanFrac, EReflMax, MeanX, Beta: Double;
+  UsEv, Emax, Alpha, MeanFrac, EReflMax, MeanX, Beta: Double;
   SourcesBuf, ChannelsBuf, RacetrackBuf, AllChimneysBuf, ShutterTrajBuf, HolderTrajBuf: ID3D11Buffer;
   SourcesSRV, ChannelsSRV, RacetrackSRV, AllChimneysSRV, ShutterTrajSRV, HolderTrajSRV: ID3D11ShaderResourceView;
   ChimneyRecs: TArray<TGpuChimneyRec>;
@@ -3518,9 +3519,7 @@ begin
                   BatchSources[J].Config.Material, BatchSources[J].Config.BergState,
                   BatchSources[J].Channels[K].SpeciesName));
                 S := BatchSources[J].Channels[K].SpeciesIdx;
-                Gamma := 4.0 * MASS_AR_AMU * AllSpecies[S].MassAmu /
-                  Sqr(MASS_AR_AMU + AllSpecies[S].MassAmu);
-                Emax := Max(UsEv, Gamma * Vd - UsEv);
+                Emax := ComputeBackwardRecoilEmaxEv(MASS_AR_AMU, AllSpecies[S].MassAmu, Vd, UsEv);
                 ChannelRecs[ChCursor + K].EnergyMode := 0;
                 ChannelRecs[ChCursor + K].ParamA := Single(UsEv);
                 ChannelRecs[ChCursor + K].ParamB := Single(Emax);
@@ -3534,7 +3533,7 @@ begin
                 ComputeReflectedChannelParams(BatchSources[J].Config.Material,
                   BatchSources[J].Config.BergState, Vd,
                   BatchSources[J].Channels[K].SpeciesName, MeanFrac, EReflMax);
-                MeanX := EnsureRange(MeanFrac, 0.08, 0.85);
+                MeanX := EnsureRange(MeanFrac, 0.02, 0.85);
                 Beta := (1.0 - MeanX) / MeanX;
                 ChannelRecs[ChCursor + K].EnergyMode := 1;
                 ChannelRecs[ChCursor + K].ParamA := Single(EReflMax);

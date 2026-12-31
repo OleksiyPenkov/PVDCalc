@@ -556,7 +556,7 @@ begin
   Vars[2].Name := 'Z_RELEASE_A';
   Vars[2].Value := '35.0';
   Vars[3].Name := 'STEPS_PER_IMPACT';
-  Vars[3].Value := '200';
+  Vars[3].Value := '1000';
   Vars[4].Name := 'T_SUBSTRATE_K';
   Vars[4].Value := Format('%.1f', [Max(1.0, AProject.Gas.GasTempK)], InvFS);
   Vars[5].Name := 'ION_TO_NEUTRAL';
@@ -584,7 +584,8 @@ begin
       SB.AppendLine(Format('# Type %d: %s (%.4f amu)',
         [AElementTypes[I].TypeId, AElementTypes[I].CanonicalName, AElementTypes[I].MassAmu], InvFS));
     SB.AppendLine('');
-    SB.AppendLine('# Substrate box and release slab (replace read_data with target substrate file)');
+    SB.AppendLine('# Substrate box and release slab (replace create_box with read_data for your substrate;');
+    SB.AppendLine('# keep Z_RELEASE_A ~8-12 A above the growing surface and sim_box zhi >= Z_RELEASE_A + 20 A)');
     SB.AppendLine('region sim_box block 0.0 40.0 0.0 40.0 0.0 60.0 units box');
     SB.AppendLine('create_box ${N_TYPES} sim_box');
     for I := 0 to High(AElementTypes) do
@@ -605,7 +606,7 @@ begin
     SB.AppendLine('group thermo_atoms region thermo_layer');
     SB.AppendLine('fix nve_all all nve');
     SB.AppendLine('fix thermo_sub thermo_atoms langevin ${T_SUBSTRATE_K} ${T_SUBSTRATE_K} 0.1 ${SEED}');
-    SB.AppendLine('fix dt_adapt all dt/reset 1 NULL 0.001 0.05 units box');
+    SB.AppendLine('fix dt_adapt all dt/reset 1 1.0e-5 0.001 0.05 units box');
     SB.AppendLine('thermo 100');
     SB.AppendLine('thermo_modify lost ignore');
     SB.AppendLine('');
@@ -613,13 +614,14 @@ begin
     SB.AppendLine('variable v_seed_raw equal ${SEED}+${i_imp}');
     SB.AppendLine('variable v_seed format v_seed_raw %.0f');
     SB.AppendLine('group prior_atoms union all');
-    SB.AppendLine('create_atoms ${v_sp} random 1 ${v_seed} dep_region');
+    SB.AppendLine('create_atoms ${v_sp} random 1 ${v_seed} dep_region overlap 2.0 maxtry 50');
     SB.AppendLine('group newatom subtract all prior_atoms');
     SB.AppendLine('velocity newatom set ${v_vx} ${v_vy} ${v_vz} units box');
     SB.AppendLine('group newatom delete');
     SB.AppendLine('group prior_atoms delete');
     SB.AppendLine('run ${STEPS_PER_IMPACT}');
-    SB.AppendLine('next v_sp v_vx v_vy v_vz i_imp');
+    SB.AppendLine('next v_sp v_vx v_vy v_vz');
+    SB.AppendLine('next i_imp');
     SB.AppendLine('jump SELF dep_loop');
 
     WriteUtf8NoBom(APath, SB.ToString);

@@ -141,16 +141,20 @@
       with true atomic mass <em>M</em>, surface binding energy <em>U<sub>s</sub></em>, and distinct ZBL scattering tables
       (for example, <code>B4C</code> emits separate <code>B</code> and <code>C</code> atoms; oxidized/nitrided
       <code>Si</code> emits separate <code>Si</code>, <code>O</code>, and <code>N</code> atoms&mdash;never an
-      averaged pseudo-atom). Kinetic energies follow the Thompson distribution truncated at the binary-collision
-      cutoff <em>E</em><sub>max</sub> = &gamma;<em>E</em><sub>ion</sub> &minus; <em>U<sub>s</sub></em>, with Yamamura
+      averaged pseudo-atom). Kinetic energies follow the Thompson distribution truncated at the two-collision
+      normal-incidence backward-recoil cutoff <em>E</em><sub>max</sub> = max(<em>U<sub>s</sub></em>,
+      <em>k</em><sub>back</sub><em>E</em><sub>ion</sub> &minus; <em>U<sub>s</sub></em>), with Yamamura
       polar angular weighting cos<sup>&alpha;</sup>&theta;:
     </p>
 
     <div class="equation">
       <div class="eq-body">
-        <em>f</em>(<em>E</em>) &prop; <span class="frac"><span class="num"><em>E</em></span><span class="den">(<em>E</em> + <em>U<sub>s</sub></em>)<sup>3</sup></span></span>,
+        <em>f</em>(<em>E</em>) &prop; <span class="frac"><span class="num"><em>E</em></span><span class="den">(<em>E</em> + <em>U<sub>s</sub></em>)<sup>3</sup></span></span>
+        (1 &minus; &radic;<span class="frac"><span class="num"><em>E</em> + <em>U<sub>s</sub></em></span><span class="den"><em>E</em><sub>max</sub> + <em>U<sub>s</sub></em></span></span>),
         &nbsp;&nbsp;
-        0 &le; <em>E</em> &le; &gamma;<em>E</em><sub>ion</sub> &minus; <em>U<sub>s</sub></em>,
+        <em>k</em><sub>back</sub> = 0.25&gamma; (<em>M<sub>t</sub></em> &le; <em>M<sub>i</sub></em>),
+        &nbsp;&nbsp;
+        <em>k</em><sub>back</sub> = max(0.25&gamma;, &gamma;(1 &minus; &gamma;)) (<em>M<sub>t</sub></em> &gt; <em>M<sub>i</sub></em>),
         &nbsp;&nbsp;
         &gamma; = <span class="frac"><span class="num">4<em>M<sub>i</sub>M<sub>t</sub></em></span><span class="den">(<em>M<sub>i</sub></em> + <em>M<sub>t</sub></em>)&sup2;</span></span>
       </div>
@@ -206,7 +210,7 @@
 </main>
 
 <footer class="site-footer">
-  MultilayerLab &mdash; PVDCalc 1.1.0 User Manual &amp; Physics Reference
+  MultilayerLab &mdash; PVDCalc 1.1.1 User Manual &amp; Physics Reference
 </footer>
 
 </body>

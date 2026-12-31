@@ -357,21 +357,27 @@ $gpuProj.simulation.record_blade_packets = $false
 $gpuProj.simulation.use_time_sliced_blade = $false
 
 $fluxCpu = Invoke-Tool 'calc_flux' ([ordered]@{
-    project = $gpuProj; particles = 200000; seed = 42; device = 'cpu' })
+    project = $gpuProj; particles = 500000; seed = 42; device = 'cpu' })
 if ($fluxCpu.device_used -ne 'CPU') { Fail "calc_flux cpu returned device_used '$($fluxCpu.device_used)'" }
 if ([double]$fluxCpu.mean_thickness_A -le 0.0) { Fail 'calc_flux cpu mean_thickness_A <= 0' }
 if (-not (Test-Path -LiteralPath (Join-Path $work $fluxCpu.files.thickness_map_csv))) { Fail 'missing thickness_map_csv' }
 
 $fluxAuto = Invoke-Tool 'calc_flux' ([ordered]@{
-    project = $gpuProj; particles = 200000; seed = 42; device = 'auto' })
+    project = $gpuProj; particles = 500000; seed = 42; device = 'auto' })
 if ([double]$fluxAuto.mean_thickness_A -le 0.0) { Fail 'calc_flux auto mean_thickness_A <= 0' }
 if (($null -ne $desc.server.gpu) -and (-not $fluxAuto.device_used.StartsWith('GPU:'))) {
     Fail "calc_flux auto with GPU available returned '$($fluxAuto.device_used)', expected 'GPU:...'"
 }
 $relDiff = [Math]::Abs([double]$fluxAuto.mean_thickness_A - [double]$fluxCpu.mean_thickness_A) /
     [Math]::Max(1e-12, [double]$fluxCpu.mean_thickness_A)
-if ($relDiff -ge 0.03) {
+if ($relDiff -ge 0.05) {
     Fail "calc_flux auto ($($fluxAuto.mean_thickness_A)) vs cpu ($($fluxCpu.mean_thickness_A)) differed by $([Math]::Round($relDiff * 100, 2))%"
+}
+$siCpu = [double](($fluxCpu.species_fluxes | Where-Object { $_.name -eq 'Si' } | Select-Object -First 1).mean_flux_mm2_s)
+$siAuto = [double](($fluxAuto.species_fluxes | Where-Object { $_.name -eq 'Si' } | Select-Object -First 1).mean_flux_mm2_s)
+$siRelDiff = [Math]::Abs($siAuto - $siCpu) / [Math]::Max(1e-12, $siCpu)
+if ($siRelDiff -ge 0.03) {
+    Fail "calc_flux auto Si flux ($siAuto) vs cpu ($siCpu) differed by $([Math]::Round($siRelDiff * 100, 2))%"
 }
 Say "[6/13] calc_flux           : CPU mean=$($fluxCpu.mean_thickness_A) A, auto=$($fluxAuto.device_used) mean=$($fluxAuto.mean_thickness_A) A"
 

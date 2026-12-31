@@ -45,6 +45,9 @@ type
     IonFracN2: Double;
   end;
 
+function ComputeBackwardRecoilEmaxEv(AIonMassAmu, ATargetMassAmu,
+  AIonEnergyEv, AUsEv: Double): Double;
+
 function ComputeYamamuraYieldScale(const AMat: TMaterialEntry; AIonEnergyEv: Double): Double;
 
 function BuildNonReactiveSourceState(const AMat: TMaterialEntry;
@@ -210,6 +213,21 @@ begin
   end;
   AZTarget := Max(1.0, Double(AMat.AtomicNumberZ));
   AMassTarget := Max(1.0, AMat.MassAmu);
+end;
+
+function ComputeBackwardRecoilEmaxEv(AIonMassAmu, ATargetMassAmu,
+  AIonEnergyEv, AUsEv: Double): Double;
+var
+  Gamma, KBack, Us: Double;
+begin
+  Us := Max(0.1, AUsEv);
+  if (AIonMassAmu <= 0.0) or (ATargetMassAmu <= 0.0) or (AIonEnergyEv <= 0.0) then
+    Exit(Us);
+  Gamma := 4.0 * AIonMassAmu * ATargetMassAmu / Sqr(AIonMassAmu + ATargetMassAmu);
+  KBack := 0.25 * Gamma;
+  if ATargetMassAmu > AIonMassAmu then
+    KBack := Max(KBack, Gamma * (1.0 - Gamma));
+  Result := Max(Us, KBack * AIonEnergyEv - Us);
 end;
 
 function ComputeYamamuraYieldScale(const AMat: TMaterialEntry; AIonEnergyEv: Double): Double;
@@ -1087,7 +1105,7 @@ function SampleTargetParticle(var ARng: TXoshiro256; const AMat: TMaterialEntry;
   const ARates: TTargetEmissionRates; ASelectKind: TSpeciesKind;
   const ASpeciesName: string): TBirthParticle;
 var
-  Vd, UsEv, Gamma, Emax, Alpha, IonMass, IonE: Double;
+  Vd, UsEv, Emax, Alpha, IonMass, IonE: Double;
   ProjZ, ProjMass, ProjE: Double;
   Rn, MeanFrac, EReflMax, TotalRefl, Pick, EBirth: Double;
   ReqName, ChosenName: string;
@@ -1129,8 +1147,7 @@ begin
           IonMass := MASS_AR_AMU;
           IonE := Vd;
         end;
-        Gamma := 4.0 * IonMass * Result.MassAmu / Sqr(IonMass + Result.MassAmu);
-        Emax := Max(UsEv, Gamma * IonE - UsEv);
+        Emax := ComputeBackwardRecoilEmaxEv(IonMass, Result.MassAmu, IonE, UsEv);
         Result.EnergyEv := SampleThompsonEnergyEv(ARng, UsEv, Emax);
         Alpha := ComputeYamamuraAlpha(IonE);
         Result.DirLocal := SampleCosinePowerDirection(ARng, Alpha);

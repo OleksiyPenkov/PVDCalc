@@ -589,16 +589,23 @@ begin
     begin
       Assert.AreEqual(CmdKeys[I], EmbKeys[I], Format('LEdit key mismatch at %d', [I]));
       Assert.AreEqual(CmdVals[I], EmbVals[I], Format('LEdit value mismatch for %s', [CmdKeys[I]]));
+      if CmdKeys[I] = 'STEPS_PER_IMPACT' then
+        Assert.AreEqual('1000', CmdVals[I], 'STEPS_PER_IMPACT default must be 1000');
     end;
 
     ScriptText := TFile.ReadAllText(SummaryUnsplit.DepositScriptPath, TEncoding.UTF8);
     Assert.IsTrue(Pos('units metal', ScriptText) > 0);
     Assert.IsTrue(Pos('label dep_loop', ScriptText) > 0);
-    Assert.IsTrue(Pos('create_atoms', ScriptText) > 0);
+    Assert.IsTrue(Pos('create_atoms ${v_sp} random 1 ${v_seed} dep_region overlap 2.0 maxtry 50', ScriptText) > 0,
+      'Expected overlap guard on create_atoms');
+    Assert.IsTrue(Pos('fix dt_adapt all dt/reset 1 1.0e-5 0.001 0.05 units box', ScriptText) > 0,
+      'Expected bounded dt_min in fix dt/reset');
     Assert.IsTrue(Pos('velocity newatom set', ScriptText) > 0);
     Assert.IsTrue(Pos('run ${STEPS_PER_IMPACT}', ScriptText) > 0);
-    Assert.IsTrue(Pos('next v_sp v_vx v_vy v_vz i_imp' + sLineBreak + 'jump SELF dep_loop', ScriptText) > 0,
-      'Expected combined next statement immediately before jump SELF dep_loop');
+    Assert.AreEqual<Integer>(0, Pos('next v_sp v_vx v_vy v_vz i_imp', ScriptText),
+      'Must not mix file-style and loop-style variables in a single next command');
+    Assert.IsTrue(Pos('next v_sp v_vx v_vy v_vz' + sLineBreak + 'next i_imp' + sLineBreak + 'jump SELF dep_loop', ScriptText) > 0,
+      'Expected split next statements immediately before jump SELF dep_loop');
     Assert.IsTrue(Pos('thermo_modify lost ignore', ScriptText) > 0,
       'Expected thermo_modify lost ignore');
     Assert.IsTrue(Pos('variable v_seed format v_seed_raw %.0f', ScriptText) > 0,

@@ -1068,7 +1068,7 @@ begin
   Settings.ShapeKind := mskPolarProfile;
   Settings.PolarNumSectors := 2;
   Settings.NumKnots := 9;
-  Settings.Particles := 120000;
+  Settings.Particles := 400000;
   Settings.MinTransmission := 0.20;
   Settings.VerifyFullMc := True;
   Settings.UseGPU := True;

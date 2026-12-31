@@ -29,6 +29,8 @@ type
     [Test]
     procedure TestMainFormMultiSourceAndCalibrationProjectRoundTrip;
     [Test]
+    procedure TestTargetMaterialCNotAutocompletedToCu;
+    [Test]
     procedure TestMainFormBladeRotateInterlockAndAsyncRunCloseNoLeaks;
     [Test]
     procedure TestVclDfmAndLayerBoundaryCompliance;
@@ -615,6 +617,49 @@ begin
       'BuildProjectFromUI after rename must preserve cmbSourceSelect.ItemIndex');
     Assert.AreEqual('DC_B_B4C_Renamed', EditedProj.Sources[1].Name);
     Assert.AreEqual('DC_B_Si_Src0', EditedProj.Sources[0].Name);
+  finally
+    F.Free;
+  end;
+end;
+
+procedure TGuiMainFormTests.TestTargetMaterialCNotAutocompletedToCu;
+var
+  F: TfrmMain;
+  Proj, OutProj: TPvdProject;
+  IdxC, IdxCu: Integer;
+begin
+  F := TfrmMain.Create(nil);
+  try
+    Assert.IsFalse(F.cmbSrcMaterial.AutoComplete,
+      'cmbSrcMaterial.AutoComplete must be False so C does not expand to Cu');
+
+    IdxC := F.cmbSrcMaterial.Items.IndexOf('C');
+    IdxCu := F.cmbSrcMaterial.Items.IndexOf('Cu');
+    Assert.IsTrue(IdxC >= 0, 'C must be present in cmbSrcMaterial.Items');
+    Assert.IsTrue(IdxCu >= 0, 'Cu must be present in cmbSrcMaterial.Items');
+    Assert.IsTrue(IdxC < IdxCu, 'C must precede Cu in sorted cmbSrcMaterial.Items');
+
+    Assert.AreEqual(-1, F.cmbSrcMaterial.Items.IndexOf('Ar'),
+      'Gas Ar must not appear in target material list');
+    Assert.AreEqual(-1, F.cmbSrcMaterial.Items.IndexOf('O2'),
+      'Gas O2 must not appear in target material list');
+    Assert.AreEqual(-1, F.cmbSrcMaterial.Items.IndexOf('N2'),
+      'Gas N2 must not appear in target material list');
+
+    Proj := CreateDefaultAdsProject;
+    Proj.Sources[0].MaterialSymbol := 'C';
+    F.LoadProjectToUI(Proj);
+    Assert.AreEqual('C', F.cmbSrcMaterial.Text,
+      'Loading source with material C must display C, not Cu');
+    OutProj := F.BuildProjectFromUI;
+    Assert.AreEqual('C', OutProj.Sources[0].MaterialSymbol,
+      'Building project after loading C must preserve C');
+
+    F.cmbSrcMaterial.Text := 'C';
+    Assert.AreEqual('C', F.cmbSrcMaterial.Text,
+      'Setting cmbSrcMaterial.Text to C must not autocomplete to Cu');
+    Assert.AreEqual('C', F.BuildProjectFromUI.Sources[0].MaterialSymbol,
+      'MaterialSymbol must remain C after editing text to C');
   finally
     F.Free;
   end;

@@ -820,6 +820,7 @@ object frmMain: TfrmMain
                 Top = 78
                 Width = 180
                 Height = 23
+                AutoComplete = False
                 TabOrder = 2
                 Text = 'Si'
                 OnChange = edtSourceParamExit

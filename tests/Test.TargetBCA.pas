@@ -155,8 +155,8 @@ end;
 procedure TTargetBCATests.TestThompsonEnergyAndYamamuraAngleBounds;
 const
   SAMPLE_COUNT = 200000;
-  NUM_BINS = 200;
-  BIN_WIDTH_EV = 0.1;
+  NUM_BINS = 80;
+  BIN_WIDTH_EV = 0.25;
   MASS_AR_AMU = 39.948;
 var
   SiMat: TMaterialEntry;
@@ -167,7 +167,7 @@ var
   P: TBirthParticle;
   Hist: array[0..NUM_BINS - 1] of Integer;
   I, BinIdx, PeakBin, PeakCount: Integer;
-  Gamma, Emax, PeakEnergy, ExpectedPeak, MeanCosLow, MeanCosHigh: Double;
+  Emax, PeakEnergy, ExpectedPeak, ScanE, ScanF, BestF, MeanCosLow, MeanCosHigh: Double;
 begin
   Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
   Rt := CreateGaussianRacetrack(38.1, 20.0, 5.0);
@@ -177,8 +177,7 @@ begin
   Berg.EffectiveMetalYield := SiMat.MetallicYieldAt500eV;
   Rates := ComputeTargetEmissionRates(SiMat, Berg, 0.5, 0.3);
 
-  Gamma := 4.0 * MASS_AR_AMU * SiMat.MassAmu / Sqr(MASS_AR_AMU + SiMat.MassAmu);
-  Emax := Max(SiMat.SurfaceBindingEv, Gamma * 500.0 - SiMat.SurfaceBindingEv);
+  Emax := ComputeBackwardRecoilEmaxEv(MASS_AR_AMU, SiMat.MassAmu, 500.0, SiMat.SurfaceBindingEv);
 
   FillChar(Hist, SizeOf(Hist), 0);
   Rng.Seed(20260418);
@@ -210,8 +209,23 @@ begin
 
   PeakEnergy := (PeakBin + 0.5) * BIN_WIDTH_EV;
   ExpectedPeak := 0.5 * SiMat.SurfaceBindingEv;
-  Assert.IsTrue(Abs(PeakEnergy - ExpectedPeak) / ExpectedPeak <= 0.08,
-    Format('Thompson peak %.3f eV outside 8%% of Us/2=%.3f eV', [PeakEnergy, ExpectedPeak]));
+  BestF := -1.0;
+  for I := 0 to 500 do
+  begin
+    ScanE := (0.1 + 0.5 * (I / 500.0)) * SiMat.SurfaceBindingEv;
+    ScanF := (ScanE / Power(ScanE + SiMat.SurfaceBindingEv, 3.0)) *
+      (1.0 - Sqrt((ScanE + SiMat.SurfaceBindingEv) / (Emax + SiMat.SurfaceBindingEv)));
+    if ScanF > BestF then
+    begin
+      BestF := ScanF;
+      ExpectedPeak := ScanE;
+    end;
+  end;
+  Assert.IsTrue((ExpectedPeak > 0.40 * SiMat.SurfaceBindingEv) and
+    (ExpectedPeak < 0.50 * SiMat.SurfaceBindingEv),
+    Format('Expected backward-recoil mode %.3f eV outside (0.40*Us, 0.50*Us)', [ExpectedPeak]));
+  Assert.IsTrue(Abs(PeakEnergy - ExpectedPeak) / ExpectedPeak <= 0.12,
+    Format('Thompson peak %.3f eV outside 12%% of expected mode=%.3f eV', [PeakEnergy, ExpectedPeak]));
 
   BergLowV := Berg;
   BergLowV.DischargeVoltageV := 200.0;
@@ -558,15 +572,15 @@ procedure TTargetBCATests.TestMultiCollisionReflectionTailSurfacePhaseAndDualNeg
 const
   N_SAMPLES = 40000;
 var
-  SiMat, WMat, B4CMat: TMaterialEntry;
-  BergSiN, BergWMet, BergWOx, BergB4C, BergSiAr: TBergState;
-  RatesSiN, RatesB4C, RatesSiAr: TTargetEmissionRates;
+  SiMat, WMat, B4CMat, CMat: TMaterialEntry;
+  BergSiN, BergWMet, BergWOx, BergB4C, BergSiAr, BergCAr: TBergState;
+  RatesSiN, RatesB4C, RatesSiAr, RatesCAr: TTargetEmissionRates;
   Rt: TRacetrackProfile;
   Rng: TXoshiro256;
   P: TBirthParticle;
   RnWMet, MeanWMet, EMaxWMet, RnWOx, MeanWOx, EMaxWOx: Double;
   RnNSi, MeanNSi, EMaxNSi, K180NSi, SumE, AboveK180Frac: Double;
-  SumThE, MeanThE: Double;
+  SumThE, MeanThE, EMaxC, EMaxW, GammaW, ExpectedEMaxW: Double;
   I, AboveCount: Integer;
 begin
   Assert.IsTrue(FLib.FindBySymbol('Si', SiMat));
@@ -622,8 +636,34 @@ begin
     SumThE := SumThE + P.EnergyEv;
   end;
   MeanThE := SumThE / N_SAMPLES;
-  Assert.IsTrue((MeanThE >= 18.0) and (MeanThE <= 22.5),
-    Format('Finite-energy Thompson mean for Si@500eV=%.2f eV outside [18.0, 22.5] eV', [MeanThE]));
+  Assert.IsTrue((MeanThE >= 11.0) and (MeanThE <= 14.0),
+    Format('Backward-recoil Thompson mean for Si@500eV=%.2f eV outside [11.0, 14.0] eV', [MeanThE]));
+
+  Assert.IsTrue(FLib.FindBySymbol('C', CMat));
+  EMaxC := ComputeBackwardRecoilEmaxEv(39.948, 12.011, 450.0, 7.37);
+  Assert.AreEqual(72.6, EMaxC, 0.2, 'C@450eV backward-recoil cutoff mismatch');
+  BergCAr := Default(TBergState);
+  BergCAr.DischargeVoltageV := 450.0;
+  BergCAr.EffectiveMetalYield := CMat.MetallicYieldAt500eV;
+  RatesCAr := ComputeTargetEmissionRates(CMat, BergCAr, 0.4, 0.3);
+  Rng.Seed(88003);
+  SumThE := 0.0;
+  for I := 1 to N_SAMPLES do
+  begin
+    P := SampleTargetParticle(Rng, CMat, Rt, BergCAr, RatesCAr, skTargetNeutral, 'C');
+    Assert.IsTrue(P.EnergyEv <= EMaxC + 1.0e-9,
+      Format('C@450eV sampled energy %.2f exceeded Emax=%.2f', [P.EnergyEv, EMaxC]));
+    SumThE := SumThE + P.EnergyEv;
+  end;
+  MeanThE := SumThE / N_SAMPLES;
+  Assert.IsTrue((MeanThE >= 11.5) and (MeanThE <= 14.0),
+    Format('Backward-recoil Thompson mean for C@450eV=%.2f eV outside [11.5, 14.0] eV', [MeanThE]));
+
+  GammaW := 4.0 * 39.948 * 183.84 / Sqr(39.948 + 183.84);
+  ExpectedEMaxW := GammaW * (1.0 - GammaW) * 500.0 - 8.90;
+  EMaxW := ComputeBackwardRecoilEmaxEv(39.948, 183.84, 500.0, 8.90);
+  Assert.AreEqual(ExpectedEMaxW, EMaxW, 1.0e-6, 'Heavy target W@500eV must use backscattered-ion cutoff');
+  Assert.AreEqual(112.4, EMaxW, 0.3, 'W@500eV backward-recoil cutoff mismatch');
 
   BergB4C := Default(TBergState);
   BergB4C.DischargeVoltageV := 500.0;
